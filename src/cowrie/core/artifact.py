@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import tempfile
 import uuid
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -45,6 +46,9 @@ if TYPE_CHECKING:
     from twisted.internet.interfaces import IDelayedCall
 
 _log = Logger()
+
+# The names tempfile.NamedTemporaryFile gives an artifact's temp file.
+_TEMP_NAME = re.compile(r"tmp[a-z0-9_]{8}")
 
 
 def temp_download_path(prefix: str) -> str:
@@ -74,6 +78,31 @@ def store_by_hash(path: str, artifact_dir: str) -> tuple[str, str, bool]:
     os.umask(umask)
     os.chmod(stored, 0o666 & ~umask)
     return shasum, stored, False
+
+
+def store_leftover_artifacts(directory: str | None = None) -> None:
+    """Deal with the temp files a previous run left in the download
+    directory because it was killed or crashed before it could close them:
+    store each under its SHA-256, or remove it when empty. Run at startup,
+    before any artifact of this run exists."""
+    directory = directory or Artifact.artifactDir
+    try:
+        names = os.listdir(directory)
+    except FileNotFoundError:
+        return
+    for name in names:
+        path = os.path.join(directory, name)
+        if not _TEMP_NAME.fullmatch(name) or not os.path.isfile(path):
+            continue
+        if os.path.getsize(path) == 0:
+            os.remove(path)
+            continue
+        shasum, _stored, _duplicate = store_by_hash(path, directory)
+        _log.info(
+            "Stored partial download {name} left by an earlier run as {shasum}",
+            name=name,
+            shasum=shasum,
+        )
 
 
 def abort_open_artifacts() -> None:
