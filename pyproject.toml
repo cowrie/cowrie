@@ -62,7 +62,6 @@ dumpfs = "cowrie.scripts.dumpfs:run"
 playlog = "cowrie.scripts.playlog:run"
 
 [project.optional-dependencies]
-csirtg = ["csirtgsdk==1.1.5"]
 elasticsearch = ["elasticsearch"]
 hpfeeds = ["hpfeeds"]
 influxdb = ["influxdb"]

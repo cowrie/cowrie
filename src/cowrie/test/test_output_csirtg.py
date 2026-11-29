@@ -8,25 +8,23 @@
 from __future__ import annotations
 
 import importlib
+import json
 import os
 import sys
-import types
 import unittest
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock, patch
+
+from twisted.internet import defer
+from twisted.web.client import ResponseFailed
 
 from cowrie.test.configoverride import override_option
 
+if TYPE_CHECKING:
+    import types
+
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_SHELL_FILESYSTEM"] = "src/cowrie/data/fs.pickle"
-
-try:
-    import csirtgsdk  # noqa: F401
-except ImportError:
-    # The SDK is an optional dependency; stub it so the plugin imports.
-    _sdk = types.ModuleType("csirtgsdk")
-    _sdk.indicator = types.SimpleNamespace(Indicator=Mock)  # type: ignore[attr-defined]
-    sys.modules["csirtgsdk"] = _sdk
 
 SECTION = "output_csirtg"
 
@@ -37,7 +35,7 @@ def _import() -> types.ModuleType:
 
 
 def _configure(test: unittest.TestCase, token: str) -> None:
-    """Give the plugin a complete section and keep CSIRTG_TOKEN as it was."""
+    """Give the plugin a complete section."""
     for option, value in {
         "token": token,
         "username": "user",
@@ -45,11 +43,6 @@ def _configure(test: unittest.TestCase, token: str) -> None:
         "description": "cowrie",
     }.items():
         override_option(test, SECTION, option, value)
-    old_token = os.environ.get("CSIRTG_TOKEN")
-    if old_token is None:
-        test.addCleanup(os.environ.pop, "CSIRTG_TOKEN", None)
-    else:
-        test.addCleanup(os.environ.__setitem__, "CSIRTG_TOKEN", old_token)
 
 
 def _connect(src_ip: str, protocol: str | None) -> dict[str, Any]:
@@ -63,6 +56,13 @@ def _connect(src_ip: str, protocol: str | None) -> dict[str, Any]:
     if protocol is not None:
         event["protocol"] = protocol
     return event
+
+
+def _ok_response(location: str = "https://csirtg.io/api/x/1") -> Mock:
+    response = Mock()
+    response.code = 201
+    response.text.return_value = defer.succeed(json.dumps({"location": location}))
+    return response
 
 
 class CsirtgConfigTests(unittest.TestCase):
@@ -86,24 +86,37 @@ class CsirtgConfigTests(unittest.TestCase):
         csirtg = _import()
         override_option(self, SECTION, "token", "token-after-import")
 
-        csirtg.Output()
+        out = csirtg.Output()
 
-        self.assertEqual(os.environ["CSIRTG_TOKEN"], "token-after-import")
+        self.assertEqual(out.token, "token-after-import")
 
 
 class CsirtgSubmitTests(unittest.TestCase):
     def setUp(self) -> None:
         _configure(self, "test-token")
-        self.out = _import().Output()
+        self.mod = _import()
+        self.out = self.mod.Output()
 
     def _submit(self, *events: dict[str, Any]) -> list[dict[str, Any]]:
         """Run events through write() and return the indicators submitted."""
-        indicator = Mock()
-        indicator.return_value.submit.return_value = {"location": "https://x/1"}
-        with patch.object(self.out.csirtgsdk.indicator, "Indicator", indicator):
+        post = Mock(side_effect=lambda **kwargs: defer.succeed(_ok_response()))
+        with patch.object(self.mod.treq, "post", post):
             for event in events:
                 self.out.write(event)
-        return [c.args[0] for c in indicator.call_args_list]
+        return [json.loads(c.kwargs["data"])["indicator"] for c in post.call_args_list]
+
+    def test_request_uses_csirtg_api_endpoint_and_token_header(self) -> None:
+        post = Mock(side_effect=lambda **kwargs: defer.succeed(_ok_response()))
+        with patch.object(self.mod.treq, "post", post):
+            self.out.write(_connect("1.2.3.4", "ssh"))
+        post.assert_called_once()
+        kwargs = post.call_args.kwargs
+        self.assertEqual(
+            kwargs["url"], b"https://csirtg.io/api/users/user/feeds/feed/indicators"
+        )
+        self.assertEqual(
+            kwargs["headers"][b"Authorization"], [b"Token token=test-token"]
+        )
 
     def test_ssh_connect_is_submitted_as_an_ssh_scanner(self) -> None:
         submitted = self._submit(_connect("1.2.3.4", "ssh"))
@@ -128,6 +141,12 @@ class CsirtgSubmitTests(unittest.TestCase):
 
     def test_event_without_a_known_transport_is_ignored(self) -> None:
         self.assertEqual(self._submit(_connect("1.2.3.4", None)), [])
+
+    def test_network_failure_is_logged_not_unhandled(self) -> None:
+        post = Mock(side_effect=lambda **kwargs: defer.fail(ResponseFailed([])))
+        with patch.object(self.mod.treq, "post", post):
+            self.out.write(_connect("1.2.3.4", "ssh"))
+        post.assert_called_once()
 
 
 if __name__ == "__main__":
