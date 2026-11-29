@@ -66,18 +66,23 @@ class Command_command(HoneyPotCommand):
             return "function", name
         if name in BASH_BUILTINS:
             return "builtin", name
+        path = self.find_file(name)
+        return ("file", path) if path else None
+
+    def find_file(self, name: str) -> str | None:
+        """The path NAME is run from, or None when there is no such command."""
         if "/" in name:
-            path = self.fs.resolve_path(name, self.cwd)
-            return ("file", name) if self.fs.isfile(path) else None
+            return (
+                name if self.fs.isfile(self.fs.resolve_path(name, self.cwd)) else None
+            )
         for directory in self.environ.get("PATH", "").split(":"):
             if directory and self.fs.isfile(self.fs.resolve_path(name, directory)):
-                return "file", f"{directory.rstrip('/')}/{name}"
-        # A command the honeypot emulates without a file on PATH still runs,
-        # so it is reported where it is registered.
+                return f"{directory.rstrip('/')}/{name}"
+        # A command without a file on PATH is reported where it is registered.
         if name in self.protocol.commands:
             for registered in sorted(self.protocol.commands):
                 if registered.endswith(f"/{name}"):
-                    return "file", registered
+                    return str(registered)
         return None
 
     def describe(self, names: list[str], *, verbose: bool) -> None:
