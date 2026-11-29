@@ -13,16 +13,22 @@ import unittest
 from typing import Any
 from unittest.mock import Mock, patch
 
-import bson
-import txmongo.connection
-import txmongo.utils
 from twisted.internet import error
 from twisted.internet.address import IPv4Address
 from twisted.internet.testing import MemoryReactorClock, StringTransport
 from twisted.python.failure import Failure
-from txmongo.protocol import MongoDecoder, Msg, Query, Reply
 
-from cowrie.output import mongodb
+try:
+    import bson
+    import txmongo.connection
+    import txmongo.utils
+    from txmongo.protocol import MongoDecoder, Msg, Query, Reply
+
+    from cowrie.output import mongodb
+
+    _HAS_TXMONGO = True
+except ImportError:
+    _HAS_TXMONGO = False
 
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
@@ -105,6 +111,7 @@ class Server:
         self.proto.connectionLost(Failure(error.ConnectionDone()))
 
 
+@unittest.skipUnless(_HAS_TXMONGO, "txmongo is not installed")
 class MongoDBOutputTests(unittest.TestCase):
     def setUp(self) -> None:
         self.reactor = MemoryReactorClock()
@@ -289,6 +296,7 @@ class MongoDBOutputTests(unittest.TestCase):
         self.assertTrue(server.transport.disconnecting)
 
 
+@unittest.skipUnless(_HAS_TXMONGO, "txmongo is not installed")
 class OutputMongodbHardeningTests(unittest.TestCase):
     def test_stop_without_successful_start(self) -> None:
         """stop() must not raise when start() never connected."""
