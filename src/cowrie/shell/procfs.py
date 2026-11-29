@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 # ABOUTME: Generated /proc files that describe the process reading them
-# ABOUTME: (/proc/self/stat, status, cmdline and comm), in the format of Linux 6.1.
+# ABOUTME: (/proc/self/stat, status, cmdline and comm) and the mounted
+# ABOUTME: filesystems (/proc/mounts), in the format of Linux 6.1.
 
 """
 /proc/self is the process that opens it. In cowrie that is the process on top
@@ -247,3 +248,74 @@ def self_comm(protocol: Any) -> bytes:
     """/proc/self/comm for the reading process."""
     comm: str = reading_process(protocol).comm
     return comm.encode("utf-8", "surrogateescape") + b"\n"
+
+
+# The filesystems a Debian 12 virtual machine has mounted after boot, in boot
+# order: device, mount point, type, options. {dev}, {run} and {root} are filled
+# in from the emulated machine. Mounts below /proc/ (binfmt_misc) are left
+# out: bots treat a mount below /proc/ as a process hiding itself.
+MOUNT_TABLE = [
+    ("sysfs", "/sys", "sysfs", "rw,nosuid,nodev,noexec,relatime"),
+    ("proc", "/proc", "proc", "rw,nosuid,nodev,noexec,relatime"),
+    ("udev", "/dev", "devtmpfs", "rw,nosuid,relatime,size={dev}k,nr_inodes={dev_inodes},mode=755,inode64"),
+    ("devpts", "/dev/pts", "devpts", "rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=000"),
+    ("tmpfs", "/run", "tmpfs", "rw,nosuid,nodev,noexec,relatime,size={run}k,mode=755,inode64"),
+    ("{root}", "/", "ext4", "rw,relatime,errors=remount-ro"),
+    ("securityfs", "/sys/kernel/security", "securityfs", "rw,nosuid,nodev,noexec,relatime"),
+    ("tmpfs", "/dev/shm", "tmpfs", "rw,nosuid,nodev,inode64"),
+    ("tmpfs", "/run/lock", "tmpfs", "rw,nosuid,nodev,noexec,relatime,size=5120k,inode64"),
+    ("cgroup2", "/sys/fs/cgroup", "cgroup2", "rw,nosuid,nodev,noexec,relatime,nsdelegate,memory_recursiveprot"),
+    ("pstore", "/sys/fs/pstore", "pstore", "rw,nosuid,nodev,noexec,relatime"),
+    ("bpf", "/sys/fs/bpf", "bpf", "rw,nosuid,nodev,noexec,relatime,mode=700"),
+    ("mqueue", "/dev/mqueue", "mqueue", "rw,nosuid,nodev,noexec,relatime"),
+    ("debugfs", "/sys/kernel/debug", "debugfs", "rw,nosuid,nodev,noexec,relatime"),
+    ("tracefs", "/sys/kernel/tracing", "tracefs", "rw,nosuid,nodev,noexec,relatime"),
+]  # fmt: skip
+
+PAGE_KB = 4
+
+
+def mem_total_kb(filesystem: Any) -> int:
+    """MemTotal of the emulated /proc/meminfo, in kB."""
+    try:
+        meminfo = filesystem.file_contents("/proc/meminfo")
+    except (fs.FileNotFound, IsADirectoryError):
+        meminfo = b""
+    for line in meminfo.splitlines():
+        if line.startswith(b"MemTotal:"):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                break
+    return 4 * 1024 * 1024
+
+
+def root_device(filesystem: Any) -> str:
+    """The partition the root filesystem is on: the first virtio disk if the
+    emulated /sys/block has one, else the first SCSI disk."""
+    return "/dev/vda1" if filesystem.exists("/sys/block/vda") else "/dev/sda1"
+
+
+def mounts(protocol: Any) -> bytes:
+    """/proc/mounts: the mounted filesystems, one fstab-style line each. Only
+    mount points that exist in the emulated filesystem are listed, and the
+    sizes follow its memory: systemd gives /run a tenth, the kernel gives
+    devtmpfs half of what is free early in the boot."""
+    filesystem = protocol.fs
+    total = mem_total_kb(filesystem)
+    run = -(-total // (10 * PAGE_KB)) * PAGE_KB
+    dev = max(PAGE_KB, (total // 2 - 24576) // PAGE_KB * PAGE_KB)
+    values = {
+        "root": root_device(filesystem),
+        "run": run,
+        "dev": dev,
+        "dev_inodes": dev // PAGE_KB,
+    }
+    lines = []
+    for device, point, fstype, options in MOUNT_TABLE:
+        if point != "/" and not filesystem.isdir(point):
+            continue
+        lines.append(
+            f"{device.format(**values)} {point} {fstype} {options.format(**values)} 0 0\n"
+        )
+    return "".join(lines).encode()
