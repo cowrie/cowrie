@@ -440,7 +440,11 @@ class TFTPHostnameResolutionTests(unittest.TestCase):
             assert client is not None
             self.assertEqual(client.host, "127.0.0.1")
         finally:
-            if client and client.timeout_call and client.timeout_call.active():
+            if (
+                client is not None
+                and client.timeout_call
+                and client.timeout_call.active()
+            ):
                 client.timeout_call.cancel()
             if cmd.udp_port:
                 cmd.udp_port.stopListening()
@@ -789,7 +793,11 @@ class TFTPDownloadLimitTests(unittest.TestCase):
             assert client is not None
             self.assertEqual(client.limit_size, 1234)
         finally:
-            if client and client.timeout_call and client.timeout_call.active():
+            if (
+                client is not None
+                and client.timeout_call
+                and client.timeout_call.active()
+            ):
                 client.timeout_call.cancel()
             if cmd.udp_port:
                 cmd.udp_port.stopListening()

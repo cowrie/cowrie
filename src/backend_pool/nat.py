@@ -58,10 +58,7 @@ class ServerProtocol(protocol.Protocol):
             reactor.callLater(0.5, self.sendData)
             return
 
-        assert (
-            self.client_protocol is not None
-            and self.client_protocol.transport is not None
-        )
+        assert self.client_protocol.transport is not None
         for packet in self.buffer:
             self.client_protocol.transport.write(packet)
         self.buffer = []

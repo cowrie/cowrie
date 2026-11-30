@@ -42,7 +42,7 @@ class VirusTotalOutputTests(unittest.TestCase):
         self.output.agent.request.return_value = deferred
 
         # Mock file upload
-        self.output.postfile = Mock(return_value=defer.succeed(None))  # type: ignore
+        self.output.postfile = Mock(return_value=defer.succeed(None))  # type: ignore[method-assign]
 
         # Test event
         event = {
@@ -82,7 +82,7 @@ class VirusTotalOutputTests(unittest.TestCase):
         self.output.agent.request.return_value = deferred
 
         # Mock URL submission
-        self.output.submiturl = Mock(return_value=defer.succeed(None))  # type: ignore
+        self.output.submiturl = Mock(return_value=defer.succeed(None))  # type: ignore[method-assign]
 
         # Test event
         event = {"session": "test-session", "url": test_url}
@@ -111,7 +111,7 @@ class VirusTotalOutputTests(unittest.TestCase):
             self.output.agent.request.return_value = deferred
 
             # Mock comment posting
-            self.output.postcomment = Mock(return_value=defer.succeed(True))  # type: ignore
+            self.output.postcomment = Mock(return_value=defer.succeed(True))  # type: ignore[method-assign]
 
             # Call postfile
             self.output.postfile(tmp_path, "test-file.exe", "abc123sha256")
@@ -271,9 +271,9 @@ class VirusTotalOutputTests(unittest.TestCase):
     def test_write_method_file_download(self) -> None:
         """Test write method for file download events"""
         # Mock methods
-        self.output.scanfile = Mock()  # type: ignore
-        self.output.scanurl = Mock()  # type: ignore
-        self.output._is_new_shasum = Mock(return_value=True)  # type: ignore
+        self.output.scanfile = Mock()  # type: ignore[method-assign]
+        self.output.scanurl = Mock()  # type: ignore[method-assign]
+        self.output._is_new_shasum = Mock(return_value=True)  # type: ignore[method-assign]
 
         # Test file download event
         event = {
@@ -292,8 +292,8 @@ class VirusTotalOutputTests(unittest.TestCase):
     def test_write_method_file_upload(self) -> None:
         """Test write method for file upload events"""
         # Mock methods
-        self.output.scanfile = Mock()  # type: ignore
-        self.output._is_new_shasum = Mock(return_value=True)  # type: ignore
+        self.output.scanfile = Mock()  # type: ignore[method-assign]
+        self.output._is_new_shasum = Mock(return_value=True)  # type: ignore[method-assign]
 
         # Test file upload event
         event = {"eventid": "cowrie.session.file_upload", "shasum": "def456"}

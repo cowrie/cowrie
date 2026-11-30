@@ -557,7 +557,7 @@ class Command_tftp(HoneyPotCommand):
         # port) and _ensure_artifact_closed, which closes and removes the partial
         # artifact.
         if self.tftp_client:
-            if self.tftp_client.deferred and not self.tftp_client.deferred.called:
+            if not self.tftp_client.deferred.called:
                 self.tftp_client.deferred.cancel()
 
         self.write("^C")

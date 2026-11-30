@@ -150,7 +150,7 @@ def resolve_cname(
         # Look up the DNS records for the address
         result = yield client.lookupAddress(address)
         if result:
-            headers: list[dns.RRHeader] = result[0]  # type: ignore
+            headers: list[dns.RRHeader] = result[0]  # type: ignore[unreachable]
             # Iterate through the DNS records to find CNAME or A/AAAA record
             for rr in headers:
                 if isinstance(rr.payload, dns.Record_CNAME):
@@ -207,7 +207,7 @@ def resolve_allowed(address: str) -> Generator[Deferred[Any], None, str | None]:
         if result is None:
             return None
         else:
-            resolved_ip = result  # type: ignore
+            resolved_ip = result  # type: ignore[unreachable]
 
     # At this point, resolved_ip should always be a valid string (IPv4 or IPv6)
     try:
