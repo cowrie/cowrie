@@ -72,23 +72,31 @@ class Output(cowrie.core.output.Output):
         self.handle_sessions = CowrieConfig.getboolean(
             "output_misp", "handle_session_events", fallback=True
         )
+        self.require_session_indicators = CowrieConfig.getboolean(
+            "output_misp", "require_session_indicators", fallback=False
+        )
 
     def stop(self) -> None:
         """
         Stop output plugin - create final events for any remaining sessions
         """
-        # Create events for any active sessions that didn't properly close
-        for session_id, session_data in self.session_tracking.items():
-            if not session_data.get("event_created", False):
-                has_activity = (
-                    session_data.get("auth_success", False)
-                    or session_data.get("commands", [])
-                    or session_data.get("downloads", [])
-                    or session_data.get("uploads", [])
-                )
+        for session_id in tuple(self.session_tracking):
+            self._finish_session(session_id)
 
-                if has_activity and self.handle_sessions:
-                    self.create_session_event(session_id, session_data)
+    def _finish_session(self, session_id: str) -> None:
+        session_data = self.session_tracking[session_id]
+        has_indicators = bool(
+            session_data["downloads"]
+            or session_data["uploads"]
+            or session_data["dangerous_commands"]
+        )
+        has_activity = has_indicators or (
+            not self.require_session_indicators
+            and bool(session_data["auth_success"] or session_data["commands"])
+        )
+        if self.handle_sessions and has_activity:
+            self.create_session_event(session_id, session_data)
+        del self.session_tracking[session_id]
 
     def write(self, event: dict[str, Any]) -> None:
         """
@@ -117,7 +125,6 @@ class Output(cowrie.core.output.Output):
                     "login_attempts": [],
                     "auth_success": False,
                     "client_details": {},
-                    "event_created": False,
                     "end_time": None,
                     "duration_ms": None,
                 }
@@ -245,27 +252,7 @@ class Output(cowrie.core.output.Output):
                         "duration_ms"
                     ]
 
-                # Only create events for sessions with meaningful activity
-                if not self.session_tracking[session_id].get("event_created", False):
-                    has_activity = (
-                        self.session_tracking[session_id].get("auth_success", False)
-                        or self.session_tracking[session_id].get("commands", [])
-                        or self.session_tracking[session_id].get("downloads", [])
-                        or self.session_tracking[session_id].get("uploads", [])
-                    )
-
-                    # Create a comprehensive session event if there's activity worth reporting
-                    if has_activity and self.handle_sessions:
-                        self.create_session_event(
-                            session_id, self.session_tracking[session_id]
-                        )
-                        self.session_tracking[session_id]["event_created"] = True
-
-                # The session is over and anything reportable about it has
-                # been submitted, so drop it rather than carrying one entry
-                # per session ever seen for the life of the process. What
-                # stop() still walks is the sessions that never closed.
-                del self.session_tracking[session_id]
+                self._finish_session(session_id)
 
     def find_attribute(self, attribute_type, searchterm):
         """

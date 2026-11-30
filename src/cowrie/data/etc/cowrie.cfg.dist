@@ -1319,6 +1319,10 @@ api_key = secret_key
 verify_cert = true
 publish_event = true
 debug = false
+# Set to true to export session events only for sessions with a file
+# transfer or a command flagged by the MISP plugin. Exported events
+# still include the full session context.
+#require_session_indicators = false
 
 # Send message using Telegram bot
 # 1. Create a bot following https://core.telegram.org/bots#6-botfather to get token.
