@@ -21,6 +21,16 @@ class QemuGuestError(Exception):
     pass
 
 
+def _remove_snapshot(disk_img: str) -> None:
+    """Remove an unused snapshot left by a failed guest boot."""
+    try:
+        os.remove(disk_img)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        _log.failure("Could not remove failed guest snapshot {path}", path=disk_img)
+
+
 def create_guest(
     connection: Any, mac_address: str, guest_unique_id: str
 ) -> tuple[Any, str] | None:
@@ -90,9 +100,11 @@ def create_guest(
         dom = connection.createXML(guest_config, 0)
         if dom is None:
             _log.error("Failed to create a domain from an XML definition.")
+            _remove_snapshot(disk_img)
             return None
     except libvirt.libvirtError:
         _log.failure("Error booting guest")
+        _remove_snapshot(disk_img)
         raise
     _log.info("Guest {name} has booted", name=dom.name())
     return dom, disk_img
