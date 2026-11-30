@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 # ABOUTME: Generated /proc files that describe the process reading them
-# ABOUTME: (/proc/self/stat, status, cmdline and comm) and the mounted
-# ABOUTME: filesystems (/proc/mounts), in the format of Linux 6.1.
+# ABOUTME: (/proc/self/stat, status, cmdline and comm), PID 1 (/proc/1/comm), the
+# ABOUTME: mounted filesystems (/proc/mounts) and the TCP sockets
+# ABOUTME: (/proc/net/tcp), in the format of Linux 6.1.
 
 """
 /proc/self is the process that opens it. In cowrie that is the process on top
@@ -19,6 +20,8 @@ small process, varied per PID the way address randomisation varies them.
 
 from __future__ import annotations
 
+import ipaddress
+import posixpath
 import random
 import time
 from typing import Any
@@ -322,5 +325,115 @@ def mounts(protocol: Any) -> bytes:
             continue
         lines.append(
             f"{device.format(**values)} {point} {fstype} {options.format(**values)} 0 0\n"
+        )
+    return "".join(lines).encode()
+
+
+# The command of PID 1 when the operator's process list does not name one:
+# what ps prints by default.
+DEFAULT_INIT = "init [2]"
+
+# The kernel keeps 15 bytes of a process name (TASK_COMM_LEN - 1).
+COMM_MAX = 15
+
+
+def init_comm(protocol: Any) -> bytes:
+    """/proc/1/comm: the name of the process ps lists as PID 1."""
+    command = DEFAULT_INIT
+    for entry in getattr(protocol.user.server, "process", None) or []:
+        if str(entry.get("PID")) == "1" and str(entry.get("COMMAND", "")).split():
+            command = str(entry["COMMAND"])
+            break
+    name = posixpath.basename(command.split()[0])
+    return name.encode("utf-8", "surrogateescape")[:COMM_MAX] + b"\n"
+
+
+# TCP socket states as /proc/net/tcp prints them.
+TCP_ESTABLISHED = 0x01
+TCP_LISTEN = 0x0A
+
+SSH_PORT = 22
+
+# Every line of /proc/net/tcp is padded to this width (TMPSZ - 1 in
+# net/ipv4/tcp_ipv4.c).
+TCP_LINE_WIDTH = 149
+
+# Seconds an idle connection waits before its first keepalive probe
+# (net.ipv4.tcp_keepalive_time); sshd turns keepalive on for its connections.
+TCP_KEEPALIVE_TIME = 7200
+
+
+def hex_address(address: str) -> str | None:
+    """An IPv4 address as the kernel prints the 32-bit word on a little-endian
+    machine (127.0.0.1 is 0100007F); None for anything else."""
+    try:
+        packed = ipaddress.IPv4Address(address).packed
+    except ValueError:
+        return None
+    return f"{int.from_bytes(packed, 'little'):08X}"
+
+
+def tcp_line(
+    index: int,
+    local: tuple[str, int],
+    remote: tuple[str, int],
+    state: int,
+    timer: tuple[int, int],
+    inode: int,
+    tail: str,
+) -> str:
+    """One socket of /proc/net/tcp. ``timer`` is the active timer and the
+    clock ticks until it fires; ``tail`` is everything after the inode."""
+    line = (
+        f"{index:4d}: {local[0]}:{local[1]:04X} {remote[0]}:{remote[1]:04X} "
+        f"{state:02X} 00000000:00000000 {timer[0]:02X}:{timer[1]:08X} 00000000 "
+        f"{0:5d} {0:8d} {inode} {tail}"
+    )
+    return line.ljust(TCP_LINE_WIDTH) + "\n"
+
+
+def net_tcp(protocol: Any) -> bytes:
+    """/proc/net/tcp: the IPv4 TCP sockets netstat lists, the listening SSH
+    server and this session's own connection. Inode and kernel address of a
+    socket stay the same for as long as the socket would live: the listener's
+    since boot, the connection's for the session."""
+    header = (
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when "
+        "retrnsmt   uid  timeout inode"
+    )
+    lines = [header.ljust(TCP_LINE_WIDTH) + "\n"]
+
+    boot = random.Random(f"tcp-listen:{protocol.boot_time()}")  # NOSONAR - fake value
+    lines.append(
+        tcp_line(
+            0,
+            ("00000000", SSH_PORT),
+            ("00000000", 0),
+            TCP_LISTEN,
+            (0, 0),
+            boot.randint(4000, 9999),
+            f"1 {boot.getrandbits(32):016x} 100 0 0 10 0",
+        )
+    )
+
+    local = hex_address(protocol.kippoIP)
+    remote = hex_address(protocol.clientIP)
+    if local and remote:
+        seed = f"tcp-session:{protocol.logintime}"
+        session = random.Random(seed)  # NOSONAR - fake value
+        # The keepalive timer was rearmed by the packet that carried this
+        # command, a moment ago.
+        ticks = TCP_KEEPALIVE_TIME * USER_HZ - session.randint(1, 30)
+        lines.append(
+            tcp_line(
+                1,
+                (local, SSH_PORT),
+                (remote, int(protocol.realClientPort)),
+                TCP_ESTABLISHED,
+                (2, ticks),
+                session.randint(10000, 99999),
+                f"4 {session.getrandbits(32):016x} "
+                f"{session.randint(20, 26)} 4 {session.randint(26, 31)} 10 -1",
+            )
         )
     return "".join(lines).encode()
