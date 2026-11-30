@@ -142,6 +142,10 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         self.fs.generated_files["/proc/self/comm"] = functools.partial(
             procfs.self_comm, self
         )
+        # /proc/mounts and /etc/mtab are links to /proc/self/mounts on a real
+        # machine; all three are the same list.
+        for path in ("/proc/mounts", "/proc/self/mounts", "/etc/mtab"):
+            self.fs.generated_files[path] = functools.partial(procfs.mounts, self)
 
         idle_timeout = CowrieConfig.getint("honeypot", "idle_timeout", fallback=180)
         self.setTimeout(idle_timeout)
