@@ -91,7 +91,8 @@ class Command_cat(HoneyPotCommand):
             chunks.append(last)
         for chunk in chunks:
             if self.number:
-                self.write(f"{self.linenumber:>6}  ")
+                # GNU cat: the number right-aligned in six columns, then a tab.
+                self.write(f"{self.linenumber:>6}\t")
                 self.linenumber = self.linenumber + 1
             self.writeBytes(chunk)
 
