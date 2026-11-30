@@ -29,7 +29,7 @@ class _StubFilesystem:
 
     def __init__(self) -> None:
         self.realfiles: list[str] = []
-        self.backing_files: set[str] = set()
+        self.backing_files: dict[str, str] = {}
 
     def resolve_path(self, path: str, cwd: str) -> str:
         return path

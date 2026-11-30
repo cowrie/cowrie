@@ -144,9 +144,10 @@ class HoneyPotFilesystem:
         # Keep count of new files, so we can have an artificial limit
         self.newcount: int = 0
 
-        # Real files this connection created to hold what it writes. Only
-        # these are written in place; at logout they are stored by hash.
-        self.backing_files: set[str] = set()
+        # Real files this connection created to hold what it writes, each
+        # mapped to the emulated path it was written to. Only these are
+        # written in place; at logout they are stored by hash.
+        self.backing_files: dict[str, str] = {}
 
         # Files whose contents are generated when read, like a kernel's /proc
         # entries: path -> function returning the current contents.
@@ -254,10 +255,11 @@ class HoneyPotFilesystem:
 
     def backing_file_paths(self) -> dict[str, str]:
         """Map each of this connection's backing files to the emulated path
-        that holds it now. A file deleted from the tree has no entry."""
-        if not self.backing_files:
-            return {}
-        paths: dict[str, str] = {}
+        that holds it now. A file deleted from the tree keeps the path it
+        was written to."""
+        paths = dict(self.backing_files)
+        if not paths:
+            return paths
         stack: list[tuple[str, Node]] = [("", self.fs)]
         while stack:
             dirpath, directory = stack.pop()
