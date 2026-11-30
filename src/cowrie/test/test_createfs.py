@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from cowrie.scripts import createfs
@@ -36,8 +37,8 @@ class RecurseEmbedTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    def _build_tree(self) -> list:
-        tree: list = []
+    def _build_tree(self) -> list[Any]:
+        tree: list[Any] = []
         createfs.recurse(self.tmpdir, "/", tree)
         return tree
 

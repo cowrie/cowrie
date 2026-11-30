@@ -5,14 +5,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cowrie.shell.command import HoneyPotCommand
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-commands: dict[str, Callable] = {}
+commands: dict[str, Callable[..., Any]] = {}
 
 
 class Command_php(HoneyPotCommand):

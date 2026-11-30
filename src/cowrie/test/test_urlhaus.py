@@ -45,7 +45,7 @@ class UrlhausTestCase(unittest.TestCase):
 
     def _assert_resolved(self, d: Any) -> None:
         """The Deferred fired, and not with a lingering Failure."""
-        results: list = []
+        results: list[Any] = []
         d.addBoth(results.append)
         self.assertEqual(len(results), 1)
         self.assertNotIsInstance(results[0], Failure)

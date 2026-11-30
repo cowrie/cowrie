@@ -8,7 +8,7 @@ from __future__ import annotations
 import codecs
 import getopt
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.logger import Logger
 
@@ -17,7 +17,7 @@ from cowrie.shell.command import HoneyPotCommand
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-commands: dict[str, Callable] = {}
+commands: dict[str, Callable[..., Any]] = {}
 
 
 class Command_echo(HoneyPotCommand):

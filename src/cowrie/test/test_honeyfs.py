@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from cowrie.core import honeyfs
@@ -19,7 +20,7 @@ from cowrie.core import honeyfs
 ENV_CONTENTS = "COWRIE_HONEYPOT_CONTENTS_PATH"
 
 
-def _file_entry(name: str, contents: bytes | list) -> list:
+def _file_entry(name: str, contents: bytes | list[Any]) -> list[Any]:
     """Build a T_FILE pickle entry: [name, T_FILE, uid, gid, size, mode, ctime,
     contents, target, realfile]."""
     return [
@@ -36,17 +37,17 @@ def _file_entry(name: str, contents: bytes | list) -> list:
     ]
 
 
-def _dir_entry(name: str, children: list) -> list:
+def _dir_entry(name: str, children: list[Any]) -> list[Any]:
     """Build a T_DIR entry."""
     return [name, honeyfs.T_DIR, 0, 0, 0, 0o755, 0, children, None, None]
 
 
-def _link_entry(name: str, target: str) -> list:
+def _link_entry(name: str, target: str) -> list[Any]:
     """Build a T_LINK entry pointing at an absolute path inside the tree."""
     return [name, honeyfs.T_LINK, 0, 0, 0, 0o777, 0, [], target, None]
 
 
-def _root(children: list) -> list:
+def _root(children: list[Any]) -> list[Any]:
     """Build the root pickle entry (a T_DIR named '/')."""
     return _dir_entry("/", children)
 
@@ -54,7 +55,7 @@ def _root(children: list) -> list:
 class ReadFileTests(unittest.TestCase):
     """read_file extracts bytes from A_CONTENTS, otherwise raises."""
 
-    def _patch_tree(self, root: list) -> None:
+    def _patch_tree(self, root: list[Any]) -> None:
         patcher = patch.object(honeyfs, "_tree", return_value=root)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -213,7 +214,7 @@ class ReadHoneyfsBytesTests(unittest.TestCase):
     def _set_contents_path(self, path: str) -> None:
         os.environ[ENV_CONTENTS] = path
 
-    def _patch_tree(self, root: list) -> None:
+    def _patch_tree(self, root: list[Any]) -> None:
         patcher = patch.object(honeyfs, "_tree", return_value=root)
         patcher.start()
         self.addCleanup(patcher.stop)

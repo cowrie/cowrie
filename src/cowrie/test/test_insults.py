@@ -14,6 +14,7 @@ import struct
 import tempfile
 import unittest
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 from twisted.python import log
@@ -56,7 +57,7 @@ class TtylogRecordingTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmpdir.cleanup)
-        self.events: list[dict] = []
+        self.events: list[dict[str, Any]] = []
         log.addObserver(self.events.append)
         self.addCleanup(log.removeObserver, self.events.append)
 
@@ -320,7 +321,7 @@ class ConnectionLostStdinTestCase(unittest.TestCase):
             def failing_open(*args, **kwargs):
                 raise OSError
 
-            events: list[dict] = []
+            events: list[dict[str, Any]] = []
             log.addObserver(events.append)
             try:
                 with mock.patch("builtins.open", failing_open):

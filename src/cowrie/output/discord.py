@@ -81,7 +81,7 @@ class Output(cowrie.core.output.Output):
         self._queue.append({"attempts": 0, **self._build_embed(event)})
         self._process_queue()
 
-    def postentry(self, entry: dict[str, Any]) -> Deferred:
+    def postentry(self, entry: dict[str, Any]) -> Deferred[Any]:
         return self._send_http(entry)
 
     # Queue handling

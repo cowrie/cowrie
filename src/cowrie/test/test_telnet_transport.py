@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import gc
 import unittest
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 from twisted.conch.telnet import (
@@ -195,7 +195,7 @@ class TestNegotiationDuringConnectionLost(unittest.TestCase):
     def test_connection_lost_after_pending_negotiation_is_clean(self) -> None:
         errors: list[failure.Failure] = []
 
-        def observer(event: dict) -> None:
+        def observer(event: dict[str, Any]) -> None:
             if event.get("isError"):
                 f = event.get("failure")
                 if f is not None:
@@ -257,7 +257,7 @@ class TestInvalidIACSequence(unittest.TestCase):
         self.transport.transport = self.tcp
         self.dispatched = capture_events(self.transport)
 
-    def _capture(self, run: Callable[[], None]) -> list[dict]:
+    def _capture(self, run: Callable[[], None]) -> list[dict[str, Any]]:
         run()
         return [e for e in self.dispatched if e.get("eventid") == "cowrie.telnet.error"]
 
@@ -313,7 +313,7 @@ class TestOptionLoggingDeduplication(unittest.TestCase):
         self.transport._logged_options = set()
         self.dispatched = capture_events(self.transport)
 
-    def _capture(self, run: Callable[[], None]) -> list[dict]:
+    def _capture(self, run: Callable[[], None]) -> list[dict[str, Any]]:
         run()
         return [
             e for e in self.dispatched if e.get("eventid") == "cowrie.telnet.option"

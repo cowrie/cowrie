@@ -11,21 +11,22 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from cowrie.scripts import fsctl
 
 
-def _file_entry(name: str) -> list:
+def _file_entry(name: str) -> list[Any]:
     """Build a T_FILE pickle entry with empty A_CONTENTS."""
     return [name, fsctl.T_FILE, 0, 0, 0, 0o644, 0, [], None, None]
 
 
-def _dir_entry(name: str, children: list) -> list:
+def _dir_entry(name: str, children: list[Any]) -> list[Any]:
     """Build a T_DIR entry."""
     return [name, fsctl.T_DIR, 0, 0, 0, 0o755, 0, children, None, None]
 
 
-def _root(children: list) -> list:
+def _root(children: list[Any]) -> list[Any]:
     return _dir_entry("/", children)
 
 

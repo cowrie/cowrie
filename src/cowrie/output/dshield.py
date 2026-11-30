@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import os
+from typing import Any
 
 import treq
 from twisted.internet import defer, error
@@ -41,7 +42,7 @@ class Output(cowrie.core.output.Output):
     debug: bool = False
     userid: str
     batch_size: int
-    batch: list
+    batch: list[Any]
     session_state: dict[str, dict[str, str]]
 
     def start(self):

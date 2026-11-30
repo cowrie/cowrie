@@ -11,7 +11,7 @@ import hashlib
 import re
 import socket
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.logger import Logger
 
@@ -43,7 +43,7 @@ class Command_ssh(HoneyPotCommand):
     _log = Logger()
 
     host: str
-    callbacks: list[Callable]
+    callbacks: list[Callable[..., Any]]
 
     def valid_ip(self, address: str) -> bool:
         try:

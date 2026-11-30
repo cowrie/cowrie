@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import datetime
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cowrie.core import utils
 from cowrie.shell.command import HoneyPotCommand
@@ -21,7 +21,7 @@ from cowrie.shell.honeypot import LoopSignal
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-commands: dict[str, Callable] = {}
+commands: dict[str, Callable[..., Any]] = {}
 
 
 class Command_whoami(HoneyPotCommand):

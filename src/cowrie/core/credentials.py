@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.cred.credentials import ICredentials, IUsernamePassword
 from zope.interface import implementer
@@ -54,12 +54,12 @@ class PluggableAuthenticationModulesIP:
     def __init__(
         self,
         username: bytes,
-        pamConversion: Callable,
+        pamConversion: Callable[..., Any],
         ip: str,
         events: EventLog | None = None,
     ) -> None:
         self.username: bytes = username
-        self.pamConversion: Callable = pamConversion
+        self.pamConversion: Callable[..., Any] = pamConversion
         self.ip: str = ip
         self.events: EventLog | None = events
 

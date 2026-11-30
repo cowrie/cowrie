@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import Any
 
 from lark import Lark
 from twisted.internet.defer import Deferred, ensureDeferred, succeed
@@ -246,7 +247,7 @@ class BashParseArithmeticTests(unittest.TestCase):
     def test_arithmetic_error_is_raised(self) -> None:
         statement = self.parser.parse("echo $((1/0))")[0]
         assert isinstance(statement, Command)
-        failures: list = []
+        failures: list[Any] = []
         ensureDeferred(self.parser.evaluate(statement)).addErrback(failures.append)
         self.assertEqual(len(failures), 1)
         self.assertEqual(

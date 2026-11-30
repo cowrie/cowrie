@@ -122,7 +122,7 @@ def fetch(
     headers: dict[Any, Any] | None = None,
     timeout: int = 10,
     max_redirects: int = 5,
-) -> Generator[Deferred, Any, Any]:
+) -> Generator[Deferred[Any], Any, Any]:
     """Fetch ``url``, validating every hop and connecting to what was validated.
 
     Redirects are followed here rather than by the agent so each new location

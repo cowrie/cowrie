@@ -140,7 +140,7 @@ class TelnetClientCommand:
 
     def connect(self, host, port, username, password):
         # deferred to signal command and its output is done
-        done_deferred: defer.Deferred = defer.Deferred()
+        done_deferred: defer.Deferred[Any] = defer.Deferred()
 
         # start connection to the Telnet server
         factory = TelnetFactory(

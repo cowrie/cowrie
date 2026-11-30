@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from types import SimpleNamespace
+from typing import Any
 from unittest import mock
 
 from twisted.internet.protocol import connectionDone
@@ -168,7 +169,7 @@ def backing_file(server: CowrieServer, path: str) -> str:
     return realfile
 
 
-def logout(server: CowrieServer) -> list[dict]:
+def logout(server: CowrieServer) -> list[dict[str, Any]]:
     """Log the connection out and return the file_download events it sent."""
     events, dispatched = capture_eventlog()
     server.logout(events)

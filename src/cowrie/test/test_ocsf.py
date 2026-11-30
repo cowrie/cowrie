@@ -15,14 +15,14 @@ from __future__ import annotations
 
 import json
 import unittest
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from cowrie.core.ocsf import formatOCSF
 
 SHA = "2638f1c1c2018567a46a4cae049dd90db2d468e1538d60d328f2707d071f73c5"
 
 # A representative, post-emit() event for every mapped eventid.
-EVENTS: dict[str, dict] = {
+EVENTS: dict[str, dict[str, Any]] = {
     "cowrie.session.connect": {
         "eventid": "cowrie.session.connect",
         "src_ip": "127.0.0.1",
@@ -217,7 +217,7 @@ class OCSFCommonTests(unittest.TestCase):
 class OCSFSSHActivityTests(unittest.TestCase):
     """SSH Activity, class_uid 4007 (Network Activity)."""
 
-    def _assert_ssh(self, out: dict) -> None:
+    def _assert_ssh(self, out: dict[str, Any]) -> None:
         self.assertEqual(out["class_uid"], 4007)
         self.assertEqual(out["class_name"], "SSH Activity")
         self.assertEqual(out["category_uid"], 4)
@@ -364,7 +364,7 @@ class OCSFProcessActivityTests(unittest.TestCase):
 class OCSFFileSystemActivityTests(unittest.TestCase):
     """File System Activity, class_uid 1001 (System Activity)."""
 
-    def _assert_fs(self, out: dict) -> None:
+    def _assert_fs(self, out: dict[str, Any]) -> None:
         self.assertEqual(out["class_uid"], 1001)
         self.assertEqual(out["category_uid"], 1)
         self.assertEqual(out["actor"], {"process": {"name": "cowrie", "uid": "cowrie"}})

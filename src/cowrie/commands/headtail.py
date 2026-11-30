@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import getopt
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cowrie.shell import fs
 from cowrie.shell.command import HoneyPotCommand
@@ -15,7 +15,7 @@ from cowrie.shell.command import HoneyPotCommand
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-commands: dict[str, Callable] = {}
+commands: dict[str, Callable[..., Any]] = {}
 
 
 # GNU size suffixes accepted by head and tail counts.

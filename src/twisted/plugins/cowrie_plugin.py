@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from twisted._version import __version__ as __twisted_version__
 from twisted.application import service
@@ -48,7 +48,7 @@ class Options(usage.Options):
 
 
 @provider(ILogObserver)
-def importFailureObserver(event: dict) -> None:
+def importFailureObserver(event: dict[str, Any]) -> None:
     # Legacy log.err events carry "failure"; twisted.logger failures
     # carry "log_failure". Critical so the hint still reaches stderr
     # before logging starts.
@@ -94,7 +94,7 @@ class CowrieServiceMaker:
         self.uuid = uuid.get_uuid()
         CowrieConfig.set("honeypot", "uuid", str(self.uuid))
 
-    def makeService(self, options: dict) -> service.Service:
+    def makeService(self, options: dict[str, Any]) -> service.Service:
         """
         Construct a TCPServer from a factory defined in Cowrie.
         """

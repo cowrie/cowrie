@@ -11,6 +11,7 @@ from __future__ import annotations
 import struct
 import unittest
 from hashlib import md5
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from twisted.conch.ssh.common import NS
@@ -57,7 +58,7 @@ def _kexinit_payload(kex_algs: list[bytes]) -> bytes:
 class TestKexInitEscaping(unittest.TestCase):
     """A malformed KEXINIT must not crash and must not log raw control bytes."""
 
-    def _kex_event(self, packet: bytes) -> dict:
+    def _kex_event(self, packet: bytes) -> dict[str, Any]:
         t = ssh_transport.HoneyPotSSHTransport()
         t.transport = MagicMock()
         dispatched = capture_events(t)
@@ -218,7 +219,7 @@ class TestUnexpectedKexMessage(unittest.TestCase):
         kexAlg: bytes | None = None,
         primes: dict[int, list[tuple[int, int]]] | None = None,
         negotiated: bool = True,
-    ) -> tuple[ssh_transport.HoneyPotSSHTransport, list[dict], MagicMock]:
+    ) -> tuple[ssh_transport.HoneyPotSSHTransport, list[dict[str, Any]], MagicMock]:
         t = ssh_transport.HoneyPotSSHTransport()
         t.transport = MagicMock()
         t.incomingPacketSequence = self.SEQUENCE

@@ -34,14 +34,14 @@ COMMENT = "First seen by #Cowrie SSH/telnet Honeypot http://github.com/cowrie/co
 TIME_SINCE_FIRST_DOWNLOAD = datetime.timedelta(minutes=1)
 
 
-def readBody(response: IResponse) -> defer.Deferred:
+def readBody(response: IResponse) -> defer.Deferred[Any]:
     """
     Read response body with proper handling to avoid deprecation warnings.
     This is a wrapper around client.readBody that ensures compatibility.
     """
     from twisted.internet.protocol import Protocol
 
-    d: defer.Deferred = defer.Deferred()
+    d: defer.Deferred[Any] = defer.Deferred()
 
     class BodyCollector(Protocol):
         def __init__(self):
@@ -167,7 +167,9 @@ class Output(cowrie.core.output.Output):
         return True
 
     def _build_headers(
-        self, content_type: str | None = None, extra_headers: dict | None = None
+        self,
+        content_type: str | None = None,
+        extra_headers: dict[str, Any] | None = None,
     ) -> http_headers.Headers:
         """Build common HTTP headers for VT API requests"""
         headers_dict = {
@@ -186,7 +188,7 @@ class Output(cowrie.core.output.Output):
         url: bytes,
         headers: http_headers.Headers,
         body: IBodyProducer | None = None,
-        process_response: Callable | None = None,
+        process_response: Callable[..., Any] | None = None,
         valid_codes: list[int] | None = None,
         error_prefix: str = "VT request",
     ) -> defer.Deferred[Any]:
@@ -229,7 +231,7 @@ class Output(cowrie.core.output.Output):
         return d  # type: ignore[no-any-return]
 
     def _parse_scan_results(
-        self, last_analysis_results: dict
+        self, last_analysis_results: dict[str, Any]
     ) -> dict[str, dict[str, str]]:
         """Parse scan results into standardized format"""
         scans_summary: dict[str, dict[str, str]] = {}
@@ -580,7 +582,7 @@ class Output(cowrie.core.output.Output):
 
     def _post_comment(
         self, resource_type: str, resource_id: str, comment_type: str
-    ) -> defer.Deferred:
+    ) -> defer.Deferred[Any]:
         """
         Send a comment to VirusTotal for a file or URL
 
