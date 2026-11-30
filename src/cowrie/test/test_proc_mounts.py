@@ -34,19 +34,15 @@ class ProcMountsTests(unittest.TestCase):
         self.proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
         self.tr = FakeTransport("", "31337")
         self.proto.makeConnection(self.tr)
-        self.tr.clear()
-
-    def tearDown(self) -> None:
-        self.proto.connectionLost()
+        self.addCleanup(self.proto.connectionLost)
 
     def run_line(self, line: bytes) -> bytes:
-        """Send one line, return only the bytes it produced (prompt stripped)."""
+        """What one line prints before the next prompt."""
         self.tr.clear()
         self.proto.lineReceived(line)
-        out: bytes = self.tr.value()
-        if out.endswith(PROMPT):
-            out = out[: -len(PROMPT)]
-        return out
+        output: bytes = self.tr.value()
+        self.assertTrue(output.endswith(PROMPT), output)
+        return output.removesuffix(PROMPT)
 
     def mounts(self) -> list[list[bytes]]:
         out = self.run_line(b"cat /proc/mounts")
