@@ -49,6 +49,9 @@ class ExecChannelPrefixTests(unittest.TestCase):
             run_exec(b"xxxxxx"), b"bash: line 1: xxxxxx: command not found\n"
         )
 
+    def test_dollar_zero_is_the_name_in_the_errors(self) -> None:
+        self.assertEqual(run_exec(b"echo Z:`echo $0`"), b"Z:bash\n")
+
     def test_errors_name_their_line(self) -> None:
         self.assertEqual(
             run_exec(

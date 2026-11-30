@@ -108,6 +108,27 @@ class ShellVariableTests(unittest.TestCase):
         self.assertRegex(child, rb"^[1-9][0-9]*\n$")
         self.assertNotEqual(child, pid)
 
+    # $0 is the name the shell was invoked by: "-bash" for a login shell
+    def test_dollar_zero_names_the_login_shell(self) -> None:
+        self.assertEqual(self.run_line(b"echo $0"), b"-bash\n")
+        self.assertEqual(self.run_line(b'echo "${0}" ${0#-}'), b"-bash bash\n")
+        self.assertEqual(self.run_line(b"echo Z:`echo $0`"), b"Z:-bash\n")
+
+    # a shell started by a command is named as that command was typed
+    def test_dollar_zero_in_a_started_shell(self) -> None:
+        self.assertEqual(self.run_line(b"sh -c 'echo $0'"), b"sh\n")
+        self.assertEqual(self.run_line(b"/bin/bash -c 'echo $0'"), b"/bin/bash\n")
+
+    # in a script it is the script, and a function does not change it
+    def test_dollar_zero_in_a_script_and_a_function(self) -> None:
+        self.proto.lineReceived(b"echo 'echo \"$0 $1\"' > /tmp/s.sh")
+        self.assertEqual(self.run_line(b"sh /tmp/s.sh one"), b"/tmp/s.sh one\n")
+        self.assertEqual(self.run_line(b'f() { echo "$0 $1"; }; f arg'), b"-bash arg\n")
+
+    # it is a parameter, not a variable: set and env do not list it
+    def test_dollar_zero_is_not_listed(self) -> None:
+        self.assertEqual(self.run_line(b"set | grep -c '^0='"), b"0\n")
+
     # $((...)) is integer arithmetic
     def test_arithmetic_expansion(self) -> None:
         self.proto.lineReceived(b"n=4")
