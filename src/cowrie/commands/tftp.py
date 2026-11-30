@@ -124,6 +124,8 @@ class TFTPClient(DatagramProtocol):
         self.timeout_call: IDelayedCall | None = None
         self.bytes_received = 0
         self.server_tid: tuple[str, int] | None = None  # Server's transfer ID (port)
+        # The artifact ends a stalled transfer, and any left at shutdown.
+        artifact.on_abort = self.abort
 
     def startProtocol(self) -> None:
         """Called when protocol starts - send initial RRQ"""
@@ -141,6 +143,14 @@ class TFTPClient(DatagramProtocol):
         """Called when protocol stops"""
         if self.timeout_call is not None and self.timeout_call.active():
             self.timeout_call.cancel()
+
+    def abort(self) -> None:
+        """Fail an unfinished transfer the way a TFTP timeout does."""
+        if self.deferred.called:
+            return
+        if self.timeout_call is not None and self.timeout_call.active():
+            self.timeout_call.cancel()
+        self.deferred.errback(Exception("TFTP: Transfer timed out"))
 
     def sendRRQ(self) -> None:
         """Send Read ReQuest packet"""
@@ -490,9 +500,7 @@ class Command_tftp(HoneyPotCommand):
             self.fs.update_realfile(
                 self.fs.getfile(self.fakeoutfile), self.artifactFile.shasumFilename
             )
-            self.fs.chown(
-                self.fakeoutfile, self.user["uid"], self.user["gid"]
-            )
+            self.fs.chown(self.fakeoutfile, self.user["uid"], self.user["gid"])
 
         self._safe_exit()
 
@@ -545,7 +553,7 @@ class Command_tftp(HoneyPotCommand):
         # port) and _ensure_artifact_closed, which closes and removes the partial
         # artifact.
         if self.tftp_client:
-            if self.tftp_client.deferred and not self.tftp_client.deferred.called:
+            if not self.tftp_client.deferred.called:
                 self.tftp_client.deferred.cancel()
 
         self.write("^C")

@@ -49,7 +49,7 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
     _log = Logger()
     bannerSent: bool = False
     user: bytes
-    _pamDeferred: defer.Deferred | None
+    _pamDeferred: defer.Deferred[Any] | None
 
     def serviceStarted(self) -> None:
         self.interfaceToMethod[credentials.IUsername] = b"none"
@@ -62,7 +62,7 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
             self.interfaceToMethod[credentials.IPluggableAuthenticationModulesIP] = (
                 b"keyboard-interactive"
             )
-        self._pamDeferred: defer.Deferred | None = None
+        self._pamDeferred: defer.Deferred[Any] | None = None
         userauth.SSHUserAuthServer.serviceStarted(self)
 
     def sendBanner(self):
@@ -85,7 +85,10 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
         if not banner or not banner.strip():
             return
 
-        self.transport.sendPacket(userauth.MSG_USERAUTH_BANNER, NS(banner) + NS(b"en"))
+        if self.transport is not None:
+            self.transport.sendPacket(
+                userauth.MSG_USERAUTH_BANNER, NS(banner) + NS(b"en")
+            )
 
     def ssh_USERAUTH_REQUEST(self, packet: bytes) -> Any:
         """
@@ -127,7 +130,7 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
         """
         Allow every login
         """
-        srcIp: str = self.transport.transport.getPeer().host  # type: ignore
+        srcIp: str = self.transport.transport.getPeer().host  # type: ignore[union-attr]
         c = credentials.Username(self.user, events=self.transport.events)  # type: ignore[union-attr]
         return self.portal.login(c, srcIp, IConchUser)
 
@@ -138,7 +141,7 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
         password = getNS(packet[1:])[0]
         if password == b"\x00":
             return None  # sshamble
-        srcIp = self.transport.transport.getPeer().host  # type: ignore
+        srcIp = self.transport.transport.getPeer().host  # type: ignore[union-attr]
         c = credentials.UsernamePasswordIP(
             self.user,
             password,
@@ -157,12 +160,12 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
           credentials.PluggableAuthenticationModulesIP
         """
         if self._pamDeferred is not None:
-            self.transport.sendDisconnect(  # type: ignore
+            self.transport.sendDisconnect(  # type: ignore[union-attr]
                 DISCONNECT_PROTOCOL_ERROR,
                 "only one keyboard interactive attempt at a time",
             )
             return defer.fail(error.IgnoreAuthentication())
-        src_ip = self.transport.transport.getPeer().host  # type: ignore
+        src_ip = self.transport.transport.getPeer().host  # type: ignore[union-attr]
         c = credentials.PluggableAuthenticationModulesIP(
             self.user,
             self._pamConv,
@@ -171,7 +174,7 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
         )
         return self.portal.login(c, src_ip, IConchUser).addErrback(self._ebPassword)
 
-    def _pamConv(self, items: list[tuple[Any, int]]) -> defer.Deferred:
+    def _pamConv(self, items: list[tuple[Any, int]]) -> defer.Deferred[Any]:
         """
         Convert a list of PAM authentication questions into a
         MSG_USERAUTH_INFO_REQUEST.  Returns a Deferred that will be called
@@ -197,7 +200,7 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
         for prompt, echo in resp:
             packet += NS(prompt)
             packet += bytes((echo,))
-        self.transport.sendPacket(userauth.MSG_USERAUTH_INFO_REQUEST, packet)  # type: ignore
+        self.transport.sendPacket(userauth.MSG_USERAUTH_INFO_REQUEST, packet)  # type: ignore[union-attr]
         self._pamDeferred = defer.Deferred()
         return self._pamDeferred
 
@@ -216,15 +219,15 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
             # INFO_REQUEST outstanding it is either unsolicited or a repeat of
             # a response already consumed, so refuse it the way the other
             # sequence violations here do.
-            self.transport.sendDisconnect(  # type: ignore
+            self.transport.sendDisconnect(  # type: ignore[union-attr]
                 DISCONNECT_PROTOCOL_ERROR,
                 "unexpected keyboard interactive response",
             )
             return
 
-        d: defer.Deferred = self._pamDeferred
+        d: defer.Deferred[Any] = self._pamDeferred
         self._pamDeferred = None
-        resp: list
+        resp: list[Any]
 
         try:
             resp = []

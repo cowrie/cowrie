@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import treq
 from twisted.logger import Logger
@@ -32,11 +33,7 @@ class Output(cowrie.core.output.Output):
         # Nothing to clean up; treq requests are fire-and-forget
         pass
 
-    def write(self, event: dict) -> None:
-        log_keys = [k for k in event if k.startswith("log_")]
-        for k in log_keys:
-            del event[k]
-
+    def write(self, event: dict[str, Any]) -> None:
         msgtxt = f"[Cowrie {event['sensor']}]\nEvent: {event['eventid']}\nSource: {event['src_ip']}\nSession: {event['session']}"
 
         if event["eventid"] == "cowrie.login.success":

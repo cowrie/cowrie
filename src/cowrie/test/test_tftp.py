@@ -25,6 +25,7 @@ from cowrie.commands.tftp import (
     OPCODE_RRQ,
     TFTP_BLOCK_SIZE,
     Command_tftp,
+    TFTPClient,
     tftp_rate_limiter,
 )
 from cowrie.core.artifact import Artifact
@@ -107,6 +108,13 @@ class MockTFTPServer(DatagramProtocol):
             self.transport.write(packet, self.client_addr)  # type: ignore[union-attr]
 
 
+class StallingTFTPServer(MockTFTPServer):
+    """Sends the first block, then never answers again."""
+
+    def sendNextBlock(self, acked_block: int) -> None:
+        pass
+
+
 class ShellTftpCommandTests(unittest.TestCase):
     """Basic tests for TFTP command parsing"""
 
@@ -181,10 +189,10 @@ class ShellTftpAsyncTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.proto.connectionLost()
 
-    def serve(self, content: bytes) -> int:
+    def serve(self, content: bytes, server_class: type = MockTFTPServer) -> int:
         """Start a mock TFTP server on loopback and return its port."""
         server = reactor.listenUDP(
-            0, MockTFTPServer(content), interface="127.0.0.1", maxPacketSize=8192
+            0, server_class(content), interface="127.0.0.1", maxPacketSize=8192
         )
         self.addCleanup(server.stopListening)
         return cast("IPv4Address", server.getHost()).port
@@ -282,6 +290,26 @@ class ShellTftpAsyncTests(unittest.TestCase):
         with open(self.downloaded()[0]["outfile"], "rb") as f:
             self.assertEqual(f.read(), large_content)
 
+    def test_stalled_transfer_ended_by_its_artifact(self) -> None:
+        """Ending the artifact (idle deadline or shutdown) stops a stalled
+        transfer, reports it, and stores the block that arrived."""
+        content = b"Z" * (TFTP_BLOCK_SIZE * 3)
+        port = self.serve(content, StallingTFTPServer)
+        self.proto.lineReceived(
+            f"tftp -c get /tmp/stall.bin 127.0.0.1:{port}\n".encode()
+        )
+        artifact = self.proto.cmdstack[-1].artifactFile
+        self.assertTrue(pump(lambda: artifact.fp.tell() > 0), "no block arrived")
+
+        artifact.abort()
+
+        self.assertTrue(pump(lambda: self.failed()), "stall was not reported")
+        self.assertIn("timed out", self.failed()[0]["error"])
+        self.assertTrue(pump(lambda: self.tr.value().endswith(PROMPT)))
+        with open(artifact.shasumFilename, "rb") as f:
+            self.assertEqual(f.read(), content[:TFTP_BLOCK_SIZE])
+        os.remove(artifact.shasumFilename)
+
     def test_download_over_limit_is_refused(self) -> None:
         """A transfer past download_limit_size must abort, end to end."""
         limited_port = self.serve(b"Y" * (TFTP_BLOCK_SIZE * 3))
@@ -335,6 +363,32 @@ class TFTPArtifactCloseTests(unittest.TestCase):
         with open(cmd.artifactFile.shasumFilename, "rb") as f:
             self.assertEqual(f.read(), content)
         os.remove(cmd.artifactFile.shasumFilename)
+
+    def test_ending_the_artifact_fails_the_transfer(self) -> None:
+        """An artifact ended before its transfer finished fails the transfer
+        the way a TFTP timeout does, so the command reports and exits."""
+        client = TFTPClient("192.0.2.1", 69, "/tmp/file", Artifact("tftp-download"))
+        failures: list[Failure] = []
+        client.deferred.addErrback(failures.append)
+
+        client.artifact.abort()
+
+        self.assertEqual(len(failures), 1)
+        self.assertIn("timed out", failures[0].getErrorMessage())
+        self.assertTrue(client.artifact.closed)
+
+    def test_stop_after_transfer_finished_is_a_no_op(self) -> None:
+        """Teardown after a resolved transfer must leave the stored file alone."""
+        client = TFTPClient("192.0.2.1", 69, "/tmp/file", Artifact("tftp-download"))
+        client.artifact.write(b"complete transfer\n")
+        client.artifact.close()
+        stored = client.artifact.shasumFilename
+        client.deferred.callback(None)
+
+        client.stopProtocol()
+
+        self.assertTrue(os.path.exists(stored))
+        os.remove(stored)
 
 
 class TFTPHostnameResolutionTests(unittest.TestCase):
@@ -396,7 +450,11 @@ class TFTPHostnameResolutionTests(unittest.TestCase):
             assert client is not None
             self.assertEqual(client.host, "127.0.0.1")
         finally:
-            if client and client.timeout_call and client.timeout_call.active():
+            if (
+                client is not None
+                and client.timeout_call
+                and client.timeout_call.active()
+            ):
                 client.timeout_call.cancel()
             if cmd.udp_port:
                 cmd.udp_port.stopListening()
@@ -677,8 +735,6 @@ class TFTPDownloadLimitTests(unittest.TestCase):
         os.rmdir(self.tmpdir)
 
     def _client(self, limit_size: int) -> Any:
-        from cowrie.commands.tftp import TFTPClient
-
         artifact = Artifact("tftp-limit")
         self._artifacts.append(artifact)
         client = TFTPClient("127.0.0.1", 69, "f", artifact, limit_size=limit_size)
@@ -747,7 +803,11 @@ class TFTPDownloadLimitTests(unittest.TestCase):
             assert client is not None
             self.assertEqual(client.limit_size, 1234)
         finally:
-            if client and client.timeout_call and client.timeout_call.active():
+            if (
+                client is not None
+                and client.timeout_call
+                and client.timeout_call.active()
+            ):
                 client.timeout_call.cancel()
             if cmd.udp_port:
                 cmd.udp_port.stopListening()

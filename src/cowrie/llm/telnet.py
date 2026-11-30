@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import traceback
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch.ssh import session
 from twisted.conch.telnet import ECHO, SGA, TelnetBootstrapProtocol
@@ -56,15 +56,16 @@ class HoneyPotTelnetSession(TelnetBootstrapProtocol):
             )
 
         # required because HoneyPotBaseProtocol relies on avatar.avatar.home
-        self.avatar = self
+        self.avatar: HoneyPotTelnetSession | None = self
 
     def connectionMade(self):
         processprotocol = TelnetSessionProcessProtocol(self)
+        transport: Any = self.transport
 
         # If we are dealing with a proper Telnet client: enable server echo
-        if self.transport.options:
-            self.transport.willChain(SGA)
-            self.transport.willChain(ECHO)
+        if transport.options:
+            transport.willChain(SGA)
+            transport.willChain(ECHO)
 
         self.protocol = insults.LoggingTelnetServerProtocol(
             llmproto.HoneyPotInteractiveTelnetProtocol, self

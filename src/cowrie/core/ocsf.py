@@ -33,6 +33,7 @@ OCSF_VERSION = "1.8.0"
 PRODUCT_NAME = "Cowrie Honeypot"
 VENDOR_NAME = "Cowrie"
 
+
 def _raw_data(logentry: dict[str, Any]) -> str:
     """
     Serialize the original Cowrie event to a compact JSON string for OCSF's
@@ -43,9 +44,7 @@ def _raw_data(logentry: dict[str, Any]) -> str:
     value can never crash the output observer.
     """
     raw = {
-        key: value
-        for key, value in logentry.items()
-        if not key.startswith("log_") and key not in ("time", "system")
+        key: value for key, value in logentry.items() if key not in ("time", "system")
     }
     return json.dumps(raw, sort_keys=True, separators=(",", ":"), default=str)
 

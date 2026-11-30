@@ -3,6 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+# ABOUTME: The honeypot's SSH transport layer: version exchange, key exchange
+# ABOUTME: and packet framing, with logging of what each client sends.
+
 """
 The lowest level SSH protocol. This handles the key negotiation, the
 encryption and the compression. The transport layer is described in
@@ -28,9 +31,10 @@ from twisted.python import failure, randbytes
 from cowrie.core.config import CowrieConfig
 from cowrie.core.events import EventLog, transport_events
 from cowrie.core.utils import escape_nonprintable, hassh_client
+from cowrie.ssh.kex import KexMessageTransport
 
 
-class HoneyPotSSHTransport(transport.SSHServerTransport, TimeoutMixin):
+class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
     _log = Logger()
     startTime: float = 0.0
     gotVersion: bool = False
@@ -188,6 +192,11 @@ class HoneyPotSSHTransport(transport.SSHServerTransport, TimeoutMixin):
         while packet:
             messageNum = ord(packet[0:1])
             self.dispatchMessage(messageNum, packet[1:])
+            # loseConnection() only schedules the close. A packet that made us
+            # drop the connection must also be the last one we process, even
+            # when the client sent more packets in the same read.
+            if self.transport is None or self.transport.disconnecting:
+                return
             packet = self.getPacket()
 
     def dispatchMessage(self, messageNum: int, payload: bytes) -> None:

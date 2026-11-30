@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import socket
 import time
+from typing import Any
 
 from prometheus_client import Counter, Gauge, Histogram, start_http_server
 from twisted.internet import reactor, task
@@ -117,7 +118,7 @@ class Output(cowrie.core.output.Output):
         for interval, loop in self._loops:
             loop.start(interval, now=False)
 
-    def write(self, event: dict) -> None:
+    def write(self, event: dict[str, Any]) -> None:
         try:
             eid = event["eventid"]
 
@@ -153,7 +154,7 @@ class Output(cowrie.core.output.Output):
                 self._log.info("[Prometheus] Exception: {error}", error=e)
             py_exceptions.labels(exception=e.__class__.__name__).inc()
 
-    def _on_session_connect(self, ev: dict) -> None:
+    def _on_session_connect(self, ev: dict[str, Any]) -> None:
         transport = ev.get("protocol", "ssh")
         sensor = self.host_label
         sid = ev["session"]
@@ -165,7 +166,7 @@ class Output(cowrie.core.output.Output):
         asn = ev.get("src_persist_as", "UNK")
         source_ip_total.labels(ip, asn).inc()
 
-    def _on_session_closed(self, ev: dict) -> None:
+    def _on_session_closed(self, ev: dict[str, Any]) -> None:
         sid = ev["session"]
         transport = ev.get("protocol", "ssh")
         sensor = self.host_label
@@ -176,7 +177,7 @@ class Output(cowrie.core.output.Output):
         if start_ts:
             session_duration.labels(transport).observe(time.time() - start_ts)
 
-    def _on_login(self, ev: dict, *, success: bool) -> None:
+    def _on_login(self, ev: dict[str, Any], *, success: bool) -> None:
         res = "success" if success else "fail"
         user = ev.get("username", "unknown")
         passwd = ev.get("password", "")
@@ -184,18 +185,18 @@ class Output(cowrie.core.output.Output):
         if passwd:
             password_length.observe(len(str(passwd)))
 
-    def _on_command(self, ev: dict) -> None:
+    def _on_command(self, ev: dict[str, Any]) -> None:
         cmd = ev.get("input", "").strip().split(" ")[0][:30]  # first token
         commands_total.labels(cmd, self.host_label).inc()
 
-    def _on_download(self, ev: dict) -> None:
+    def _on_download(self, ev: dict[str, Any]) -> None:
         proto = ev.get("shasum", "").split(":")[0] or "unknown"
         size = int(ev.get("len", 0))
         dtime = float(ev.get("duration", 0))
         dl_bytes_total.labels(proto, self.host_label).inc(size)
         dl_time_hist.labels(proto).observe(dtime)
 
-    def _on_outbound(self, ev: dict) -> None:
+    def _on_outbound(self, ev: dict[str, Any]) -> None:
         dst_ip = ev.get("dst_ip", "unknown")
         dst_port = str(ev.get("dst_port", "0"))
         outbound_total.labels(dst_ip, dst_port).inc()

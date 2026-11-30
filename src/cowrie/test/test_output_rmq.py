@@ -15,13 +15,19 @@ from collections import deque
 from typing import Any
 from unittest.mock import Mock, patch
 
-from pika import frame, spec
 from twisted.internet.address import IPv4Address
 from twisted.internet.error import ConnectionLost
 from twisted.internet.testing import MemoryReactorClock, StringTransport
 from twisted.python.failure import Failure
 
-from cowrie.output import rmq
+try:
+    from pika import frame, spec
+
+    from cowrie.output import rmq
+
+    _HAS_PIKA = True
+except ImportError:
+    _HAS_PIKA = False
 
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
@@ -98,7 +104,7 @@ class Broker:
 
     def publishes(self) -> list[tuple[str, str, Any, bytes]]:
         """Return (exchange, routing key, properties, body) per publish."""
-        result = []
+        result: list[list[Any]] = []
         for f in self.received():
             if isinstance(f, frame.Method) and isinstance(f.method, spec.Basic.Publish):
                 result.append([f.method.exchange, f.method.routing_key, None, b""])
@@ -109,6 +115,7 @@ class Broker:
         return [tuple(r) for r in result]
 
 
+@unittest.skipUnless(_HAS_PIKA, "pika is not installed")
 class RabbitMQOutputTests(unittest.TestCase):
     def setUp(self) -> None:
         self.reactor = MemoryReactorClock()

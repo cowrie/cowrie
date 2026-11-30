@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 from twisted.logger import Logger
 
 from cowrie.core.artifact import temp_download_path
-from cowrie.core.config import CowrieConfig
 from cowrie.shell import fs
 
 if TYPE_CHECKING:
@@ -26,6 +25,23 @@ FD_CAPTURE = "capture"
 FD_FILE = "file"
 FD_FILE_INPUT = "file_input"
 FD_DEVNULL = "devnull"
+
+# The terminal's output streams. A terminal target names the stream it writes
+# to, so a duplicated fd (2>&1) keeps writing to the stream it was copied from.
+TERMINAL_STDOUT = (FD_TERMINAL, 1)
+TERMINAL_STDERR = (FD_TERMINAL, 2)
+
+# bash 5.3's builtins (`compgen -b`). An error a builtin reports carries the
+# shell's prefix ("-bash: echo: ..."); an external command reports under the
+# name it was run by ("uname: ...").
+BASH_BUILTINS = frozenset(
+    ". : [ alias bg bind break builtin caller cd command compgen complete "
+    "compopt continue declare dirs disown echo enable eval exec exit export "
+    "false fc fg getopts hash help history jobs kill let local logout mapfile "
+    "popd printf pushd pwd read readarray readonly return set shift shopt "
+    "source suspend test times trap true type typeset ulimit umask unalias "
+    "unset wait".split()
+)
 
 # Soft limit on open file descriptors (ulimit -n). A redirection naming an fd at
 # or above this is rejected by bash with "Bad file descriptor"; valid fds are
@@ -70,10 +86,10 @@ class PipeProtocol:
         # will ever feed it.
         self.stdin_from_pipe: bool = False
         self.protocol = protocol
-        # The command inherits its shell's fd table for stdout/stderr (fds 1
-        # and 2), as a forked process inherits its parent's open files, then
-        # applies its own redirections on top. Without one it writes to the
-        # terminal.
+        # The command inherits its shell's output fds (1, 2 and any higher
+        # ones open), as a forked process inherits its parent's open files,
+        # then applies its own redirections on top. Without them it writes to
+        # the terminal.
         self.base_targets = base_targets
         self.redirections = redirections or []
 
@@ -82,12 +98,19 @@ class PipeProtocol:
         self.targets: dict[int, tuple[str, Any]] = {}
 
         self.redirection_error = False
-        self.redirect_real_files: list[tuple[str, str]] = []
         # Set once a write finds the client gone, so a command that keeps
         # writing (a download's progress meter) logs the loss only once
         self.terminal_lost = False
+        # Set once the command wrote to a closed stdout; the write failed and
+        # was reported, and the command ends with a failure status.
+        self.stdout_write_failed = False
         self._setup_redirections()
         self.has_redirection_error = self.redirection_error
+
+    def output_fds(self) -> dict[int, tuple[str, Any]]:
+        """The fd table without stdin: what a shell this command starts, or a
+        group these redirections apply to, writes through."""
+        return {fd: target for fd, target in self.targets.items() if fd != 0}
 
     def _out_of_range_fd(self, op: dict[str, Any]) -> int | None:
         """Return the first file descriptor in ``op`` that exceeds the open-file
@@ -107,15 +130,15 @@ class PipeProtocol:
 
     def _setup_redirections(self) -> None:
         """Process redirection operations to build the FD table."""
-        # Inherit the shell's stdout/stderr (fds 1 and 2), or default to the
-        # terminal; then apply this command's own redirections on top.
+        # Inherit the shell's output fds as they are, including a closed
+        # stdout or stderr, or without them write to the terminal; then apply
+        # this command's own redirections on top.
         self.targets[0] = (FD_STDIN, None)
-        if self.base_targets is not None:
-            self.targets[1] = self.base_targets.get(1, (FD_TERMINAL, None))
-            self.targets[2] = self.base_targets.get(2, (FD_TERMINAL, None))
+        if self.base_targets is None:
+            self.targets[1] = TERMINAL_STDOUT
+            self.targets[2] = TERMINAL_STDERR
         else:
-            self.targets[1] = (FD_TERMINAL, None)
-            self.targets[2] = (FD_TERMINAL, None)
+            self.targets.update(self.base_targets)
 
         # Defer reading stdin until all redirections are processed, so that
         # when an output redirection truncates the file also used for input
@@ -170,6 +193,9 @@ class PipeProtocol:
                 fd = op["fd"]
                 self.targets[fd] = self.targets[op["target"]]
 
+            elif op["type"] == "close":
+                self.targets.pop(op["fd"], None)
+
         if isinstance(pending_stdin, str):
             self.input_data = self.protocol.fs.file_contents(pending_stdin)
         elif pending_stdin is not None:
@@ -204,13 +230,14 @@ class PipeProtocol:
             safeoutfile = self._create_redirect_target(outfile)
             if safeoutfile is None:
                 return None
+            # The fresh backing file starts empty, even for an append.
+            start_size = 0
         else:
             reuse = self._reuse_existing_backing(outfile, p, append)
             if reuse is None:
                 return None
             safeoutfile, start_size = reuse
 
-        self.redirect_real_files.append((safeoutfile, outfile))
         return {
             "virtual": outfile,
             "real": safeoutfile,
@@ -219,14 +246,17 @@ class PipeProtocol:
         }
 
     def _needs_new_backing(self, p: Any) -> bool:
-        """Decide whether to create a fresh real file for redirection target."""
+        """Decide whether a redirection needs a fresh backing file.
+
+        Only backing files this connection created for its own writes are
+        written in place. Every other backing file is read-only: honeyfs
+        files and downloads, which point into the hash store. A redirection
+        to one of those gets a fresh, empty backing file, so neither the
+        honeyfs nor a stored sample ever changes.
+        """
         if not p or not p[fs.A_REALFILE]:
             return True
-        # Don't modify files from the honeyfs - create new backing instead
-        contents_path = CowrieConfig.get(
-            "honeypot", "contents_path", fallback="honeyfs"
-        )
-        return bool(p[fs.A_REALFILE].startswith(contents_path))
+        return p[fs.A_REALFILE] not in self.protocol.fs.backing_files
 
     def _create_redirect_target(self, outfile: str) -> str | None:
         """Create a new backing file for a redirected output target."""
@@ -258,6 +288,7 @@ class PipeProtocol:
             self.protocol.fs.update_realfile(
                 self.protocol.fs.getfile(outfile), safeoutfile
             )
+        self.protocol.fs.backing_files.add(safeoutfile)
         return safeoutfile
 
     def _reuse_existing_backing(
@@ -281,12 +312,10 @@ class PipeProtocol:
         return safeoutfile, start_size
 
     def _emit_redirection_error(self, message: str) -> None:
-        """Send a redirection-related error to the terminal and flag failure."""
+        """Report a failed redirection on stderr and flag failure. As in bash,
+        stderr is fd 2 as the redirections before the failed one left it."""
         self.redirection_error = True
-        try:
-            self.protocol.terminal.write(message.encode("utf8"))
-        except Exception:
-            self._log.info("{msg}", msg=message)
+        self._write_to_fd(2, message.encode("utf8"))
 
     def connectionMade(self) -> None:
         if self.input_data is None:
@@ -311,19 +340,22 @@ class PipeProtocol:
         self._log.info(
             "processExited for {cmd}, status {status}",
             cmd=self.cmd,
-            status=reason.value.exitCode,
+            status=getattr(reason.value, "exitCode", None),
         )
 
     def processEnded(self, reason: failure.Failure) -> None:
         self._log.info(
             "processEnded for {cmd}, status {status}",
             cmd=self.cmd,
-            status=reason.value.exitCode,
+            status=getattr(reason.value, "exitCode", None),
         )
 
-    def _write_to_terminal(self, data: bytes) -> None:
+    def _write_to_terminal(self, stream: int, data: bytes) -> None:
         if self.protocol is not None and self.protocol.terminal is not None:
-            self.protocol.terminal.write(data)
+            if stream == 2:
+                self.protocol.terminal.writeStderr(data)
+            else:
+                self.protocol.terminal.write(data)
         elif not self.terminal_lost:
             self.terminal_lost = True
             self._log.info("Connection was probably lost. Could not write to terminal")
@@ -337,13 +369,16 @@ class PipeProtocol:
     def _write_to_fd(self, fd: int, data: bytes) -> None:
         target = self.targets.get(fd)
         if not target:
-            # Fallback or closed
+            # A closed fd: the write fails. Only a failed write to stdout is
+            # reported, as a real command checks that one.
+            if fd == 1 and data:
+                self._report_closed_stdout()
             return
 
         t_type, t_val = target
 
         if t_type == FD_TERMINAL:
-            self._write_to_terminal(data)
+            self._write_to_terminal(t_val, data)
         elif t_type == FD_CAPTURE:
             # The sink is a bytearray shared by every command writing to this
             # fd (a capture subshell, or a pipeline stage feeding the next).
@@ -352,6 +387,17 @@ class PipeProtocol:
             self._write_to_file(t_val, data)
         elif t_type == FD_DEVNULL:
             pass
+
+    def _report_closed_stdout(self) -> None:
+        """Report, once, that the command wrote to a closed stdout, the way
+        the command itself would (see HoneyPotCommand.closed_stdout_error)."""
+        if self.stdout_write_failed:
+            return
+        self.stdout_write_failed = True
+        name = self.argv0 or ""
+        prefix = self.error_prefix if name in BASH_BUILTINS else ""
+        message = self.cmd.closed_stdout_error
+        self._write_to_fd(2, f"{prefix}{name}: {message}\n".encode())
 
     def _write_to_file(self, file_info: dict[str, Any], data: bytes) -> None:
         real_path = file_info["real"]

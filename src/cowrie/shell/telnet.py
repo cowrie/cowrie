@@ -15,7 +15,7 @@ Telnet User Session management for the Honeypot
 from __future__ import annotations
 
 import traceback
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch.ssh import session
 from twisted.conch.telnet import ECHO, SGA, TelnetBootstrapProtocol
@@ -75,18 +75,19 @@ class HoneyPotTelnetSession(TelnetBootstrapProtocol):
             )
 
         # required because HoneyPotBaseProtocol relies on avatar.avatar.home
-        self.avatar = self
+        self.avatar: HoneyPotTelnetSession | None = self
 
         # Do the delayed file system initialization
         self.server.initFileSystem(self.home)
 
     def connectionMade(self):
         processprotocol = TelnetSessionProcessProtocol(self)
+        transport: Any = self.transport
 
         # If we are dealing with a proper Telnet client: enable server echo
-        if self.transport.options:
-            self.transport.willChain(SGA)
-            self.transport.willChain(ECHO)
+        if transport.options:
+            transport.willChain(SGA)
+            transport.willChain(ECHO)
 
         self.protocol = insults.LoggingTelnetServerProtocol(
             cproto.HoneyPotInteractiveTelnetProtocol, self
@@ -101,6 +102,9 @@ class HoneyPotTelnetSession(TelnetBootstrapProtocol):
 
     def connectionLost(self, reason: failure.Failure = connectionDone) -> None:
         TelnetBootstrapProtocol.connectionLost(self, reason)
+        # Twisted calls logout() only after this, once the server is gone.
+        if self.server is not None:
+            self.server.logout(getattr(self.transport, "events", None))
         self.server = None
         self.avatar = None
         self.protocol = None

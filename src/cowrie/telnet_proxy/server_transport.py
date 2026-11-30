@@ -3,6 +3,9 @@
 # SPDX-FileCopyrightText: 2021-2025 Michel Oosterhof <michel@oosterhof.net>
 #
 # SPDX-License-Identifier: BSD-3-Clause
+
+# ABOUTME: The telnet proxy's side facing the attacker: connects to a backend
+# ABOUTME: and hands traffic both ways to the TelnetHandler.
 """
 Telnet Transport and Authentication for the Honeypot
 
@@ -13,11 +16,12 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch.telnet import TelnetTransport
 from twisted.internet import reactor
 from twisted.internet.endpoints import TCP4ClientEndpoint
+from twisted.internet.protocol import connectionDone
 from twisted.logger import Logger
 from twisted.protocols.policies import TimeoutMixin
 
@@ -33,6 +37,8 @@ if TYPE_CHECKING:
 # object is added for Python 2.7 compatibility (#1198) - as is super with args
 class FrontendTelnetTransport(TimeoutMixin, TelnetTransport):
     _log = Logger()
+    transport: Any
+    client: Any
 
     # The session's event emitter, bound in connectionMade when the running
     # application provides a dispatcher.
@@ -51,12 +57,6 @@ class FrontendTelnetTransport(TimeoutMixin, TelnetTransport):
 
         self.pool_interface = None
         self.client = None
-        self.frontendAuthenticated = False
-        self.delayedPacketsToBackend = []
-
-        # this indicates whether the client effectively connected to the backend
-        # if they did we recycle the VM, else the VM can be considered "clean"
-        self.client_used_backend = False
 
         # only used when simple proxy (no pool) set
         self.backend_ip = None
@@ -202,7 +202,7 @@ class FrontendTelnetTransport(TimeoutMixin, TelnetTransport):
         # signal that we're closing to the handler
         self.telnetHandler.close()
 
-    def connectionLost(self, reason):
+    def connectionLost(self, reason: failure.Failure = connectionDone) -> None:
         """
         Fires on pre-authentication disconnects
         """
@@ -239,20 +239,3 @@ class FrontendTelnetTransport(TimeoutMixin, TelnetTransport):
                 self.events.session_closed(duration_ms)
         if self.events is not None:
             self.events.close()
-
-    def packet_buffer(self, payload):
-        """
-        We have to wait until we have a connection to the backend ready. Meanwhile, we hold packets from client
-        to server in here.
-        """
-        if not self.client.backendConnected:
-            # wait till backend connects to send packets to them
-            self._log.info(
-                "Connection to backend not ready, buffering packet from frontend"
-            )
-            self.delayedPacketsToBackend.append(payload)
-        else:
-            if len(self.delayedPacketsToBackend) > 0:
-                self.delayedPacketsToBackend.append(payload)
-            else:
-                self.client.transport.write(payload)

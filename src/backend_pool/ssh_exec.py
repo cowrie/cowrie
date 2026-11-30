@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch.ssh import channel, common, connection, transport, userauth
 from twisted.internet import defer, protocol, reactor
@@ -32,25 +32,26 @@ class CommandChannel(channel.SSHChannel):
         self.done_deferred = done_deferred
         self.callback = callback
 
-        self.data = b""
+        self.output = b""
 
     def channelOpen(self, specificData: bytes) -> None:
         assert self.conn is not None
         self.conn.sendRequest(self, "exec", common.NS(self.command), wantReply=True)
 
     def dataReceived(self, data: bytes) -> None:
-        self.data += data
+        self.output += data
 
     def extReceived(self, dataType: int, data: bytes) -> None:
-        self.data += data
+        self.output += data
 
     def closeReceived(self) -> None:
+        assert self.conn is not None and self.conn.transport is not None
         self.conn.transport.loseConnection()
-        self.done_deferred.callback(self.data)
+        self.done_deferred.callback(self.output)
 
         # call the request client callback, if any
         if self.callback:
-            self.callback(self.data)
+            self.callback(self.output)
 
 
 class ClientConnection(connection.SSHConnection):
@@ -106,7 +107,7 @@ class ClientCommandFactory(protocol.ClientFactory):
 
 
 def execute_ssh(host, port, username, password, command, callback=None):
-    done_deferred = defer.Deferred()
+    done_deferred: defer.Deferred[Any] = defer.Deferred()
 
     factory = ClientCommandFactory(username, password, command, done_deferred, callback)
     reactor.connectTCP(host, port, factory)

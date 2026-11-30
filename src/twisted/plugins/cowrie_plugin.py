@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 import sys
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from twisted._version import __version__ as __twisted_version__
 from twisted.application import service
@@ -25,6 +25,7 @@ import cowrie.telnet.factory
 from backend_pool.pool_server import PoolServerFactory
 from cowrie import __version__ as __cowrie_version__
 from cowrie.core import checkers, uuid
+from cowrie.core.artifact import abort_open_artifacts, store_leftover_artifacts
 from cowrie.core.config import CowrieConfig
 from cowrie.core.events import ConsoleRenderer, EventDispatcher
 from cowrie.core.output import Output, load_plugins
@@ -47,8 +48,15 @@ class Options(usage.Options):
     optFlags: ClassVar[list[list[str]]] = [["help", "h", "Display this help and exit."]]
 
 
+def _store_leftover_artifacts() -> None:
+    try:
+        store_leftover_artifacts()
+    except OSError:
+        _log.failure("Could not store partial downloads left by an earlier run")
+
+
 @provider(ILogObserver)
-def importFailureObserver(event: dict) -> None:
+def importFailureObserver(event: dict[str, Any]) -> None:
     # Legacy log.err events carry "failure"; twisted.logger failures
     # carry "log_failure". Critical so the hint still reaches stderr
     # before logging starts.
@@ -94,7 +102,7 @@ class CowrieServiceMaker:
         self.uuid = uuid.get_uuid()
         CowrieConfig.set("honeypot", "uuid", str(self.uuid))
 
-    def makeService(self, options: dict) -> service.Service:
+    def makeService(self, options: dict[str, Any]) -> service.Service:
         """
         Construct a TCPServer from a factory defined in Cowrie.
         """
@@ -147,6 +155,13 @@ Makes a Cowrie SSH/Telnet honeypot.
         self.dispatcher = EventDispatcher([renderer])
         self.dispatcher.registerShutdown(reactor)
         Output.dispatcher = self.dispatcher
+        # Downloads still running at shutdown are stopped and reported before
+        # sessions close, so their temp files are stored rather than left behind.
+        reactor.addSystemEventTrigger("before", "shutdown", abort_open_artifacts)
+        # Temp files an earlier run left behind when it was killed or crashed.
+        # Run once the reactor runs, after twistd has applied --umask, so the
+        # stored files get the same permissions as every other download.
+        reactor.callWhenRunning(_store_leftover_artifacts)
 
         # Load output modules
         self.output_plugins = load_plugins(reactor)
@@ -176,7 +191,7 @@ Makes a Cowrie SSH/Telnet honeypot.
             if local_pool or self.pool_only:
                 # start a pool locally
                 f = PoolServerFactory()
-                f.tac = self  # type: ignore
+                f.tac = self  # type: ignore[assignment]
 
                 listen_endpoints = get_endpoints_from_section(
                     CowrieConfig, "backend_pool", 6415
@@ -188,7 +203,7 @@ Makes a Cowrie SSH/Telnet honeypot.
             # either way (local or remote) we set up a client to the pool
             # unless this instance has no SSH and Telnet (pool only)
             if (self.enableTelnet or self.enableSSH) and not self.pool_only:
-                self.pool_handler = PoolHandler(pool_host, pool_port, self)  # type: ignore
+                self.pool_handler = PoolHandler(pool_host, pool_port, self)  # type: ignore[assignment]
 
         else:
             # we initialise the services directly
@@ -203,7 +218,7 @@ Makes a Cowrie SSH/Telnet honeypot.
         # since we do not start the pool handler that would call it
         if self.enableSSH:
             factory = cowrie.ssh.factory.CowrieSSHFactory(backend, self.pool_handler)
-            factory.tac = self  # type: ignore
+            factory.tac = self  # type: ignore[attr-defined]
 
             if backend in ("shell", "proxy"):
                 factory.portal = portal.Portal(cowrie.shell.realm.HoneyPotRealm())

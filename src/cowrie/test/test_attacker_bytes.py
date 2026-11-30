@@ -11,6 +11,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from twisted.conch.ssh import filetransfer
@@ -149,7 +150,7 @@ class HttpResponseMetadataTests(ShellSessionTestCase):
     def test_wget_non_utf8_content_type_and_phrase(self) -> None:
         cmd = Command_wget.__new__(Command_wget)
         cmd.protocol = self.proto
-        begun: list = []
+        begun: list[Any] = []
 
         def record(*args: object) -> bool:
             begun.append(args)

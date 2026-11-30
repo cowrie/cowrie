@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import unittest
+from typing import Any
 from unittest.mock import Mock, patch
 
 from twisted.internet import defer
@@ -37,11 +38,11 @@ class VirusTotalOutputTests(unittest.TestCase):
     def test_scanfile_new_file_not_found(self) -> None:
         """Test file scanning when file is not found in VirusTotal database"""
         # Mock agent request
-        deferred: defer.Deferred = defer.Deferred()
+        deferred: defer.Deferred[Any] = defer.Deferred()
         self.output.agent.request.return_value = deferred
 
         # Mock file upload
-        self.output.postfile = Mock(return_value=defer.succeed(None))  # type: ignore
+        self.output.postfile = Mock(return_value=defer.succeed(None))  # type: ignore[method-assign]
 
         # Test event
         event = {
@@ -77,11 +78,11 @@ class VirusTotalOutputTests(unittest.TestCase):
         )
 
         # Mock agent request
-        deferred: defer.Deferred = defer.Deferred()
+        deferred: defer.Deferred[Any] = defer.Deferred()
         self.output.agent.request.return_value = deferred
 
         # Mock URL submission
-        self.output.submiturl = Mock(return_value=defer.succeed(None))  # type: ignore
+        self.output.submiturl = Mock(return_value=defer.succeed(None))  # type: ignore[method-assign]
 
         # Test event
         event = {"session": "test-session", "url": test_url}
@@ -106,11 +107,11 @@ class VirusTotalOutputTests(unittest.TestCase):
 
         try:
             # Mock agent request
-            deferred: defer.Deferred = defer.Deferred()
+            deferred: defer.Deferred[Any] = defer.Deferred()
             self.output.agent.request.return_value = deferred
 
             # Mock comment posting
-            self.output.postcomment = Mock(return_value=defer.succeed(True))  # type: ignore
+            self.output.postcomment = Mock(return_value=defer.succeed(True))  # type: ignore[method-assign]
 
             # Call postfile
             self.output.postfile(tmp_path, "test-file.exe", "abc123sha256")
@@ -141,7 +142,7 @@ class VirusTotalOutputTests(unittest.TestCase):
         self.output.commenttext = "Test comment"
         self.output.collection_id = "test-collection-id"
 
-        captured: dict = {}
+        captured: dict[str, Any] = {}
 
         def fake_make_request(*args, **kwargs):
             captured["process_response"] = kwargs.get("process_response")
@@ -172,7 +173,7 @@ class VirusTotalOutputTests(unittest.TestCase):
     def test_postcomment_v3_format(self) -> None:
         """Test comment posting using v3 API format"""
         # Mock agent request
-        deferred: defer.Deferred = defer.Deferred()
+        deferred: defer.Deferred[Any] = defer.Deferred()
         self.output.agent.request.return_value = deferred
 
         # Call postcomment
@@ -198,7 +199,7 @@ class VirusTotalOutputTests(unittest.TestCase):
     def test_postcomment_url_v3_format(self) -> None:
         """Test URL comment posting using v3 API format"""
         # Mock agent request
-        deferred: defer.Deferred = defer.Deferred()
+        deferred: defer.Deferred[Any] = defer.Deferred()
         self.output.agent.request.return_value = deferred
 
         # Call postcomment_url
@@ -224,7 +225,7 @@ class VirusTotalOutputTests(unittest.TestCase):
     def test_submiturl_v3_format(self) -> None:
         """Test URL submission using v3 API format"""
         # Mock agent request
-        deferred: defer.Deferred = defer.Deferred()
+        deferred: defer.Deferred[Any] = defer.Deferred()
         self.output.agent.request.return_value = deferred
 
         # Test event
@@ -270,9 +271,9 @@ class VirusTotalOutputTests(unittest.TestCase):
     def test_write_method_file_download(self) -> None:
         """Test write method for file download events"""
         # Mock methods
-        self.output.scanfile = Mock()  # type: ignore
-        self.output.scanurl = Mock()  # type: ignore
-        self.output._is_new_shasum = Mock(return_value=True)  # type: ignore
+        self.output.scanfile = Mock()  # type: ignore[method-assign]
+        self.output.scanurl = Mock()  # type: ignore[method-assign]
+        self.output._is_new_shasum = Mock(return_value=True)  # type: ignore[method-assign]
 
         # Test file download event
         event = {
@@ -291,8 +292,8 @@ class VirusTotalOutputTests(unittest.TestCase):
     def test_write_method_file_upload(self) -> None:
         """Test write method for file upload events"""
         # Mock methods
-        self.output.scanfile = Mock()  # type: ignore
-        self.output._is_new_shasum = Mock(return_value=True)  # type: ignore
+        self.output.scanfile = Mock()  # type: ignore[method-assign]
+        self.output._is_new_shasum = Mock(return_value=True)  # type: ignore[method-assign]
 
         # Test file upload event
         event = {"eventid": "cowrie.session.file_upload", "shasum": "def456"}
@@ -316,7 +317,7 @@ class VirusTotalOutputTests(unittest.TestCase):
         for method_name, params in methods_to_test:
             with self.subTest(method=method_name):
                 # Mock agent request
-                deferred: defer.Deferred = defer.Deferred()
+                deferred: defer.Deferred[Any] = defer.Deferred()
                 self.output.agent.request.return_value = deferred
 
                 # Call method
@@ -375,7 +376,7 @@ class VirusTotalOutputTests(unittest.TestCase):
         self.output.collection_id = "test-collection-id"
 
         # Mock agent request
-        deferred: defer.Deferred = defer.Deferred()
+        deferred: defer.Deferred[Any] = defer.Deferred()
         self.output.agent.request.return_value = deferred
 
         # Add file to collection
@@ -405,7 +406,7 @@ class VirusTotalOutputTests(unittest.TestCase):
         self.output.collection_id = "test-collection-id"
 
         # Mock agent request
-        deferred: defer.Deferred = defer.Deferred()
+        deferred: defer.Deferred[Any] = defer.Deferred()
         self.output.agent.request.return_value = deferred
 
         # Add URL to collection
@@ -432,7 +433,7 @@ class VirusTotalOutputTests(unittest.TestCase):
     def test_add_to_collection_accepts_empty_success_body(self) -> None:
         """VT answers a successful collection update with 200 and no body."""
         self.output.collection_id = "test-collection-id"
-        captured: dict = {}
+        captured: dict[str, Any] = {}
 
         def fake_make_request(*args, **kwargs):
             captured["process_response"] = kwargs.get("process_response")

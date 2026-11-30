@@ -144,6 +144,10 @@ class HoneyPotFilesystem:
         # Keep count of new files, so we can have an artificial limit
         self.newcount: int = 0
 
+        # Real files this connection created to hold what it writes. Only
+        # these are written in place; at logout they are stored by hash.
+        self.backing_files: set[str] = set()
+
         # Files whose contents are generated when read, like a kernel's /proc
         # entries: path -> function returning the current contents.
         self.generated_files: dict[str, Callable[[], bytes]] = {}
@@ -247,6 +251,23 @@ class HoneyPotFilesystem:
         if f is not None:
             return True
         return False
+
+    def backing_file_paths(self) -> dict[str, str]:
+        """Map each of this connection's backing files to the emulated path
+        that holds it now. A file deleted from the tree has no entry."""
+        if not self.backing_files:
+            return {}
+        paths: dict[str, str] = {}
+        stack: list[tuple[str, Node]] = [("", self.fs)]
+        while stack:
+            dirpath, directory = stack.pop()
+            for entry in directory[A_CONTENTS]:
+                path = f"{dirpath}/{entry[A_NAME]}"
+                if entry[A_TYPE] == T_DIR:
+                    stack.append((path, entry))
+                elif entry[A_REALFILE] in self.backing_files:
+                    paths[entry[A_REALFILE]] = path
+        return paths
 
     def update_realfile(self, f: Node | None, realfile: str) -> None:
         if f is None:
@@ -624,7 +645,7 @@ class HoneyPotFilesystem:
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT))
         if not p[A_MODE] & stat.S_IFLNK:
             raise OSError
-        return p[A_TARGET]  # type: ignore
+        return p[A_TARGET]  # type: ignore[no-any-return]
 
     def symlink(self, targetPath: str, linkPath: str) -> None:
         raise NotImplementedError

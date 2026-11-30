@@ -21,8 +21,8 @@ from twisted.protocols.policies import TimeoutMixin
 
 import cowrie.commands
 from cowrie.core.config import CowrieConfig
-from cowrie.core.resources import read_data_bytes
-from cowrie.shell import command, fs, honeypot
+from cowrie.core.resources import list_data_files, read_data_bytes
+from cowrie.shell import command, honeypot, procfs
 from cowrie.shell.script import run_script_file
 
 if TYPE_CHECKING:
@@ -43,6 +43,13 @@ def boot_offset() -> float:
     return float(random.randint(86400, 90 * 86400))
 
 
+@functools.cache
+def bundled_text_commands() -> list[str]:
+    """Paths, relative to /, of the bundled commands that print canned
+    output."""
+    return list_data_files("txtcmds")
+
+
 class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
     """
     Base protocol for interactive and non-interactive use
@@ -57,7 +64,7 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
     # instances created without __init__ (tests).
     _process_ended: bool = False
 
-    commands: ClassVar[dict] = {}
+    commands: ClassVar[dict[str, type[command.HoneyPotCommand]]] = {}
     for c in cowrie.commands.command_modules:
         try:
             module = import_module(f"cowrie.commands.{c}")
@@ -91,6 +98,8 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         # The last process ID handed out in this session. Each new shell takes
         # the next one, so $$ grows the way PIDs do on a busy host.
         self.last_pid: int = random.randint(2000, 30000)
+        # The session's sshd process: the parent of the login shell.
+        self.login_pid: int = self.last_pid
 
     def next_pid(self) -> int:
         """Allocate a process ID for a new process in this session."""
@@ -121,6 +130,18 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
 
         self.events.dispatch("cowrie.session.params", "", arch=self.user.server.arch)
         self.fs.generated_files["/proc/uptime"] = self.proc_uptime
+        self.fs.generated_files["/proc/self/stat"] = functools.partial(
+            procfs.self_stat, self
+        )
+        self.fs.generated_files["/proc/self/status"] = functools.partial(
+            procfs.self_status, self
+        )
+        self.fs.generated_files["/proc/self/cmdline"] = functools.partial(
+            procfs.self_cmdline, self
+        )
+        self.fs.generated_files["/proc/self/comm"] = functools.partial(
+            procfs.self_comm, self
+        )
 
         idle_timeout = CowrieConfig.getint("honeypot", "idle_timeout", fallback=180)
         self.setTimeout(idle_timeout)
@@ -262,26 +283,13 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         if path is None:
             return None
 
-        relpath = path.lstrip("/")
-        txtcmds_path = CowrieConfig.get("honeypot", "txtcmds_path", fallback="")
-        if txtcmds_path:
-            operator_path = Path(txtcmds_path) / relpath
-            if operator_path.is_file():
-                return self.txtcmd(operator_path.read_bytes())
+        output = self._text_command_output(path)
+        if output is not None:
+            return self.txtcmd(output)
 
-        try:
-            binary_data = read_data_bytes("txtcmds", *relpath.split("/"))
-            return self.txtcmd(binary_data)
-        except FileNotFoundError:
-            # No txtcmd file at this path -- including when the command resolves
-            # to a directory (e.g. `/` -> empty relpath -> the txtcmds directory
-            # itself), which read_data_bytes reports as FileNotFoundError on
-            # every platform. Fall through so the caller reports "Is a
-            # directory" instead of crashing the session.
-            pass
-
-        if path in self.commands:
-            return self.commands[path]
+        emulation = self._emulation(path)
+        if emulation is not None:
+            return emulation
 
         if self.fs.isfile(path):
             # bash names a command typed with a slash as typed, and one found
@@ -289,6 +297,57 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
             return self.scriptcmd(path, cmd if "/" in cmd else path)
 
         self._log.info("Can't find command {cmd}", cmd=cmd)
+        return None
+
+    def _same_file(self, a: str, b: str) -> bool:
+        """Whether two paths reach one node of the fake filesystem, as
+        /bin/cat and /usr/bin/cat do through the /bin -> usr/bin symlink."""
+        node = self.fs.getfile(a)
+        return node is not None and node is self.fs.getfile(b)
+
+    def _emulation(self, path: str) -> type[command.HoneyPotCommand] | None:
+        """The emulated command registered under any path to this file."""
+        if path in self.commands:
+            return self.commands[path]
+        name = path.rsplit("/", 1)[-1]
+        for key, emulation in self.commands.items():
+            if (
+                key.startswith("/")
+                and key.rsplit("/", 1)[-1] == name
+                and self._same_file(key, path)
+            ):
+                return emulation
+        return None
+
+    def _text_command_output(self, path: str) -> bytes | None:
+        """The canned output stored for any path to this file: the operator's
+        txtcmds_path first, then the bundled txtcmds."""
+        name = path.rsplit("/", 1)[-1]
+        # A directory such as `/` has no name to match; the caller reports
+        # "Is a directory".
+        if not name:
+            return None
+        txtcmds_path = CowrieConfig.get("honeypot", "txtcmds_path", fallback="")
+        if txtcmds_path:
+            root = Path(txtcmds_path)
+            exact = root / path.lstrip("/")
+            if exact.is_file():
+                return exact.read_bytes()
+            if root.is_dir():
+                for candidate in sorted(root.rglob("*")):
+                    if (
+                        candidate.name == name
+                        and candidate.is_file()
+                        and self._same_file(
+                            "/" + candidate.relative_to(root).as_posix(), path
+                        )
+                    ):
+                        return candidate.read_bytes()
+        for relpath in bundled_text_commands():
+            if relpath.rsplit("/", 1)[-1] == name and self._same_file(
+                "/" + relpath, path
+            ):
+                return read_data_bytes("txtcmds", *relpath.split("/"))
         return None
 
     def lineReceived(self, line: bytes) -> None:
@@ -363,12 +422,7 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         """/proc/uptime: seconds since boot, and idle seconds summed over the
         CPUs listed in /proc/cpuinfo, as a lightly loaded machine reports."""
         uptime = self.uptime()
-        try:
-            cpuinfo = self.fs.file_contents("/proc/cpuinfo")
-        except (fs.FileNotFound, IsADirectoryError):
-            cpuinfo = b""
-        processors = [x for x in cpuinfo.splitlines() if x.startswith(b"processor")]
-        cpus = max(1, len(processors))
+        cpus = procfs.cpu_count(self.fs)
         return f"{uptime:.2f} {uptime * cpus * 0.97:.2f}\n".encode()
 
     def eofReceived(self) -> None:
@@ -416,6 +470,11 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
 
     def connectionMade(self) -> None:
         HoneyPotBaseProtocol.connectionMade(self)
+        self.start_shell()
+
+    def start_shell(self) -> None:
+        """Run the exec command in a non-interactive shell, within the exec
+        channel's fixed time limit."""
         self.setTimeout(60)
         self.cmdstack = [honeypot.HoneyPotShell(self, interactive=False)]
         # The parser treats newlines as statement separators, so a multi-line
@@ -435,21 +494,40 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
         if keyID == b"\n" and last_cr:
             # The \n of a \r\n pair; the \r already dispatched the line.
             return
-        # Control bytes are handled as a tty would, which is only strictly
-        # right when the client requested a pty; in a plain pipe they are
-        # rare enough that the difference does not matter.
+        # Control bytes are handled as a tty's line discipline would, with or
+        # without a pty. Without a pty this is lenient by choice: a real pipe
+        # passes \r, ^C, ^H/DEL and ^D to bash as plain bytes, so a CRLF
+        # script fails there (`$'\r': command not found`, arguments ending in
+        # \r) and ^D mid-stream is just data. Here a lone \r ends the line, ^C
+        # drops it, backspace edits it and ^D on an empty line is EOF. That
+        # keeps scripts saved with Windows line endings running, so their
+        # downloads and later stages are still captured. The cost is a tell
+        # for a client that sends a CRLF script on purpose to compare.
+        # With a pty the input is also echoed, as bash 5.3 shows it.
+        pty = self.terminal.has_pty
         if keyID in (b"\r", b"\n"):
+            if pty:
+                self.terminal.write(b"\n")
             self._dispatch_stdin_line()
         elif keyID == b"\x04" and not self._stdin_line:
             # CTRL-D on an empty line is EOF for the shell reading stdin.
             HoneyPotBaseProtocol.eofReceived(self)
         elif keyID in (b"\x08", b"\x7f"):
-            # Backspace / delete: drop the last byte of the pending line.
+            # Backspace / delete: drop the last byte of the pending line. On
+            # a pty, step back and clear to the end of the line, or ring the
+            # bell when there is nothing to delete.
+            if pty:
+                self.terminal.write(b"\x08\x1b[K" if self._stdin_line else b"\x07")
             del self._stdin_line[-1:]
         elif keyID == b"\x03":
-            # CTRL-C: discard the pending line.
+            # CTRL-C: discard the pending line. On a pty it is an interrupt:
+            # the command reading stdin, or else the shell, handles it.
             self._stdin_line.clear()
+            if pty and self.cmdstack:
+                self.cmdstack[-1].handle_CTRL_C()
         elif len(self._stdin_line) < self.STDIN_LINE_MAX:
+            if pty:
+                self.terminal.write(keyID)
             self._stdin_line += keyID
 
     def _dispatch_stdin_line(self) -> None:
@@ -481,6 +559,31 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
             for shell in readers:
                 shell.stdin_eof = True
         HoneyPotBaseProtocol.eofReceived(self)
+
+
+class HoneyPotStdinShellProtocol(HoneyPotExecProtocol):
+    """A shell session without a pty (`ssh -T host`). Real sshd then runs the
+    login shell with the channel as its stdin, so it is not interactive: it
+    reads command lines until EOF and shows no motd, prompt, echo or line
+    editing."""
+
+    def __init__(self, avatar):
+        # There is no exec command: the commands come from stdin.
+        HoneyPotExecProtocol.__init__(self, avatar, b"")
+        self.stdin_line_mode = True
+
+    def start_shell(self) -> None:
+        # The base protocol's idle timeout applies, reset by each input line,
+        # rather than the exec channel's fixed limit.
+        shell = honeypot.HoneyPotShell(self, interactive=False, reads_stdin=True)
+        # A login shell reading stdin names itself "-bash" in its errors.
+        shell.name = "-bash"
+        shell.syntax_label = None
+        self.cmdstack = [shell]
+
+    def keystrokeReceived(self, keyID, modifier):
+        self.resetTimeout()
+        HoneyPotExecProtocol.keystrokeReceived(self, keyID, modifier)
 
 
 class HoneyPotInteractiveProtocol(HoneyPotBaseProtocol, recvline.HistoricRecvLine):

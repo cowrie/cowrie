@@ -96,7 +96,7 @@ class Output(metaclass=abc.ABCMeta):
         pass
 
     @abc.abstractmethod
-    def write(self, event: dict[str, Any]) -> None:
+    def write(self, event: dict[str, Any]) -> Any:
         """
         Handle a general event within the output plugin
         """

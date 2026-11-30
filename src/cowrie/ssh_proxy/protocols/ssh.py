@@ -416,7 +416,8 @@ class SSH(base_protocol.BaseProtocol):
 
         if self.sendOn:
             if parent == "[SERVER]":
-                self.client.sendPacket(message_num, payload)
+                if self.client is not None:
+                    self.client.sendPacket(message_num, payload)
             else:
                 self.server.sendPacket(message_num, payload)
 
@@ -437,7 +438,7 @@ class SSH(base_protocol.BaseProtocol):
 
         if parent == "[SERVER]":
             self.server.sendPacket(message_num, payload)
-        elif parent == "[CLIENT]":
+        elif parent == "[CLIENT]" and self.client is not None:
             self.client.sendPacket(message_num, payload)
 
     def create_channel(self, parent, channel_id, channel_type, session=None):

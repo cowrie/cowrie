@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.honeypot import HoneyPotShell
@@ -17,7 +17,7 @@ from cowrie.shell.script import run_script_file
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-commands: dict[str, Callable] = {}
+commands: dict[str, Callable[..., Any]] = {}
 
 
 class Command_sh(HoneyPotCommand):
@@ -75,7 +75,14 @@ class Command_sh(HoneyPotCommand):
     def execute_commands(self, cmds: str) -> None:
         # self.input_data holds commands passed via PIPE
         # create new HoneyPotShell for our a new 'sh' shell
-        shell = HoneyPotShell(self.protocol, interactive=False)
+        # The sh process becomes this shell: it keeps the command's PID.
+        shell = HoneyPotShell(
+            self.protocol,
+            interactive=False,
+            pid=self.pid,
+            ppid=self.ppid,
+            comm=self.comm,
+        )
         shell.name = self.argv0
         self.protocol.cmdstack.append(shell)
 
@@ -110,9 +117,9 @@ class Command_sh(HoneyPotCommand):
         if self.exec_channel_stdin():
             # The shell was exec'd as the SSH command (`ssh host bash`): its
             # stdin is the live channel, so keep reading command lines from it
-            # until EOF. A pty request (TERM set by getPty) makes the shell
-            # interactive, with a prompt.
-            interactive = "TERM" in self.protocol.environ
+            # until EOF. A pty request makes the shell interactive, with a
+            # prompt; TERM alone does not, as a client can send it without one.
+            interactive = self.protocol.terminal.has_pty
             reads_stdin = True
             self.protocol.stdin_line_mode = True
         elif not getattr(parentshell, "interactive", True):
@@ -127,7 +134,12 @@ class Command_sh(HoneyPotCommand):
             interactive = True
             reads_stdin = False
         shell = HoneyPotShell(
-            self.protocol, interactive=interactive, reads_stdin=reads_stdin
+            self.protocol,
+            interactive=interactive,
+            reads_stdin=reads_stdin,
+            pid=self.pid,
+            ppid=self.ppid,
+            comm=self.comm,
         )
         # A shell reading commands from stdin names itself as invoked; it has
         # no -c string to name in its syntax errors.
@@ -153,6 +165,7 @@ class Command_exit(HoneyPotCommand):
     def call(self) -> None:
         # `exit [N]` exits with N, or the last command's status ($?) by default.
         shell = self.protocol.cmdstack[-2]
+        self.errorWrite(shell.exit_notice())
         code = getattr(shell, "last_exit_code", 0)
         if self.args:
             try:
@@ -172,5 +185,18 @@ class Command_exit(HoneyPotCommand):
         # (top-level shell), ends the session with this exit_code.
 
 
+class Command_logout(Command_exit):
+    """``logout``: `exit` for a login shell; any other shell refuses it."""
+
+    def call(self) -> None:
+        if not self.shell.is_login_shell:
+            self.errorWrite(
+                f"{self.shell.error_prefix()}logout: not login shell: use `exit'\n"
+            )
+            self.exit_code = 1
+            return
+        super().call()
+
+
 commands["exit"] = Command_exit
-commands["logout"] = Command_exit
+commands["logout"] = Command_logout

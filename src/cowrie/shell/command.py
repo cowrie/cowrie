@@ -3,12 +3,18 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+# ABOUTME: Base class for emulated commands: stdio wiring, exit status, and
+# ABOUTME: timers that stop when the command exits or the session ends.
+
 """
 This module contains code to run a command
 """
 
 from __future__ import annotations
 
+import os
+import posixpath
+import time
 from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
@@ -17,6 +23,8 @@ if TYPE_CHECKING:
 from twisted.internet import error, reactor
 from twisted.logger import Logger
 from twisted.python import failure
+
+from cowrie.shell.pipe import BASH_BUILTINS
 
 if TYPE_CHECKING:
     from twisted.internet.interfaces import IDelayedCall
@@ -45,8 +53,8 @@ class HoneyPotCommand:
     # late exit() is a no-op. Class-level so it holds even for instances
     # created without __init__ (tests).
     exited: bool = False
-    # Reactor calls scheduled through callLater(), cancelled when the session
-    # ends before they fire. The immutable default is never appended to, so
+    # Reactor calls scheduled through callLater(), cancelled when the command
+    # exits or the session ends before they fire. The immutable default is never appended to, so
     # instances do not share a list.
     _delayed_calls: Sequence[IDelayedCall] = ()
 
@@ -59,6 +67,11 @@ class HoneyPotCommand:
     # such command and is then empty for the rest, as in bash; a command that
     # does not read stdin (cd, echo, sleep ...) leaves the data for the next.
     consumes_stdin: bool = False
+
+    # How the command reports a write to a closed stdout (`echo hi >&-`), and
+    # the status it then exits with. GNU coreutils and bash builtins say this.
+    closed_stdout_error: str = "write error: Bad file descriptor"
+    closed_stdout_status: int = 1
 
     def __init__(self, protocol, *args):
         self.protocol = protocol
@@ -80,6 +93,24 @@ class HoneyPotCommand:
         )
         self.cwd: str = self.shell.cwd
         self.user: dict[str, Any] = dict(self.shell.user)
+        # This command's process ID and its parent's. A builtin runs inside
+        # the shell, so it is the shell's process; any other command is a
+        # child process of the shell. Only a bare name means the builtin:
+        # /usr/bin/echo is an external command.
+        # comm is the process name the kernel reports (/proc/<pid>/stat):
+        # the file name it was run by, cut to 15 characters.
+        pp: Any = getattr(self.protocol, "pp", None)
+        argv0: str = getattr(pp, "argv0", None) or ""
+        if argv0 in BASH_BUILTINS:
+            self.pid: int = self.shell.pid
+            self.ppid: int = self.shell.ppid
+            self.comm: str = self.shell.comm
+            self.start_time: float = self.shell.start_time
+        else:
+            self.pid = self.protocol.next_pid()
+            self.ppid = self.shell.pid
+            self.comm = posixpath.basename(argv0)[:15]
+            self.start_time = time.time()
         self.fs = self.protocol.fs
         self.data: bytes = b""  # output data
         # used to store STDIN data passed via PIPE
@@ -88,7 +119,6 @@ class HoneyPotCommand:
         # over at spawn. Held per command because a command that finishes late
         # (an async download) must still write to and clean up the fds it was
         # started with, not whichever command is running by the time it ends.
-        pp: Any = getattr(self.protocol, "pp", None)
         self.pp: Any = pp
         self.writefn: Callable[[bytes], None]
         self.errorWritefn: Callable[[bytes], None]
@@ -132,15 +162,34 @@ class HoneyPotCommand:
     def set_input_data(self, data: bytes) -> None:
         self.input_data = data
 
+    def stdin_log_contents(self) -> bytes | None:
+        """
+        The exec channel's live stdin, read at EOF, or None if there is none.
+
+        Live exec-channel stdin (`ssh host cat > file`) is streamed to the
+        stdin log rather than buffered as input_data, so a command that reads
+        stdin to EOF finds it there.
+        """
+        terminal = self.protocol.terminal
+        if not (
+            getattr(terminal, "stdinlogOpen", False)
+            and getattr(terminal, "stdinlogFile", "")
+            and os.path.exists(terminal.stdinlogFile)
+        ):
+            return None
+        with open(terminal.stdinlogFile, "rb") as f:
+            return f.read()
+
     def callLater(
         self, delay: float, func: Callable[..., Any], *args: Any
     ) -> IDelayedCall:
         """
         Schedule ``func`` on the reactor, as ``reactor.callLater`` does.
 
-        The call is cancelled if the client disconnects before it fires, so a
-        command that paces itself (ping's replies, a sleep, yes) stops with the
-        session instead of ticking on against a dead terminal.
+        The call is cancelled if the command exits or the client disconnects
+        before it fires, so a command that paces itself (ping's replies, a
+        sleep, yes) stops when it is interrupted or the session ends, instead
+        of ticking on against a dead terminal.
         """
         call = reactor.callLater(delay, func, *args)
         pending = [c for c in self._delayed_calls if c.active()]
@@ -152,12 +201,15 @@ class HoneyPotCommand:
         """
         The client is gone: stop whatever this command still has scheduled.
         """
+        self._cancel_delayed_calls()
+
+    def _cancel_delayed_calls(self) -> None:
         for call in self._delayed_calls:
             if call.active():
                 call.cancel()
         self._delayed_calls = ()
 
-    def start(self) -> None:
+    def start(self) -> Any:
         self.call()
         self.exit()
 
@@ -179,20 +231,12 @@ class HoneyPotCommand:
         if self.exited:
             return
         self.exited = True
+        # Nothing this command scheduled may run once it has exited.
+        self._cancel_delayed_calls()
         if code is not None:
             self.exit_code = code
-        # Register this command's own redirection backing files for hashing at
-        # session close. Read from self.pp, not the protocol's current pipe: a
-        # command that finishes after a later one started would otherwise
-        # register that command's files and orphan its own.
-        if (
-            self.protocol
-            and self.protocol.terminal
-            and getattr(self.pp, "redirect_real_files", None)
-        ):
-            for real_path, virtual_path in self.pp.redirect_real_files:
-                self.protocol.terminal.redirFiles.add((real_path, virtual_path))
-
+        if self.exit_code == 0 and getattr(self.pp, "stdout_write_failed", False):
+            self.exit_code = self.closed_stdout_status
         if len(self.protocol.cmdstack):
             self.protocol.cmdstack.remove(self)
 
@@ -213,6 +257,7 @@ class HoneyPotCommand:
         status goes to the shell that ran this command. The wrappers that
         dispatch to a real command (busybox, sudo) use this."""
         self.exited = True
+        self._cancel_delayed_calls()
         if self in self.protocol.cmdstack:
             self.protocol.cmdstack.remove(self)
         self.protocol.call_command(pp, cmdclass, *args)
@@ -222,7 +267,7 @@ class HoneyPotCommand:
         self.write("^C\n")
         self.exit(130)  # 128 + SIGINT, like a real shell
 
-    def lineReceived(self, line: str) -> None:
+    def lineReceived(self, line: str) -> Any:
         self._log.info("QUEUED INPUT: {line}", line=line)
         # Queue on the innermost shell, the next stdin reader once this
         # command exits: an outer shell only resumes after the shells above

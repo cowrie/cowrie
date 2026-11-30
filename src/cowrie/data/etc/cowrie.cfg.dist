@@ -86,6 +86,13 @@ txtcmds_path = txtcmds
 # (default: 0)
 #download_limit_size = 10485760
 
+# Seconds a download may go without receiving data before it is stopped and
+# reported as failed. Whatever arrived is still stored in 'download_path'.
+# A value of 0 means no limit.
+#
+# (default: 60)
+#download_idle_timeout = 60
+
 # TTY logging will log a transcript of the complete terminal interaction in UML
 # compatible format.
 # (default: true)
@@ -94,6 +101,20 @@ ttylog = true
 # Default directory for TTY logs.
 # (default: ttylog_path = %(state_path)s/tty)
 ttylog_path = ${honeypot:state_path}/tty
+
+# Maximum size (in bytes) of one session's TTY log. A session that fills it
+# is disconnected, since a session producing this much terminal traffic is
+# flooding rather than being observed. A value of 0 means no limit.
+# (default: 10485760)
+#ttylog_limit_size = 10485760
+
+# Free space (in bytes) to keep on the filesystem holding ttylog_path. When
+# less is free, new sessions run without a TTY log and running ones stop
+# recording, so attackers cannot fill the disk through the logs. The space is
+# checked when a log opens and every MiB it grows. A value of 0 disables the
+# check.
+# (default: 0)
+#ttylog_min_free = 0
 
 # Idle timeout determines when logged in sessions are
 # terminated for being idle. In seconds.
@@ -886,29 +907,6 @@ listen_endpoints = tcp:2223:interface=0.0.0.0
 
 
 # ============================================================================
-# Database logging Specific Options
-# ============================================================================
-
-# XMPP Logging
-# Log to an xmpp server.
-#
-#[database_xmpp]
-#server = sensors.carnivore.it
-#user = anonymous@sensors.carnivore.it
-#password = anonymous
-#muc = dionaea.sensors.carnivore.it
-#signal_createsession = cowrie-events
-#signal_connectionlost = cowrie-events
-#signal_loginfailed = cowrie-events
-#signal_loginsucceeded = cowrie-events
-#signal_command = cowrie-events
-#signal_clientversion = cowrie-events
-#debug=true
-
-
-
-
-# ============================================================================
 # Output Plugins
 # These provide an extensible mechanism to send audit log entries to third
 # parties. The audit entries contain information on clients connecting to
@@ -916,13 +914,6 @@ listen_endpoints = tcp:2223:interface=0.0.0.0
 #
 # Output entries need to start with 'output_' and have the 'enabled' entry.
 # ============================================================================
-
-[output_xmpp]
-enabled=false
-server = conference.cowrie.local
-user = cowrie@cowrie.local
-password = cowrie
-muc = hacker_room
 
 # JSON based logging module
 #

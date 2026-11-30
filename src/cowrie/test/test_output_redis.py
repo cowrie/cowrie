@@ -15,7 +15,6 @@ from configparser import NoOptionError
 from typing import Any
 from unittest.mock import Mock, patch
 
-import txredisapi
 from twisted.internet import error
 from twisted.internet.address import IPv4Address
 from twisted.internet.interfaces import IHostnameResolver
@@ -23,7 +22,14 @@ from twisted.internet.testing import MemoryReactorClock, StringTransport
 from twisted.python.failure import Failure
 from zope.interface import implementer
 
-from cowrie.output import redis
+try:
+    import txredisapi
+
+    from cowrie.output import redis
+
+    _HAS_TXREDISAPI = True
+except ImportError:
+    _HAS_TXREDISAPI = False
 
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
@@ -109,6 +115,7 @@ class Server:
         self.proto.connectionLost(Failure(error.ConnectionDone()))
 
 
+@unittest.skipUnless(_HAS_TXREDISAPI, "txredisapi is not installed")
 class RedisOutputTests(unittest.TestCase):
     def setUp(self) -> None:
         self.reactor = MemoryReactorClock()
@@ -146,7 +153,7 @@ class RedisOutputTests(unittest.TestCase):
     def test_lpush_is_the_default_send_method(self) -> None:
         out = self.start()
         server = self.connected(out)
-        out.write({"eventid": "cowrie.session.connect", "log_level": "info"})
+        out.write({"eventid": "cowrie.session.connect"})
         ((command, key, message),) = server.commands()
         self.assertEqual((command, key), ("LPUSH", "events"))
         self.assertEqual(json.loads(message), {"eventid": "cowrie.session.connect"})
@@ -217,6 +224,7 @@ class RedisOutputTests(unittest.TestCase):
         self.assertTrue(server.transport.disconnecting)
 
 
+@unittest.skipUnless(_HAS_TXREDISAPI, "txredisapi is not installed")
 class OutputRedisHardeningTests(unittest.TestCase):
     def test_stop_without_successful_start(self) -> None:
         """stop() must not raise when start() never connected."""

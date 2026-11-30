@@ -13,6 +13,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any, cast
 
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
@@ -49,7 +50,7 @@ class JsonlogRotationTests(unittest.TestCase):
             original_write(data)
             logfile.lastDate = (1970, 1, 1)
 
-        logfile.write = write_then_midnight
+        cast("Any", logfile).write = write_then_midnight
         output.write({"eventid": "cowrie.test", "msg": "second"})
         output.write({"eventid": "cowrie.test", "msg": "third"})
         output.stop()

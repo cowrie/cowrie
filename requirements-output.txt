@@ -6,8 +6,6 @@
 # Include base requirements
 -r requirements.txt
 
-# csirtg. Disabled because csirtgsdk is incompatible with Python 3.12+
-# csirtgsdk==1.1.5
 # geoip2
 
 # elasticsearch
@@ -17,10 +15,10 @@ elasticsearch==9.5.1
 hpfeeds==3.1.0
 
 # mysql
-mysql-connector-python==26.7.0
+mysql-connector-python==26.10.0
 
 # mongodb
-txmongo==25.0.0
+txmongo==26.0.0
 
 # postgresql
 psycopg2-binary==2.9.13
@@ -38,12 +36,8 @@ slackclient==2.9.4
 # influxdb
 influxdb==5.3.2
 
-# dblog_xmpp
-# Disabled 2024-12-23 because unmaintained upstream dependency: https://github.com/cowrie/cowrie/issues/1639
-# wokkel==18.0.0
-
 # misp
-pymisp==2.5.34.4
+pymisp==3.0.0
 
 # redis
 txredisapi==1.6.0
@@ -59,4 +53,4 @@ pika==1.4.4
 prometheus_client==0.26.0
 
 # kafka
-aiokafka==0.14.0
+aiokafka==0.15.0

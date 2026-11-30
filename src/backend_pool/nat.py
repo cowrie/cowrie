@@ -58,10 +58,7 @@ class ServerProtocol(protocol.Protocol):
             reactor.callLater(0.5, self.sendData)
             return
 
-        assert (
-            self.client_protocol is not None
-            and self.client_protocol.transport is not None
-        )
+        assert self.client_protocol.transport is not None
         for packet in self.buffer:
             self.client_protocol.transport.write(packet)
         self.buffer = []
@@ -95,9 +92,7 @@ class NATService:
 
     def __init__(self):
         self.bindings: dict[int, Any] = {}
-        self.lock = (
-            Lock()
-        )  # we need to be thread-safe just in case, this is accessed from multiple clients
+        self.lock = Lock()  # we need to be thread-safe just in case, this is accessed from multiple clients
 
     def request_binding(
         self, guest_id: int, dst_ip: str, ssh_port: int, telnet_port: int

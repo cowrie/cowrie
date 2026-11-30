@@ -20,14 +20,24 @@ from collections import deque
 from typing import Any
 from unittest.mock import Mock, patch
 
-from rethinkdb import ql2_pb2
-from rethinkdb.twisted_net import net_twisted
 from twisted.internet import error
 from twisted.internet.address import IPv4Address
 from twisted.internet.testing import MemoryReactorClock, StringTransport
 from twisted.python.failure import Failure
 
-from cowrie.output import rethinkdblog
+try:
+    from rethinkdb import ql2_pb2
+    from rethinkdb.twisted_net import net_twisted
+
+    from cowrie.output import rethinkdblog
+
+    Term = ql2_pb2.Term.TermType
+    SUCCESS_ATOM = ql2_pb2.Response.ResponseType.SUCCESS_ATOM
+    RUNTIME_ERROR = ql2_pb2.Response.ResponseType.RUNTIME_ERROR
+    OP_FAILED = ql2_pb2.Response.ErrorType.OP_FAILED
+    _HAS_RETHINKDB = True
+except ImportError:
+    _HAS_RETHINKDB = False
 
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
@@ -40,11 +50,6 @@ CONFIG: dict[str, Any] = {
     "table": "events",
     "password": "secret",
 }
-
-Term = ql2_pb2.Term.TermType
-SUCCESS_ATOM = ql2_pb2.Response.ResponseType.SUCCESS_ATOM
-RUNTIME_ERROR = ql2_pb2.Response.ResponseType.RUNTIME_ERROR
-OP_FAILED = ql2_pb2.Response.ErrorType.OP_FAILED
 
 
 def _config() -> Mock:
@@ -160,6 +165,7 @@ class Server:
         self.proto.connectionLost(Failure(error.ConnectionDone()))
 
 
+@unittest.skipUnless(_HAS_RETHINKDB, "rethinkdb is not installed")
 class RethinkDBOutputTests(unittest.TestCase):
     def setUp(self) -> None:
         # The driver's Twisted module still uses defer.returnValue.
@@ -236,13 +242,12 @@ class RethinkDBOutputTests(unittest.TestCase):
         ((_, table_create),) = server.queries()
         self.assertEqual(table_create[0], Term.TABLE_CREATE)
 
-    def test_event_is_inserted_without_legacy_keys(self) -> None:
+    def test_event_is_inserted_with_epoch_timestamp(self) -> None:
         server = self.server()
         server.ready()
         self.out.write(
             {
                 "eventid": "cowrie.session.connect",
-                "log_level": "info",
                 "timestamp": "2026-10-06T08:00:00.000000Z",
             }
         )
@@ -324,6 +329,7 @@ class RethinkDBOutputTests(unittest.TestCase):
         self.assertEqual(len(self.reactor.tcpClients), 1)
 
 
+@unittest.skipUnless(_HAS_RETHINKDB, "rethinkdb is not installed")
 class OutputRethinkdblogHardeningTests(unittest.TestCase):
     def test_stop_without_successful_start(self) -> None:
         """stop() must not raise when start() never connected."""

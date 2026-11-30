@@ -12,7 +12,7 @@ Telnet Transport and Authentication for the Honeypot
 from __future__ import annotations
 
 import struct
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from twisted.conch.telnet import (
     ECHO,
@@ -62,6 +62,7 @@ class HoneyPotTelnetAuthProtocol(AuthenticatingTelnetProtocol):
     """
 
     _log = Logger()
+    transport: Any
 
     loginPrompt = b"login: "
     passwordPrompt = b"Password: "
