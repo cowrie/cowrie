@@ -512,7 +512,7 @@ class Output(cowrie.core.output.Output):
             valid_codes=[200, 404],
             error_prefix="VT scanurl",
         )
-        if d:
+        if d is not None:
             # Log success message on successful response
             d.addCallback(
                 lambda _: (

@@ -131,9 +131,13 @@ local_partial_types         = true
 no_implicit_reexport        = true
 check_untyped_defs          = true
 disallow_any_generics       = true
-
-# Getting these passing should be easy
-# strict_concatenate          = true
+extra_checks                = true
+enable_error_code           = [
+    "possibly-undefined",
+    "redundant-expr",
+    "truthy-bool",
+    "ignore-without-code",
+]
 
 # These are too strict for us at the moment
 

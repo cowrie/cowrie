@@ -237,12 +237,11 @@ class PoolServerFactory(Factory[PoolServer]):
     def startFactory(self) -> None:
         # start the pool thread with default configs
         self.pool_service = PoolService(self.nat)
-        if self.pool_service:
-            self.pool_service.start_pool()
+        self.pool_service.start_pool()
 
     def stopFactory(self) -> None:
         self._log.info("Stopping backend pool...")
-        if self.pool_service:
+        if self.pool_service is not None:
             self.pool_service.shutdown_pool()
 
     def buildProtocol(self, addr: IAddress | None) -> PoolServer:

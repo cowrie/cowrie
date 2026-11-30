@@ -645,7 +645,7 @@ class HoneyPotFilesystem:
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT))
         if not p[A_MODE] & stat.S_IFLNK:
             raise OSError
-        return p[A_TARGET]  # type: ignore
+        return p[A_TARGET]  # type: ignore[no-any-return]
 
     def symlink(self, targetPath: str, linkPath: str) -> None:
         raise NotImplementedError
