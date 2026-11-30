@@ -11,6 +11,7 @@ import asyncio
 import os
 import tempfile
 import unittest
+from typing import Any, cast
 
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
@@ -31,7 +32,7 @@ def make_output():
     from cowrie.output.kafka import Output
 
     output = Output()
-    output._log = LogRecorder()
+    cast("Any", output)._log = LogRecorder()
     return output
 
 

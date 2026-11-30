@@ -5,16 +5,13 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar
+from typing import Any
 
 from twisted.conch.insults import insults
 from twisted.internet import testing
 
 from cowrie.core.events import EventDispatcher, EventLog
 from cowrie.test.eventcapture import CaptureSink
-
-if TYPE_CHECKING:
-    from collections.abc import Callable
 
 BLACK, RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, WHITE, N_COLORS = list(range(9))
 
@@ -33,7 +30,8 @@ class Container:
     sessionno = 1
     starttime = 0
     session: Container | None
-    sessions: ClassVar[dict[int, str]] = {}
+    sessions: dict[int, str]
+    events: EventLog | None = None
     conn: Container | None
     transport: Container | None
     factory: Container | None
@@ -87,9 +85,10 @@ class FakeTransport(testing.StringTransport):
     TAB = "\x09"
     BACKSPACE = "\x08"
 
-    modes: ClassVar[dict[str, Callable]] = {}
+    modes: dict[Any, bool]
 
     def __init__(self, hostAddress=None, peerAddress=None):
+        self.modes = {}
         # The event pipeline a protocol picks up in connectionMade; events
         # dispatched by commands land in dispatchedEvents for assertions.
         sink = CaptureSink()
