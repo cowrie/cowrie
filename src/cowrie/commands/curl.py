@@ -242,8 +242,8 @@ class Command_curl(HoneyPotCommand):
                 self.head_request = True
 
         url = ""
-        if len(args) and args[0] is not None:
-            url = str(args[0]).strip()
+        if args:
+            url = args[0].strip()
         if not url:
             self.errorWrite(
                 "curl: try 'curl --help' or 'curl --manual' for more information\n"

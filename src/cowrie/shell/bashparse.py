@@ -91,7 +91,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, Self
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterator
+    from collections.abc import Awaitable, Generator
 
 from lark import Lark, Token, Tree
 from lark.exceptions import LarkError, UnexpectedCharacters, UnexpectedEOF
@@ -332,7 +332,7 @@ def _raise_parse_timeout(signum: int, frame: object) -> None:
 
 
 @contextlib.contextmanager
-def _parse_alarm(seconds: float) -> Iterator[None]:
+def _parse_alarm(seconds: float) -> Generator[None, None, None]:
     """Apply a POSIX wall-clock limit without disturbing an embedding app.
 
     Signals are process-global and Python only permits changing their handlers
