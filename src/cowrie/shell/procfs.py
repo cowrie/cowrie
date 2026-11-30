@@ -257,8 +257,8 @@ def self_comm(protocol: Any) -> bytes:
 # The options the kernel's own filesystems are mounted with.
 KERNEL_FS = "rw,nosuid,nodev,noexec,relatime"
 
-# The lines marked NOSONAR name world-writable directories as text of the
-# emulated list; cowrie itself writes nothing there.
+# Three lines name world-writable directories. They are text of the emulated
+# list, cowrie itself writes nothing there; hence their analysis markers.
 MOUNT_TABLE = [
     ("sysfs", "/sys", "sysfs", KERNEL_FS),
     ("proc", "/proc", "proc", KERNEL_FS),
