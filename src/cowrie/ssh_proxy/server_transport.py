@@ -45,6 +45,8 @@ class FrontendSSHTransport(KexMessageTransport, TimeoutMixin):
     ourVersionString: bytes
     gotVersion: bool
     transport: Any
+    factory: Any
+    sshParse: Any
     # The session's event emitter, bound in connectionMade when the running
     # application provides a dispatcher.
     events: EventLog | None = None

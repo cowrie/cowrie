@@ -175,7 +175,7 @@ class TestNegotiationDuringConnectionLost(unittest.TestCase):
         self.transport = CowrieTelnetTransport()
         self.tcp = CollectingTransport()
         self.transport.protocol = EchoOnlyProtocol()  # type: ignore[assignment]
-        self.transport.transport = self.tcp  # type: ignore[assignment]
+        self.transport.transport = self.tcp
         self.transport.startTime = 0.0
         self.transport.setTimeout = lambda *a: None  # type: ignore[method-assign]
 
@@ -359,7 +359,7 @@ class TestLoginLineEndings(unittest.TestCase):
         transport.transport = MagicMock()
         capture_events(transport)
         auth = HoneyPotTelnetAuthProtocol(MagicMock())
-        auth.transport = transport  # type: ignore[assignment]
+        auth.transport = transport
         auth.factory = MagicMock()
         auth.factory.banner = b"banner\n"
         transport.protocol = auth  # type: ignore[assignment]

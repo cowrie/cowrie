@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from twisted.conch.ssh.common import getNS
 
 from cowrie.ssh import userauth
@@ -16,6 +18,8 @@ from cowrie.ssh import userauth
 
 # object is added for Python 2.7 compatibility (#1198) - as is super with args
 class ProxySSHAuthServer(userauth.HoneyPotSSHUserAuthServer):
+    transport: Any
+
     def __init__(self):
         super().__init__()
         self.triedPassword = None

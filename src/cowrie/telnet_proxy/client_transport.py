@@ -9,14 +9,19 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from twisted.conch.telnet import TelnetTransport
 from twisted.internet import protocol
+from twisted.internet.protocol import connectionDone
 from twisted.logger import Logger
 from twisted.protocols.policies import TimeoutMixin
 
 
 class BackendTelnetTransport(TelnetTransport, TimeoutMixin):
     _log = Logger()
+    transport: Any
+    telnetHandler: Any
 
     def __init__(self):
         self.telnetHandler = None
@@ -34,7 +39,7 @@ class BackendTelnetTransport(TelnetTransport, TimeoutMixin):
         super(TelnetTransport, self).connectionMade()
         # TODO timeout if no backend available
 
-    def connectionLost(self, reason):
+    def connectionLost(self, reason: Any = connectionDone) -> None:
         # close transport on frontend
         self.factory.server.loseConnection()
 
@@ -64,3 +69,4 @@ class BackendTelnetTransport(TelnetTransport, TimeoutMixin):
 
 class BackendTelnetFactory(protocol.ClientFactory):
     protocol = BackendTelnetTransport
+    server: Any

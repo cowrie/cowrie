@@ -47,6 +47,7 @@ class BackendSSHTransport(transport.SSHClientTransport, TimeoutMixin):
     """
 
     _log = Logger()
+    transport: Any
 
     def __init__(self, factory: BackendSSHFactory):
         self.factory: BackendSSHFactory = factory

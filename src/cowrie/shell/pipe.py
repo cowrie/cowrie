@@ -340,14 +340,14 @@ class PipeProtocol:
         self._log.info(
             "processExited for {cmd}, status {status}",
             cmd=self.cmd,
-            status=reason.value.exitCode,
+            status=getattr(reason.value, "exitCode", None),
         )
 
     def processEnded(self, reason: failure.Failure) -> None:
         self._log.info(
             "processEnded for {cmd}, status {status}",
             cmd=self.cmd,
-            status=reason.value.exitCode,
+            status=getattr(reason.value, "exitCode", None),
         )
 
     def _write_to_terminal(self, stream: int, data: bytes) -> None:

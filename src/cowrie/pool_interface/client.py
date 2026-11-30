@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import struct
+from typing import Any
 
 from twisted.internet.protocol import ClientFactory, Protocol
 from twisted.logger import Logger
@@ -45,6 +46,8 @@ class PoolClient(Protocol):
     """
 
     _log = Logger()
+    transport: Any
+    parent: Any
 
     def __init__(self, factory):
         self.factory = factory
