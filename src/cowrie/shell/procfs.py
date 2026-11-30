@@ -254,22 +254,27 @@ def self_comm(protocol: Any) -> bytes:
 # order: device, mount point, type, options. {dev}, {run} and {root} are filled
 # in from the emulated machine. Mounts below /proc/ (binfmt_misc) are left
 # out: bots treat a mount below /proc/ as a process hiding itself.
+# The options the kernel's own filesystems are mounted with.
+KERNEL_FS = "rw,nosuid,nodev,noexec,relatime"
+
+# The lines marked NOSONAR name world-writable directories as text of the
+# emulated list; cowrie itself writes nothing there.
 MOUNT_TABLE = [
-    ("sysfs", "/sys", "sysfs", "rw,nosuid,nodev,noexec,relatime"),
-    ("proc", "/proc", "proc", "rw,nosuid,nodev,noexec,relatime"),
+    ("sysfs", "/sys", "sysfs", KERNEL_FS),
+    ("proc", "/proc", "proc", KERNEL_FS),
     ("udev", "/dev", "devtmpfs", "rw,nosuid,relatime,size={dev}k,nr_inodes={dev_inodes},mode=755,inode64"),
     ("devpts", "/dev/pts", "devpts", "rw,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=000"),
-    ("tmpfs", "/run", "tmpfs", "rw,nosuid,nodev,noexec,relatime,size={run}k,mode=755,inode64"),
+    ("tmpfs", "/run", "tmpfs", KERNEL_FS + ",size={run}k,mode=755,inode64"),
     ("{root}", "/", "ext4", "rw,relatime,errors=remount-ro"),
-    ("securityfs", "/sys/kernel/security", "securityfs", "rw,nosuid,nodev,noexec,relatime"),
-    ("tmpfs", "/dev/shm", "tmpfs", "rw,nosuid,nodev,inode64"),
-    ("tmpfs", "/run/lock", "tmpfs", "rw,nosuid,nodev,noexec,relatime,size=5120k,inode64"),
-    ("cgroup2", "/sys/fs/cgroup", "cgroup2", "rw,nosuid,nodev,noexec,relatime,nsdelegate,memory_recursiveprot"),
-    ("pstore", "/sys/fs/pstore", "pstore", "rw,nosuid,nodev,noexec,relatime"),
-    ("bpf", "/sys/fs/bpf", "bpf", "rw,nosuid,nodev,noexec,relatime,mode=700"),
-    ("mqueue", "/dev/mqueue", "mqueue", "rw,nosuid,nodev,noexec,relatime"),
-    ("debugfs", "/sys/kernel/debug", "debugfs", "rw,nosuid,nodev,noexec,relatime"),
-    ("tracefs", "/sys/kernel/tracing", "tracefs", "rw,nosuid,nodev,noexec,relatime"),
+    ("securityfs", "/sys/kernel/security", "securityfs", KERNEL_FS),
+    ("tmpfs", "/dev/shm", "tmpfs", "rw,nosuid,nodev,inode64"),  # NOSONAR - emulated mount table
+    ("tmpfs", "/run/lock", "tmpfs", KERNEL_FS + ",size=5120k,inode64"),  # NOSONAR - emulated mount table
+    ("cgroup2", "/sys/fs/cgroup", "cgroup2", KERNEL_FS + ",nsdelegate,memory_recursiveprot"),
+    ("pstore", "/sys/fs/pstore", "pstore", KERNEL_FS),
+    ("bpf", "/sys/fs/bpf", "bpf", KERNEL_FS + ",mode=700"),
+    ("mqueue", "/dev/mqueue", "mqueue", KERNEL_FS),  # NOSONAR - emulated mount table
+    ("debugfs", "/sys/kernel/debug", "debugfs", KERNEL_FS),
+    ("tracefs", "/sys/kernel/tracing", "tracefs", KERNEL_FS),
 ]  # fmt: skip
 
 PAGE_KB = 4
