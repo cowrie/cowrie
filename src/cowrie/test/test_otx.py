@@ -91,7 +91,7 @@ class OtxTestCase(unittest.TestCase):
         event.update(overrides)
         return event
 
-    def assert_resolved(self, deferred: defer.Deferred) -> None:
+    def assert_resolved(self, deferred: defer.Deferred[Any]) -> None:
         results: list[Any] = []
         failures: list[Any] = []
         deferred.addCallbacks(results.append, failures.append)
@@ -169,6 +169,32 @@ class OtxWriteTests(OtxTestCase):
         with patch.object(self.output, "submit_file") as submit_file:
             self.output.write(event)
         submit_file.assert_not_called()
+
+    def test_skips_file_download_without_url(self) -> None:
+        # Saved stdin and redirect output emit file_download without a url.
+        event = self.event()
+        del event["url"]
+        with (
+            patch.object(self.output, "submit_file") as submit_file,
+            patch.object(self.output, "post_url") as post_url,
+            patch.object(self.output, "report_pulse") as report_pulse,
+        ):
+            self.output.write(event)
+        submit_file.assert_not_called()
+        post_url.assert_not_called()
+        report_pulse.assert_not_called()
+
+    def test_skips_submission_when_api_key_is_empty(self) -> None:
+        self.output.api_key = ""
+        with (
+            patch.object(self.output, "submit_file") as submit_file,
+            patch.object(self.output, "post_url") as post_url,
+            patch.object(self.output, "report_pulse") as report_pulse,
+        ):
+            self.output.write(self.event())
+        submit_file.assert_not_called()
+        post_url.assert_not_called()
+        report_pulse.assert_not_called()
 
     def test_unexpected_failure_is_reported(self) -> None:
         """An exception outside REQUEST_FAILURES must not be left unhandled."""
@@ -380,7 +406,7 @@ class OtxPulseTests(OtxTestCase):
         self.assertEqual(self.output.pulse_id, "new-pulse")
 
     def test_concurrent_samples_share_one_new_pulse(self) -> None:
-        pending: defer.Deferred = defer.Deferred()
+        pending: defer.Deferred[Any] = defer.Deferred()
         with (
             patch("cowrie.output.otx.treq.post", return_value=pending) as post,
             patch(

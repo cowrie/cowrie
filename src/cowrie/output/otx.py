@@ -99,7 +99,7 @@ class Output(cowrie.core.output.Output):
     pulse_date: datetime.date | None
     seen_sha256: set[str]
     seen_urls: set[str]
-    _pulse_chain: defer.Deferred
+    _pulse_chain: defer.Deferred[Any]
 
     def start(self) -> None:
         """
@@ -153,8 +153,14 @@ class Output(cowrie.core.output.Output):
         """
 
     def write(self, event: dict[str, Any]) -> None:
+        if not self.api_key:
+            return
         eventid = event.get("eventid")
         if eventid not in FILE_EVENTS:
+            return
+        # A file_download without a url is saved stdin or redirect output:
+        # the attacker's own input, not a downloaded sample.
+        if eventid == "cowrie.session.file_download" and not event.get("url"):
             return
 
         shasum = event.get("shasum", "")
@@ -177,7 +183,7 @@ class Output(cowrie.core.output.Output):
                 self._observe(self.post_url(event, url), "url", event)
 
     def _observe(
-        self, request: defer.Deferred, action: str, event: dict[str, Any]
+        self, request: defer.Deferred[Any], action: str, event: dict[str, Any]
     ) -> None:
         """
         Consume a request Deferred at the point it is dropped.
@@ -521,7 +527,7 @@ class Output(cowrie.core.output.Output):
         if not indicators:
             return
 
-        def report(_: Any = None) -> defer.Deferred:
+        def report(_: Any = None) -> defer.Deferred[Any]:
             today = datetime.datetime.now(datetime.UTC).date()
             if self.pulse_id and self.pulse_date == today:
                 return self._patch_pulse(event, indicators)
