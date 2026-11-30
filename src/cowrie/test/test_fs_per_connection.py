@@ -329,7 +329,7 @@ class RedirectStorageTests(unittest.TestCase):
         transport.startTime = time.time()
         session = HoneyPotTelnetSession(b"root", server)
         session.transport = transport  # type: ignore[assignment]
-        transport.protocol = session  # type: ignore[assignment]
+        transport.protocol = session
         dispatched = capture_events(transport)
 
         transport.connectionLost(connectionDone)

@@ -174,7 +174,7 @@ class TestNegotiationDuringConnectionLost(unittest.TestCase):
     def setUp(self) -> None:
         self.transport = CowrieTelnetTransport()
         self.tcp = CollectingTransport()
-        self.transport.protocol = EchoOnlyProtocol()  # type: ignore[assignment]
+        self.transport.protocol = EchoOnlyProtocol()
         self.transport.transport = self.tcp
         self.transport.startTime = 0.0
         self.transport.setTimeout = lambda *a: None  # type: ignore[method-assign]
@@ -271,7 +271,7 @@ class TestInvalidIACSequence(unittest.TestCase):
     def test_valid_data_still_delivered(self) -> None:
         # A well-formed stream must pass through untouched.
         protocol = MagicMock()
-        self.transport.protocol = protocol  # type: ignore[assignment]
+        self.transport.protocol = protocol
         errors = self._capture(lambda: self.transport.dataReceived(b"hello"))
 
         protocol.dataReceived.assert_called_once_with(b"hello")
@@ -295,7 +295,7 @@ class TestInvalidIACSequence(unittest.TestCase):
         self.transport._log = MagicMock()
         protocol = MagicMock()
         protocol.dataReceived.side_effect = ValueError("boom")
-        self.transport.protocol = protocol  # type: ignore[assignment]
+        self.transport.protocol = protocol
 
         self.transport.dataReceived(b"hello")
 
@@ -362,7 +362,7 @@ class TestLoginLineEndings(unittest.TestCase):
         auth.transport = transport
         auth.factory = MagicMock()
         auth.factory.banner = b"banner\n"
-        transport.protocol = auth  # type: ignore[assignment]
+        transport.protocol = auth
         auth.state = "User"
         lines: list[bytes] = []
 
@@ -422,7 +422,7 @@ class TestLoginLineEndings(unittest.TestCase):
         transport.transport = MagicMock()
         capture_events(transport)
         session = MagicMock()
-        transport.protocol = session  # type: ignore[assignment]
+        transport.protocol = session
 
         transport.dataReceived(b"x\r")
 

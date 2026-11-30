@@ -129,13 +129,13 @@ disallow_subclassing_any    = true
 warn_unused_ignores         = true
 local_partial_types         = true
 no_implicit_reexport        = true
+check_untyped_defs          = true
 
 # Getting these passing should be easy
 # strict_concatenate          = true
 
 # These are too strict for us at the moment
 
-check_untyped_defs          = false
 disallow_untyped_defs       = false
 disallow_any_decorated      = false
 disallow_any_explicit       = false
