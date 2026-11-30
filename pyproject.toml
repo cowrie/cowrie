@@ -92,7 +92,7 @@ dev = [
 "pyright==1.1.414",
 "pytype==2024.10.11; platform_python_implementation=='CPython'",
 "pyupgrade==3.22.0",
-"pyyaml==6.0.3",
+"pyyaml==6.0.4",
 "readthedocs-sphinx-search==0.3.2",
 "ruff==0.17.5",
 "setuptools==84.2.1",
