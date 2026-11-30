@@ -74,7 +74,11 @@ class Output(cowrie.core.output.Output):
                 )
 
         gn_url = f"{GNAPI_URL}{event['src_ip']}".encode()
-        headers = {"User-Agent": [COWRIE_USER_AGENT], "key": self.apiKey}
+        headers: dict[bytes | str, list[bytes | str]] = {
+            "User-Agent": [COWRIE_USER_AGENT]
+        }
+        if self.apiKey:
+            headers["key"] = [self.apiKey]
 
         try:
             response = yield treq.get(

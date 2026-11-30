@@ -209,7 +209,7 @@ class HoneyPotCommand:
                 call.cancel()
         self._delayed_calls = ()
 
-    def start(self) -> None:
+    def start(self) -> Any:
         self.call()
         self.exit()
 
@@ -267,7 +267,7 @@ class HoneyPotCommand:
         self.write("^C\n")
         self.exit(130)  # 128 + SIGINT, like a real shell
 
-    def lineReceived(self, line: str) -> None:
+    def lineReceived(self, line: str) -> Any:
         self._log.info("QUEUED INPUT: {line}", line=line)
         # Queue on the innermost shell, the next stdin reader once this
         # command exits: an outer shell only resumes after the shells above

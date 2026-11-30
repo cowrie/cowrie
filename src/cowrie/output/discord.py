@@ -124,7 +124,7 @@ class Output(cowrie.core.output.Output):
                     retry_after = None
             defer.returnValue((resp.code, retry_after))
 
-        return d.addCallback(_unwrap)  # type: ignore[no-any-return]
+        return cast("defer.Deferred[tuple[int, float | None]]", d.addCallback(_unwrap))
 
     def _after_result(
         self, result: tuple[int, float | None], entry: dict[str, Any]

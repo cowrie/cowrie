@@ -137,9 +137,10 @@ class Output(cowrie.core.output.Output):
         """
         try:
             with open(artifact, "rb") as art:
+                files: Any = {"file": (fileName, art)}
                 response = yield self.client.post(
                     urljoin(self.url_base, b"tasks/create/file"),
-                    files={"file": (fileName, art)},
+                    files=files,
                     auth=(self.api_user, self.api_passwd),
                     timeout=HTTP_TIMEOUT,
                 )

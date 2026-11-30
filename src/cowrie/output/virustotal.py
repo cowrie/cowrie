@@ -348,7 +348,7 @@ class Output(cowrie.core.output.Output):
         identifier, so they are addressed by the hash instead.
         """
         vtUrl = f"{VTAPI_URL}files".encode()
-        fields = {}  # v3 API doesn't need apikey in form data
+        fields: dict[str, Any] = {}  # v3 API doesn't need apikey in form data
         with open(artifact, "rb") as f:
             files = {("file", fileName, f)}
             if self.debug:
