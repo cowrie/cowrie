@@ -85,7 +85,10 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
         if not banner or not banner.strip():
             return
 
-        self.transport.sendPacket(userauth.MSG_USERAUTH_BANNER, NS(banner) + NS(b"en"))
+        if self.transport is not None:
+            self.transport.sendPacket(
+                userauth.MSG_USERAUTH_BANNER, NS(banner) + NS(b"en")
+            )
 
     def ssh_USERAUTH_REQUEST(self, packet: bytes) -> Any:
         """

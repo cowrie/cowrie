@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch.telnet import TelnetTransport
 from twisted.internet import reactor
 from twisted.internet.endpoints import TCP4ClientEndpoint
+from twisted.internet.protocol import connectionDone
 from twisted.logger import Logger
 from twisted.protocols.policies import TimeoutMixin
 
@@ -36,6 +37,8 @@ if TYPE_CHECKING:
 # object is added for Python 2.7 compatibility (#1198) - as is super with args
 class FrontendTelnetTransport(TimeoutMixin, TelnetTransport):
     _log = Logger()
+    transport: Any
+    client: Any
 
     # The session's event emitter, bound in connectionMade when the running
     # application provides a dispatcher.
@@ -199,7 +202,7 @@ class FrontendTelnetTransport(TimeoutMixin, TelnetTransport):
         # signal that we're closing to the handler
         self.telnetHandler.close()
 
-    def connectionLost(self, reason):
+    def connectionLost(self, reason: failure.Failure = connectionDone) -> None:
         """
         Fires on pre-authentication disconnects
         """

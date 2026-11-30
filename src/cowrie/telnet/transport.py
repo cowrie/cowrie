@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch.telnet import AlreadyNegotiating, TelnetTransport
 from twisted.internet.protocol import connectionDone
@@ -52,6 +52,7 @@ class CowrieTelnetTransport(TelnetTransport, TimeoutMixin):
     """
 
     _log = Logger()
+    transport: Any
 
     # The session's event emitter, bound in connectionMade (or, under the
     # PROXY protocol, on the first dataReceived) when the running application

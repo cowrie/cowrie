@@ -37,7 +37,7 @@ class CowrieSSHConnection(connection.SSHConnection):
         wantReply = ord(rest[0:1])
         channel = self.channels[localChannel]
 
-        if requestType == b"shell":
+        if requestType == b"shell" and self.transport is not None:
             wantReply = 0
             self.transport.sendPacket(
                 connection.MSG_CHANNEL_SUCCESS,

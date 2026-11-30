@@ -20,13 +20,12 @@ class HoneyPotRealm:
         pass
 
     def requestAvatar(self, avatarId, _mind, *interfaces):
-        user: IConchUser
         if IConchUser in interfaces:
             serv = llmserver.CowrieServer(self)
-            user = llmavatar.CowrieUser(avatarId, serv)
-            return interfaces[0], user, user.logout
+            conch_user = llmavatar.CowrieUser(avatarId, serv)
+            return interfaces[0], conch_user, conch_user.logout
         if ITelnetProtocol in interfaces:
             serv = llmserver.CowrieServer(self)
-            user = llmtelnet.HoneyPotTelnetSession(avatarId, serv)
-            return interfaces[0], user, user.logout
+            telnet_user = llmtelnet.HoneyPotTelnetSession(avatarId, serv)
+            return interfaces[0], telnet_user, telnet_user.logout
         raise NotImplementedError

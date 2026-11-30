@@ -169,6 +169,8 @@ class TelnetHandler:
         self.to_backend.put(data)
 
     def _write_backend(self, data: bytes) -> None:
+        if self.client is None:
+            return
         self.client.transport.write(data)
         # log raw packets if user sets so
         if CowrieConfig.getboolean("proxy", "log_raw", fallback=False):
