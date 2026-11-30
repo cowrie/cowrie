@@ -364,7 +364,7 @@ class fseditCmd(cmd.Cmd):
                 perms[0] = "l"
                 linktarget = f" -> {file[A_TARGET]}"
 
-            perms = "".join(perms)
+            perms_str = "".join(perms)
             ctime = time.localtime(file[A_CTIME])
             uid = file[A_UID]
             gid = file[A_GID]
@@ -381,7 +381,7 @@ class fseditCmd(cmd.Cmd):
 
             print(
                 "{} 1 {} {} {} {} {}{}".format(
-                    perms,
+                    perms_str,
                     uid,
                     gid,
                     str(file[A_SIZE]).rjust(len(str(largest))),

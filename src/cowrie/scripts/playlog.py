@@ -17,7 +17,8 @@ TYPE_INPUT, TYPE_OUTPUT, TYPE_INTERACT = 1, 2, 3
 
 def playlog(fd, settings):
     ssize = struct.calcsize("<iLiiLL")
-    currtty, prevtime, prefdir = 0, 0, 0
+    currtty, prefdir = 0, 0
+    prevtime: float = 0.0
 
     color = None
 

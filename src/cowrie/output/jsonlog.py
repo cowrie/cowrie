@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 from twisted.logger import Logger
 
@@ -21,6 +22,7 @@ class Output(cowrie.core.output.Output):
     """
 
     _log = Logger()
+    outfile: Any
 
     def start(self):
         self.epoch_timestamp = CowrieConfig.getboolean(

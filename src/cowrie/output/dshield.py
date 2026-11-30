@@ -184,7 +184,7 @@ class Output(cowrie.core.output.Output):
             "authheader": auth_header,
         }
 
-        headers = {
+        headers: dict[bytes | str, list[bytes | str]] = {
             b"Content-Type": [b"application/json"],
             b"User-Agent": [f"Cowrie-{VERSION}".encode("ascii")],
             b"X-ISC-Authorization": [auth_header.encode("ascii")],

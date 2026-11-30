@@ -391,7 +391,7 @@ Download a file via FTP
         self.exit_code = 1
         error_msg = "Connection error"
 
-        if failure.check(CommandFailed):
+        if failure.check(CommandFailed) and failure.value is not None:
             # FTP command failed (auth, file not found, etc)
             error_msg = f"FTP error: {failure.value.args[0]}"
         else:
