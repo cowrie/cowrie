@@ -44,3 +44,14 @@ class ShellBase64CommandTests(unittest.TestCase):
     def test_base64_command_002(self) -> None:
         self.proto.lineReceived(b"echo Y293cmllCg== | base64 -d")
         self.assertEqual(self.tr.value(), b"cowrie\n" + PROMPT)
+
+    def test_base64_empty_stdin(self) -> None:
+        self.proto.lineReceived(b"printf '' | base64")
+        self.assertEqual(self.tr.value(), PROMPT)
+        self.tr.clear()
+        self.proto.lineReceived(b"printf '' | base64 -d")
+        self.assertEqual(self.tr.value(), PROMPT)
+
+    def test_base64_empty_file(self) -> None:
+        self.proto.lineReceived(b"base64 /dev/null")
+        self.assertEqual(self.tr.value(), PROMPT)

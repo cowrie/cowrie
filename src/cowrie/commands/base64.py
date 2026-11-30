@@ -94,7 +94,7 @@ Written by Simon Josefsson.
                 pass
 
         if len(args) == 0:
-            if self.input_data:
+            if self.input_data is not None:
                 self.dojob(self.input_data)
             else:
                 return
@@ -133,8 +133,8 @@ Try 'base64 --help' for more information.
             )
 
         if self.mode == "e":
-            self.writeBytes(base64.b64encode(s))
-            self.writeBytes(b"\n")
+            if s:
+                self.writeBytes(base64.b64encode(s) + b"\n")
         else:
             # Like GNU base64 without -i, a byte outside the alphabet (other
             # than a line break) is an error, not something to skip.
