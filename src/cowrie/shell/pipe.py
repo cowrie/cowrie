@@ -288,7 +288,7 @@ class PipeProtocol:
             self.protocol.fs.update_realfile(
                 self.protocol.fs.getfile(outfile), safeoutfile
             )
-        self.protocol.fs.backing_files.add(safeoutfile)
+        self.protocol.fs.backing_files[safeoutfile] = outfile
         return safeoutfile
 
     def _reuse_existing_backing(

@@ -256,16 +256,24 @@ class RedirectStorageTests(unittest.TestCase):
 
         self.assertTrue(os.path.isfile(stored(b"still-running\n")))
 
-    def test_deleted_file_is_still_stored(self) -> None:
-        """A dropper that writes, runs and deletes its file leaves no path."""
+    def test_deleted_file_is_reported_where_it_was_written(self) -> None:
+        """A dropper that writes, runs and deletes its file is still stored,
+        under the path it wrote to."""
         server, avatar = new_connection()
-        run_exec_channel(avatar, b"echo deleted > /tmp/gone")
-        run_exec_channel(avatar, b"rm /tmp/gone")
+        run_exec_channel(avatar, b"echo deleted > /tmp/gone && rm /tmp/gone")
 
         downloads = logout(server)
 
         self.assertTrue(os.path.isfile(stored(b"deleted\n")))
-        self.assertEqual([d["destfile"] for d in downloads], [""])
+        self.assertEqual([d["destfile"] for d in downloads], ["/tmp/gone"])
+
+    def test_renamed_file_is_reported_where_it_is_now(self) -> None:
+        server, avatar = new_connection()
+        run_exec_channel(avatar, b"echo renamed > /tmp/a && mv /tmp/a /tmp/b")
+
+        downloads = logout(server)
+
+        self.assertEqual([d["destfile"] for d in downloads], ["/tmp/b"])
 
     def test_known_content_is_reported_as_a_duplicate(self) -> None:
         first, avatar = new_connection()

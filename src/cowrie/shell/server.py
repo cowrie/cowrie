@@ -58,7 +58,7 @@ class CowrieServer:
             return
         download_path = CowrieConfig.get("honeypot", "download_path", fallback=".")
         paths = self.fs.backing_file_paths()
-        for realfile in self.fs.backing_files:
+        for realfile, destfile in paths.items():
             try:
                 if os.path.getsize(realfile) == 0:
                     os.remove(realfile)
@@ -80,7 +80,7 @@ class CowrieServer:
                     duplicate=duplicate,
                     outfile=stored,
                     shasum=shasum,
-                    destfile=paths.get(realfile, ""),
+                    destfile=destfile,
                 )
         self.fs.backing_files.clear()
 
