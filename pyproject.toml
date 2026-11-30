@@ -130,6 +130,7 @@ warn_unused_ignores         = true
 local_partial_types         = true
 no_implicit_reexport        = true
 check_untyped_defs          = true
+disallow_any_generics       = true
 
 # Getting these passing should be easy
 # strict_concatenate          = true
@@ -140,7 +141,6 @@ disallow_untyped_defs       = false
 disallow_any_decorated      = false
 disallow_any_explicit       = false
 disallow_any_expr           = false
-disallow_any_generics       = false
 disallow_untyped_calls      = false
 
 

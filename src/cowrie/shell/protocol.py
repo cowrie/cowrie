@@ -11,7 +11,7 @@ import socket
 import time
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from twisted.conch import recvline
 from twisted.conch.insults import insults
@@ -57,7 +57,7 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
     # instances created without __init__ (tests).
     _process_ended: bool = False
 
-    commands: ClassVar[dict] = {}
+    commands: ClassVar[dict[str, Any]] = {}
     for c in cowrie.commands.command_modules:
         try:
             module = import_module(f"cowrie.commands.{c}")

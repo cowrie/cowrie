@@ -74,11 +74,11 @@ class TestCommunicationAllowed(unittest.TestCase):
 
 def _fake_lookup(
     records: dict[str, list[dns.RRHeader]],
-) -> Callable[[Any], Deferred]:
+) -> Callable[[Any], Deferred[Any]]:
     """A lookupAddress double serving canned answers. It enforces the same
     argument contract as twisted's resolver: only str or bytes are accepted."""
 
-    def lookup(name: Any) -> Deferred:
+    def lookup(name: Any) -> Deferred[Any]:
         if not isinstance(name, (bytes, str)):
             raise TypeError(type(name).__name__)
         if name in records:
@@ -179,14 +179,14 @@ class TestResolveCnameLogging(unittest.TestCase):
     """A failed DNS lookup is handled, so it must not be logged as an error."""
 
     def test_failed_lookup_logged_without_unhandled_error(self) -> None:
-        events: list[dict] = []
+        events: list[dict[str, Any]] = []
         log.addObserver(events.append)
         try:
             failed = fail(names_error.DNSNameError("bin"))
             with mock.patch(
                 "cowrie.core.network.client.lookupAddress", return_value=failed
             ):
-                results: list = []
+                results: list[Any] = []
                 resolve_cname("bin", set()).addBoth(results.append)
         finally:
             log.removeObserver(events.append)

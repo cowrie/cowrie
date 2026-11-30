@@ -170,7 +170,7 @@ class Output(output.Output):
             self.logbook[ip] = deque([t], maxlen=self.tolerance_attempts)
 
 
-class LogBook(dict):
+class LogBook(dict[str, Any]):
     """
     Dictionary class with methods for cleaning and dumping its state.
 

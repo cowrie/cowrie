@@ -14,6 +14,7 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from cowrie.scripts import asciinema
 
@@ -42,10 +43,10 @@ class PlaylogDecodeTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
         self.outfile = str(Path(self.tmpdir) / "out.cast")
 
-    def _convert(self, *chunks: bytes) -> dict:
+    def _convert(self, *chunks: bytes) -> dict[str, Any]:
         asciinema.playlog(_ttylog(*chunks), {"colorify": False, "output": self.outfile})
         with open(self.outfile) as f:
-            recording: dict = json.load(f)
+            recording: dict[str, Any] = json.load(f)
         return recording
 
     def test_plain_output_is_converted(self) -> None:

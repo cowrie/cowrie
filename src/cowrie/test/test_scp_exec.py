@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from typing import Any
 from unittest import mock
 
 from twisted.internet.protocol import connectionDone
@@ -40,7 +41,7 @@ def run_exec_scp_push(
     fs_newcount: int | None = None,
     command: bytes = b"scp -t /tmp",
     avatar: FakeAvatar | None = None,
-) -> tuple[list[bytes], list[dict]]:
+) -> tuple[list[bytes], list[dict[str, Any]]]:
     """Drive a full exec-channel `scp -t` push.
 
     The SCP-framed bytes are delivered after the command has started, exactly as
@@ -172,14 +173,14 @@ class ScpExecTargetTests(unittest.TestCase):
             if os.path.isfile(full):
                 os.remove(full)
 
-    def push(self, command: bytes) -> tuple[FakeAvatar, list[dict]]:
+    def push(self, command: bytes) -> tuple[FakeAvatar, list[dict[str, Any]]]:
         avatar = FakeAvatar(FakeServer())
         body = b"\x7fELF-dropper"
         framed = b"C0755 %d hw\n" % len(body) + body + b"\x00"
         _saved, events = run_exec_scp_push(framed, command=command, avatar=avatar)
         return avatar, events
 
-    def destfiles(self, events: list[dict]) -> list[str]:
+    def destfiles(self, events: list[dict[str, Any]]) -> list[str]:
         return [
             e["destfile"]
             for e in events

@@ -16,7 +16,7 @@ from cowrie.shell.honeypot import HoneyPotShell
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-commands: dict[str, Callable] = {}
+commands: dict[str, Callable[..., Any]] = {}
 
 SU_HELP = """Usage:
  su [options] [-] [<user> [<argument>...]]

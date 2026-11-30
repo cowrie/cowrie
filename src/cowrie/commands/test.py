@@ -14,7 +14,7 @@ from cowrie.shell.fs import A_MODE, A_SIZE
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-commands: dict[str, Callable] = {}
+commands: dict[str, Callable[..., Any]] = {}
 
 
 class _TestError(Exception):

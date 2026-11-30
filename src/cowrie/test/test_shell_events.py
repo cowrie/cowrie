@@ -91,7 +91,7 @@ class ClientSizeEventTests(unittest.TestCase):
         )
         return sessionclass(avatar), dispatched
 
-    def assert_client_size_event(self, session: Any, dispatched: list) -> None:
+    def assert_client_size_event(self, session: Any, dispatched: list[Any]) -> None:
         session.getPty(b"xterm", (24, 80, 0, 0), None)
         events = events_of(dispatched, "cowrie.client.size")
         self.assertEqual(len(events), 1)

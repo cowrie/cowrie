@@ -49,7 +49,7 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
     _log = Logger()
     bannerSent: bool = False
     user: bytes
-    _pamDeferred: defer.Deferred | None
+    _pamDeferred: defer.Deferred[Any] | None
 
     def serviceStarted(self) -> None:
         self.interfaceToMethod[credentials.IUsername] = b"none"
@@ -62,7 +62,7 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
             self.interfaceToMethod[credentials.IPluggableAuthenticationModulesIP] = (
                 b"keyboard-interactive"
             )
-        self._pamDeferred: defer.Deferred | None = None
+        self._pamDeferred: defer.Deferred[Any] | None = None
         userauth.SSHUserAuthServer.serviceStarted(self)
 
     def sendBanner(self):
@@ -174,7 +174,7 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
         )
         return self.portal.login(c, src_ip, IConchUser).addErrback(self._ebPassword)
 
-    def _pamConv(self, items: list[tuple[Any, int]]) -> defer.Deferred:
+    def _pamConv(self, items: list[tuple[Any, int]]) -> defer.Deferred[Any]:
         """
         Convert a list of PAM authentication questions into a
         MSG_USERAUTH_INFO_REQUEST.  Returns a Deferred that will be called
@@ -225,9 +225,9 @@ class HoneyPotSSHUserAuthServer(userauth.SSHUserAuthServer):
             )
             return
 
-        d: defer.Deferred = self._pamDeferred
+        d: defer.Deferred[Any] = self._pamDeferred
         self._pamDeferred = None
-        resp: list
+        resp: list[Any]
 
         try:
             resp = []

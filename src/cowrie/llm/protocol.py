@@ -9,7 +9,7 @@ import functools
 import re
 import socket
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch import recvline
 from twisted.conch.insults import insults
@@ -61,7 +61,7 @@ PROMPT_INJECTION_GUIDANCE = (
 )
 
 
-class _LenientFormat(dict):
+class _LenientFormat(dict[str, Any]):
     """Format mapping that leaves unknown placeholders as written.
 
     The template comes from the operator's config, so a typo would otherwise

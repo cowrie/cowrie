@@ -9,7 +9,7 @@ import getopt
 import posixpath
 import re
 import stat
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from cowrie.shell import fs
 from cowrie.shell.command import HoneyPotCommand
@@ -17,7 +17,7 @@ from cowrie.shell.command import HoneyPotCommand
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-commands: dict[str, Callable] = {}
+commands: dict[str, Callable[..., Any]] = {}
 
 
 class Command_mkdir(HoneyPotCommand):
