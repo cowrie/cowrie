@@ -223,6 +223,32 @@ class HereDocShellTests(unittest.TestCase):
     def test_here_string(self) -> None:
         self.assertEqual(self.line(b"cat <<< 'here string'"), b"here string\n" + PROMPT)
 
+    def test_left_shift_runs_instead_of_starting_a_body(self) -> None:
+        # A "<<" inside $((...)) is a left shift. Taken for the here-document
+        # operator it leaves the shell collecting a body that never ends, so
+        # the session stops answering, which fingerprints the honeypot.
+        self.assertEqual(self.line(b"echo $((1<<3))"), b"8\n" + PROMPT)
+        self.assertEqual(self.line(b'echo "$((1<<3))"'), b"8\n" + PROMPT)
+        self.assertEqual(self.line(b"x=5; echo $((x<<2))"), b"20\n" + PROMPT)
+        self.assertEqual(self.line(b"echo $(( (1<<3) + 1 ))"), b"9\n" + PROMPT)
+        self.assertEqual(self.line(b"echo $(( $((1<<2)) << 1 ))"), b"8\n" + PROMPT)
+        self.assertEqual(
+            self.line(b"echo $((1<<3)) and $((1>>1))"), b"8 and 0\n" + PROMPT
+        )
+
+    def test_a_heredoc_after_a_shift_on_the_same_line(self) -> None:
+        self.assertEqual(
+            self.feed(b"echo $((1<<2)); cat <<EOF", b"body", b"EOF"),
+            b"4\nbody\n" + PROMPT,
+        )
+        self.assertEqual(
+            self.feed(b"cat <<EOF", b"n=$((1<<3))", b"EOF"), b"n=8\n" + PROMPT
+        )
+
+    def test_substitution_of_a_subshell_is_still_a_substitution(self) -> None:
+        # No "))" closes this "$((", so it is $( (echo a); (echo b) ).
+        self.assertEqual(self.line(b"echo $((echo a); (echo b))"), b"a b\n" + PROMPT)
+
     def test_bash_reads_a_script_from_a_heredoc(self) -> None:
         self.assertEqual(
             self.feed(b"bash <<EOF", b"echo from inner \\$HOME", b"EOF"),
