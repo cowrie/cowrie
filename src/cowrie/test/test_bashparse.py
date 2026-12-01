@@ -855,6 +855,11 @@ class BashParseIncompleteTests(unittest.TestCase):
             "echo a \\\nb",
             "cat <<< word",
             "echo $((1+2))",
+            # A "<<" inside $((...)) is a left shift, not a heredoc operator.
+            "echo $((1<<3))",
+            'echo "$((1<<3))"',
+            "echo $(( (1<<3) + 1 ))",
+            "echo $(( $((1<<2)) << 1 ))",
         ):
             with self.subTest(text=text):
                 statements = self.parser.parse(text)
