@@ -347,6 +347,14 @@ class Command_nc(HoneyPotCommand):
             return
         self.writeBytes(data)
 
+    def connectionLost(self) -> None:
+        """The client is gone: drop the outbound connection too, the way ^C
+        and EOF do, so late remote data never reaches a dead session."""
+        self.exited = True
+        if self.nc_transport is not None:
+            self.nc_transport.loseConnection()
+        super().connectionLost()
+
     def remoteConnectionLost(self) -> None:
         self.nc_transport = None
         self.exit()
