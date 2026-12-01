@@ -255,6 +255,27 @@ class NcConnectionTests(unittest.TestCase):
         link.transport.loseConnection.assert_called_once()
         self.assertTrue(conn.command.exited)
 
+    def test_client_disconnect_closes_outbound_connection(self) -> None:
+        # cowrie/cowrie#40789: when the client disconnects while nc still has
+        # its outbound connection open, the command must tear that connection
+        # down; late remote data must never reach the dead session.
+        # Uses its own shell instance: the shared one must stay connected.
+        proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+        tr = FakeTransport("", "31337")
+        proto.makeConnection(tr)
+        proto.lineReceived(b"nc 8.8.8.8 4444 > n\n")
+        self.assertEqual(self.reactor.connectTCP.call_count, 1)
+        args, _kwargs = self.reactor.connectTCP.call_args
+        command = proto.cmdstack[-1]
+        self.assertIsInstance(command, Command_nc)
+        link = self._establish(args[2])
+        proto.connectionLost(Failure(error.ConnectionDone()))
+        link.transport.loseConnection.assert_called_once()
+        self.assertTrue(command.exited)
+        # Data arriving after the disconnect is dropped, not written to the
+        # redirect file (which logout already stored or removed).
+        link.protocol.dataReceived(b"late data")
+
     def test_ctrl_c_before_connect_closes_late_connection(self) -> None:
         conn = self._connect(b"nc 8.8.8.8 4444\n")
         conn.command.handle_CTRL_C()
