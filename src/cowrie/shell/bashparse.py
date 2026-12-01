@@ -102,7 +102,7 @@ from twisted.logger import Logger
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import arithmetic
 from cowrie.shell.parser import Field, HereDocBody
-from cowrie.shell.prescan import HereDoc, scan
+from cowrie.shell.prescan import ARITH_BODY, HereDoc, scan
 
 # Grammar for the supported bash subset. Whitespace is significant as a word
 # separator, so it is matched explicitly rather than ignored: adjacent atoms
@@ -122,18 +122,6 @@ from cowrie.shell.prescan import HereDoc, scan
 # keeps the Earley parse linear in the input size (issue #40597), and
 # test_bashparse asserts it with an explicit-ambiguity parse of sample lines.
 
-
-def _balanced(depth: int) -> str:
-    """A regex for text whose parentheses balance, nested up to ``depth``."""
-    group = r"\((?:[^()])*\)"
-    for _ in range(depth - 1):
-        group = r"\((?:[^()]|" + group + r")*\)"
-    return r"(?:[^()]|" + group + r")*"
-
-
-# The text between "$((" and "))": balanced parentheses up to three deep,
-# which also holds a nested $((...)) or $(...)
-_ARITH_BODY = _balanced(3)
 
 _GRAMMAR = r"""
 // A line is contents (words, groups, comments) and operators in any order.
@@ -274,7 +262,7 @@ heredoc_body: _hd_part*
 _hd_part: arith | cmdsub | backtick | dollar_brace | param_op | dollar_var | HD_ESC | HD_TEXT | BARE_DOLLAR
 HD_TEXT: /[^$`\\]+/
 HD_ESC: /\\[$`\\]/ | /\\\r?\n/ | /\\(?![$`\\\r\n])/
-""".replace("@ARITH_BODY@", _ARITH_BODY)
+""".replace("@ARITH_BODY@", ARITH_BODY)
 
 _parser = Lark(
     _GRAMMAR,
