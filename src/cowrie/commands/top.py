@@ -73,6 +73,9 @@ DELAY = 3.0
 # More frames than this are not printed, whatever -n asks for.
 MAX_FRAMES = 20
 
+# Options that print a text and end.
+INFO = {"-h": USAGE, "-V": VERSION}
+
 # The tasks ps prints when the operator's process list is missing.
 FALLBACK_TASKS: list[dict[str, Any]] = [
     {"PID": 1, "USER": "root", "STAT": "Ss", "VSZ": 2150400, "RSS": 704512, "MEM": 0.1, "TIME": 0.07, "COMMAND": "init [2]"},
@@ -100,6 +103,13 @@ def kib(size: int) -> str:
     return str(size)
 
 
+def getopt_message(err: getopt.GetoptError) -> str:
+    """The wording of top for an option getopt rejects."""
+    if "requires argument" in err.msg:
+        return f"option requires an argument -- '{err.opt}'"
+    return f"invalid option -- '{err.opt}'"
+
+
 class Command_top(HoneyPotCommand):
     def start(self) -> None:
         try:
@@ -107,11 +117,7 @@ class Command_top(HoneyPotCommand):
                 self.args, "bcd:E:e:Hin:Oo:p:SsU:u:w1hV"
             )
         except getopt.GetoptError as err:
-            if "requires argument" in err.msg:
-                message = f"option requires an argument -- '{err.opt}'"
-            else:
-                message = f"invalid option -- '{err.opt}'"
-            self.fail(f"top: {message}")
+            self.fail(f"top: {getopt_message(err)}")
             return
 
         self.batch = False
@@ -119,50 +125,51 @@ class Command_top(HoneyPotCommand):
         self.only_pids: set[int] | None = None
         self.only_user: str | None = None
         self.frames = 1
-        unlimited = True
+        self.unlimited = True
         self.delay = DELAY
         for opt, value in opts:
-            if opt == "-h":
-                self.write(USAGE)
+            if opt in INFO:
+                self.write(INFO[opt])
                 self.exit(0)
                 return
-            if opt == "-V":
-                self.write(VERSION)
-                self.exit(0)
+            problem = self.option(opt, value)
+            if problem:
+                self.fail(f"top: {problem}")
                 return
-            if opt == "-b":
-                self.batch = True
-            elif opt == "-c":
-                self.cmdline = True
-            elif opt == "-n":
-                if not value.isdigit() or int(value) < 1:
-                    self.fail(f"top: bad iterations argument '{value}'")
-                    return
-                self.frames = int(value)
-                unlimited = False
-            elif opt == "-d":
-                try:
-                    self.delay = max(0.0, float(value))
-                except ValueError:
-                    self.fail(f"top: bad delay interval '{value}'")
-                    return
-            elif opt == "-p":
-                try:
-                    self.only_pids = {int(pid) for pid in value.split(",")}
-                except ValueError:
-                    self.fail(f"top: bad pid '{value}'")
-                    return
-            elif opt in ("-u", "-U"):
-                self.only_user = value
 
         if not self.batch and not getattr(self.protocol.terminal, "has_pty", True):
             self.fail("top: failed tty get")
             return
-        if self.batch and unlimited:
+        if self.batch and self.unlimited:
             self.frames = MAX_FRAMES
         self.frames = min(self.frames, MAX_FRAMES)
 
         self.frame()
+
+    def option(self, opt: str, value: str) -> str | None:
+        """Take one option. Returns what top says when its argument is bad."""
+        if opt == "-b":
+            self.batch = True
+        elif opt == "-c":
+            self.cmdline = True
+        elif opt == "-n":
+            if not value.isdigit() or int(value) < 1:
+                return f"bad iterations argument '{value}'"
+            self.frames = int(value)
+            self.unlimited = False
+        elif opt == "-d":
+            try:
+                self.delay = max(0.0, float(value))
+            except ValueError:
+                return f"bad delay interval '{value}'"
+        elif opt == "-p":
+            try:
+                self.only_pids = {int(pid) for pid in value.split(",")}
+            except ValueError:
+                return f"bad pid '{value}'"
+        elif opt in ("-u", "-U"):
+            self.only_user = value
+        return None
 
     def fail(self, message: str) -> None:
         self.errorWrite(message + "\n")
@@ -238,7 +245,7 @@ class Command_top(HoneyPotCommand):
     # -- output ---------------------------------------------------------------
 
     def summary(self, tasks: list[dict[str, Any]]) -> list[str]:
-        running = sum(1 for row in tasks if str(row.get("STAT", "S"))[:1] == "R")
+        running = sum(1 for row in tasks if str(row.get("STAT", "S")).startswith("R"))
         mem = self.memory()
         total = mem.get("MemTotal", 0)
         free = mem.get("MemFree", 0)
