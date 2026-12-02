@@ -47,15 +47,12 @@ class ShellFdRedirectionTests(unittest.TestCase):
 
         proto = SimpleNamespace(fs=None)
         pp = PipeProtocol(proto, None, [], None, cwd="/root", user={"uid": 0, "gid": 0})
-        file_info = {
-            "real": os.path.join(tempfile.gettempdir(), "cowrie-late-write-test"),
-            "virtual": "n",
-            "written": 0,
-        }
-        if os.path.exists(file_info["real"]):
-            os.unlink(file_info["real"])
+        real_path = os.path.join(tempfile.gettempdir(), "cowrie-late-write-test")
+        file_info = {"real": real_path, "virtual": "n", "written": 0}
+        if os.path.exists(real_path):
+            os.unlink(real_path)
         pp._write_to_file(file_info, b"late data")
-        self.assertFalse(os.path.exists(file_info["real"]))
+        self.assertFalse(os.path.exists(real_path))
 
     def test_redirect_stderr_to_devnull(self) -> None:
         self.proto.lineReceived(b"cat /nonexistent 2>/dev/null")
