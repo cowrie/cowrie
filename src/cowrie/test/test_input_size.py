@@ -12,8 +12,10 @@ import tempfile
 import unittest
 from typing import ClassVar
 
+from cowrie.shell.bashparse import exceeds_input_limit
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
+from cowrie.test.configoverride import override_option
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
 
@@ -128,6 +130,52 @@ class OversizedLineTests(InputSizeTestCase):
         output = self.tr.value()
         self.assertIn(b"ATLIMIT", output)
         self.assertNotIn(b"syntax error", output)
+
+
+class HeredocBodyTests(unittest.TestCase):
+    """max_input_size bounds what reaches the grammar: a here-document body is
+    lifted out first, so it does not count, but nothing else escapes it."""
+
+    def setUp(self) -> None:
+        override_option(self, "shell", "max_input_size", "100")
+        override_option(self, "shell", "max_heredoc_size", "1000")
+
+    def test_text_within_the_limit(self) -> None:
+        self.assertFalse(exceeds_input_limit("echo " + "A" * 95))
+
+    def test_plain_text_over_the_limit(self) -> None:
+        self.assertTrue(exceeds_input_limit("echo " + "A" * 96))
+        self.assertTrue(exceeds_input_limit("echo a\n" * 20))
+
+    def test_body_does_not_count(self) -> None:
+        body = "B" * 60 + "\n"
+        self.assertFalse(exceeds_input_limit("cat <<EOF\n" + body * 10 + "EOF\n"))
+        self.assertFalse(exceeds_input_limit("cat <<EOF\n" + body * 10))
+
+    def test_the_rest_of_the_text_still_counts(self) -> None:
+        body = "B" * 60 + "\n"
+        self.assertTrue(
+            exceeds_input_limit("cat <<EOF\n" + body * 10 + "EOF\necho " + "A" * 100)
+        )
+        self.assertTrue(
+            exceeds_input_limit("cat <<EOF " + "A" * 100 + "\n" + body * 10 + "EOF\n")
+        )
+
+    def test_a_quoted_heredoc_operator_is_no_body(self) -> None:
+        text = "echo '<<EOF'\n" + ("B" * 60 + "\n") * 10 + "EOF\n"
+        self.assertTrue(exceeds_input_limit(text))
+
+    def test_many_lines_of_body_are_one_cheap_parse(self) -> None:
+        # The body's lines do not stay behind as blank ones in the text the
+        # grammar sees, so thousands of them cost nothing.
+        override_option(self, "shell", "max_heredoc_size", "20000")
+        text = "cat <<EOF\n" + "x\n" * 5000 + "EOF\n"
+        self.assertFalse(exceeds_input_limit(text))
+
+    def test_text_past_the_limit_plus_one_body_is_refused_unscanned(self) -> None:
+        override_option(self, "shell", "max_heredoc_size", "50")
+        text = "cat <<EOF\n" + "B" * 200 + "\nEOF\n"
+        self.assertTrue(exceeds_input_limit(text))
 
 
 class _HoldTerminal(HoneyPotCommand):

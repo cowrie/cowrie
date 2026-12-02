@@ -40,6 +40,13 @@ Unreleased
   or arrive before KEXINIT, are answered with SSH_MSG_UNIMPLEMENTED and
   logged as ``cowrie.client.kex_unexpected`` instead of crashing the
   connection.
+* A large here-document typed or piped into the shell (for example
+  ``base64 -d > f << EOF`` followed by a few hundred lines of payload) is
+  read in full instead of being cut off at ``[shell] max_input_size``,
+  after which the rest of the lines ran as commands. The lines of a body
+  are buffered until the delimiter arrives instead of parsing the whole
+  buffer again for each one, which took minutes. Reported by Vesselin
+  Bontchev (@vbontchev) in #40716.
 
 **DEPENDENCIES:**
 

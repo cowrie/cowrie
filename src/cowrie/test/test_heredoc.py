@@ -7,14 +7,17 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from twisted.internet.protocol import connectionDone
 
 from cowrie.shell.bashparse import BashParser, Command, SyntaxError_
 from cowrie.shell.parser import CommandParser, HereDocBody
+from cowrie.shell.prescan import scan
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.test.configoverride import override_option
 from cowrie.test.fake_server import FakeAvatar, FakeServer
@@ -118,6 +121,31 @@ class HereDocParserTests(unittest.TestCase):
         self.assertEqual(
             [s.lineno for s in statements if isinstance(s, Command)], [1, 5]
         )
+
+    def test_body_lines_are_not_left_in_the_stripped_text(self) -> None:
+        # A body is lifted out with its lines: blank lines would cost the
+        # grammar as much as text. line_gaps keeps the line numbering.
+        scanned = scan("cat <<E\na\nb\nE\necho x\n", max_heredoc=1000)
+        self.assertEqual(scanned.stripped, "cat <<E\necho x\n")
+        self.assertEqual(scanned.line_gaps, [(2, 3)])
+        scanned = scan("cat <<A <<B\na\nA\nb\nc\nB\nz\n", max_heredoc=1000)
+        self.assertEqual(scanned.stripped, "cat <<A <<B\nz\n")
+        self.assertEqual(scanned.line_gaps, [(2, 2), (2, 5)])
+
+    def test_line_numbers_after_a_large_body(self) -> None:
+        body = "x\n" * 500
+        statements = self.parser.parse(f"cat <<EOF\n{body}EOF\necho a\n\necho b\n")
+        self.assertEqual(
+            [s.lineno for s in statements if isinstance(s, Command)], [1, 503, 505]
+        )
+        error = self.parser.parse(f"cat <<EOF\n{body}EOF\n)\n")[-1]
+        assert isinstance(error, SyntaxError_)
+        self.assertEqual(error.lineno, 503)
+        # bash names the line after the last one holding anything.
+        error = self.parser.parse(f"cat <<EOF\n{body}EOF\nif true; then\n")[-1]
+        assert isinstance(error, SyntaxError_)
+        self.assertTrue(error.incomplete)
+        self.assertEqual(error.lineno, 504)
 
     def test_body_inside_command_substitution(self) -> None:
         self.assertEqual(
@@ -248,6 +276,100 @@ class HereDocShellTests(unittest.TestCase):
         )
         self.assertEqual(self.line(b"echo next"), b"next\n" + PROMPT)
 
+    def payload(self, nlines: int) -> tuple[bytes, list[bytes]]:
+        """Raw bytes and their base64 as 76-column lines, as a dropper sends
+        them."""
+        raw = bytes(range(256)) * (57 * nlines // 256 + 1)
+        raw = raw[: 57 * nlines]
+        encoded = base64.b64encode(raw)
+        return raw, [encoded[i : i + 76] for i in range(0, len(encoded), 76)]
+
+    def test_large_body_is_read_in_one_parse(self) -> None:
+        # Far past max_input_size (16384) and max_input_size's worth of
+        # lines: the body is buffered until the delimiter, not parsed again
+        # with every line.
+        raw, lines = self.payload(1500)
+        self.assertGreater(sum(len(line) + 1 for line in lines), 100000)
+        real_parse = BashParser.parse
+        with mock.patch.object(
+            BashParser, "parse", autospec=True, side_effect=real_parse
+        ) as parse:
+            self.assertEqual(
+                self.feed(b"base64 -d > big.bin << '__B64__'", *lines, b"__B64__"),
+                PROMPT,
+            )
+        self.assertLessEqual(parse.call_count, 3)
+        self.assertIn(f" root {len(raw)} ".encode(), self.line(b"ls -l big.bin"))
+        self.assertEqual(self.line(b"echo next"), b"next\n" + PROMPT)
+
+    def test_body_does_not_count_against_max_input_size(self) -> None:
+        override_option(self, "shell", "max_input_size", "100")
+        body = [b"y" * 60] * 5
+        self.assertEqual(
+            self.feed(b"cat <<EOF", *body, b"EOF"), b"\n".join(body) + b"\n" + PROMPT
+        )
+
+    def test_commands_around_a_body_still_count(self) -> None:
+        override_option(self, "shell", "max_input_size", "100")
+        output = self.feed(
+            b"if true; then", b"cat <<EOF", b"body", b"EOF", b"echo " + b"A" * 100
+        )
+        self.assertIn(b"syntax error", output)
+        self.assertNotIn(b"AAAA", output)
+        self.assertEqual(self.line(b"echo alive"), b"alive\n" + PROMPT)
+
+    def test_body_buffer_is_bounded_by_max_heredoc_size(self) -> None:
+        override_option(self, "shell", "max_heredoc_size", "200")
+        self.line(b"cat <<EOF")
+        for _ in range(1000):
+            self.proto.lineReceived(b"z" * 49)
+        shell = self.proto.cmdstack[-1]
+        self.assertLess(len(shell._pending), 10)
+        # 50 characters a line: four fit in 200.
+        self.assertEqual(shell._heredoc_dropped, 996)
+        self.tr.clear()
+        self.proto.lineReceived(b"EOF")
+        self.assertEqual(self.tr.value(), (b"z" * 49 + b"\n") * 4 + PROMPT)
+        self.assertEqual(shell._heredoc_dropped, 0)
+        self.assertEqual(self.line(b"echo next"), b"next\n" + PROMPT)
+
+    def test_delimiters_of_several_heredocs_are_awaited_in_turn(self) -> None:
+        self.assertEqual(
+            self.feed(b"cat <<A <<B", b"a1", b"B", b"A", b"b1", b"B"),
+            b"b1\n" + PROMPT,
+        )
+        self.assertEqual(
+            self.feed(b"cat <<A; cat <<B", b"a1", b"A", b"b1", b"B"),
+            b"a1\nb1\n" + PROMPT,
+        )
+
+    def test_dash_delimiter_may_be_indented_with_tabs(self) -> None:
+        self.assertEqual(
+            self.feed(b"cat <<-EOF", b"\t\tbody", b"\t EOF", b"\t\tEOF"),
+            b"body\n EOF\n" + PROMPT,
+        )
+
+    def test_ctrl_c_in_the_body_forgets_it(self) -> None:
+        self.feed(b"cat <<EOF", b"partial")
+        self.tr.clear()
+        self.proto.handle_CTRL_C()
+        self.assertEqual(self.tr.value(), b"^C\n" + PROMPT)
+        self.assertEqual(self.line(b"echo hi"), b"hi\n" + PROMPT)
+
+    def test_ctrl_d_after_a_large_body_is_bounded_too(self) -> None:
+        override_option(self, "shell", "max_input_size", "100")
+        self.feed(b"cat <<EOF", *([b"y" * 60] * 5))
+        self.tr.clear()
+        self.proto.handle_CTRL_D()
+        self.assertIn(b"warning: here-document", self.tr.value())
+        self.assertEqual(self.line(b"echo hi"), b"hi\n" + PROMPT)
+
+    def test_body_inside_an_open_construct(self) -> None:
+        self.assertEqual(
+            self.feed(b"if true; then", b"cat <<EOF", b"in if", b"EOF", b"fi"),
+            b"in if\n" + PROMPT,
+        )
+
     def test_whole_text_warns_with_the_last_line(self) -> None:
         self.assertEqual(
             self.line(b"bash -c 'cat <<EOF\nhi'"),
@@ -273,6 +395,18 @@ class HereDocExecTests(unittest.TestCase):
         self.assertEqual(ended, {})
         lsp.eofReceived()
         self.assertEqual(ended.get("code"), 0)
+
+    def test_large_body_over_the_channel(self) -> None:
+        lsp, out, _ended = start_exec_session(b"bash")
+        self.addCleanup(lsp.connectionLost, connectionDone)
+        encoded = base64.b64encode(bytes(range(256)) * 400)
+        lines = [encoded[i : i + 76] for i in range(0, len(encoded), 76)]
+        self.assertGreater(len(encoded), 100000)
+        lsp.dataReceived(b"base64 -d > big.bin << EOF\n")
+        for line in lines:
+            lsp.dataReceived(line + b"\n")
+        lsp.dataReceived(b"EOF\nls -l big.bin\n")
+        self.assertIn(b" root 102400 ", bytes(out))
 
     def test_eof_in_the_body_warns_and_runs(self) -> None:
         lsp, out, ended = start_exec_session(b"bash")
