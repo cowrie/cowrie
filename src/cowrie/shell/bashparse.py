@@ -81,6 +81,7 @@ plain syntax error.
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import fnmatch
 import gc
@@ -88,6 +89,7 @@ import re
 import signal
 import threading
 from dataclasses import dataclass, field
+from operator import itemgetter
 from typing import TYPE_CHECKING, Protocol, Self
 
 if TYPE_CHECKING:
@@ -299,6 +301,25 @@ def max_heredoc_size() -> int:
     literally), so this is a memory cap only: lines beyond it are dropped
     while the delimiter is still awaited, and the input is still logged."""
     return CowrieConfig.getint("shell", "max_heredoc_size", fallback=1048576)
+
+
+def exceeds_input_limit(text: str) -> bool:
+    """Whether ``text`` is too large to be handed to the parser.
+
+    The limit is ``max_input_size``, but it bounds what the Earley grammar
+    sees, not what the attacker sent: the pre-scanner lifts here-document
+    bodies out before the grammar runs, so a large base64 payload fed to
+    ``base64 -d << EOF`` is fine while the same number of characters of
+    commands is not. A text longer than ``max_input_size`` plus one
+    maximal body is refused without scanning it.
+    """
+    limit = max_input_size()
+    if len(text) <= limit:
+        return False
+    heredoc_cap = max_heredoc_size()
+    if len(text) > limit + heredoc_cap:
+        return True
+    return len(scan(text, max_heredoc=heredoc_cap).stripped) > limit
 
 
 def gc_collect_threshold() -> int:
@@ -652,6 +673,7 @@ class BashParser:
         # here-documents the pre-scanner lifted out of it, by the position
         # of their "<<" in the stripped text.
         self._line_offset = 0
+        self._line_gaps: list[tuple[int, int]] = []
         self._heredocs: dict[int, HereDoc] = {}
 
     # -- public API ---------------------------------------------------------
@@ -668,6 +690,7 @@ class BashParser:
         line can number its errors from the start of its input.
         """
         self._line_offset = first_line - 1
+        self._line_gaps = []
         scanned = scan(text, max_heredoc=max_heredoc_size())
         if scanned.incomplete in ('"', "'", "`", ")", "}"):
             return [
@@ -692,13 +715,14 @@ class BashParser:
         if scanned.cuts:
             line = SourceText(scanned.stripped, text, scanned.cuts)
         self._heredocs = scanned.heredocs
+        self._line_gaps = scanned.line_gaps
         try:
             tree = self._lark_parse(line, "start")
         except UnexpectedCharacters as error:
             return [
                 SyntaxError_(
                     token=self._unexpected_char(line, error),
-                    lineno=error.line + self._line_offset,
+                    lineno=self._source_line(error.line) + self._line_offset,
                 )
             ]
         except UnexpectedEOF:
@@ -751,14 +775,23 @@ class BashParser:
     def _end_line(self, line: str) -> int:
         """The line bash reports an unexpected end of input on: the one after
         the last."""
-        return len(line.rstrip("\n").split("\n")) + 1 + self._line_offset
+        last = len(line.rstrip("\n").split("\n"))
+        return self._source_line(last) + 1 + self._line_offset
+
+    def _source_line(self, line: int) -> int:
+        """The line in the original text of ``line`` of the stripped one, which
+        lacks the lines of here-document bodies."""
+        gaps = self._line_gaps
+        at = bisect.bisect_right(gaps, line, key=itemgetter(0))
+        return line + gaps[at - 1][1] if at else line
 
     def _node_line(self, node: Tree[Token] | Token | None) -> int:
         """The 1-based source line a grammar node starts on, or 0."""
         if isinstance(node, Token):
-            return node.line + self._line_offset if node.line else 0
+            line = self._source_line(node.line) if node.line else 0
+            return line + self._line_offset if line else 0
         if isinstance(node, Tree) and not node.meta.empty:
-            return node.meta.line + self._line_offset
+            return self._source_line(node.meta.line) + self._line_offset
         return 0
 
     @staticmethod
