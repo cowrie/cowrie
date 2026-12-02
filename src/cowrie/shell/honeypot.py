@@ -248,8 +248,12 @@ class HoneyPotShell:
     # -- bashparse.ShellContext interface -----------------------------------
 
     def get_variable(self, name: str) -> str | None:
-        """Look up a shell variable for the Lark word evaluator."""
-        return self.environ.get(name)
+        """Look up a shell variable for the Lark word evaluator. $0 is the
+        name the shell was invoked by, unless `bash -c CMD NAME` set one."""
+        value = self.environ.get(name)
+        if value is None and name == "0":
+            return self.name
+        return value
 
     @property
     def is_login_shell(self) -> bool:
