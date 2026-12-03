@@ -47,6 +47,12 @@ if TYPE_CHECKING:
 
 _log = Logger()
 
+# Bytes held by each artifact directory, kept while download_quota_size is set.
+_stored_bytes: dict[str, int] = {}
+
+# The name of a stored artifact: its SHA-256.
+_STORED_NAME = re.compile(r"[0-9a-f]{64}")
+
 # The names tempfile.NamedTemporaryFile gives an artifact's temp file.
 _TEMP_NAME = re.compile(r"tmp[a-z0-9_]{8}")
 
@@ -61,18 +67,100 @@ def temp_download_path(prefix: str) -> str:
     )
 
 
+class QuotaExceededError(Exception):
+    """A file did not fit in download_quota_size and was discarded."""
+
+    def __init__(self, shasum: str, size: int) -> None:
+        super().__init__(f"{size} bytes do not fit in download_quota_size")
+        self.shasum = shasum
+        self.size = size
+
+
+def _stored_size(directory: str) -> int:
+    """Bytes the stored artifacts in a directory hold. Temp files of
+    transfers still running, or of redirects stored at logout, do not count:
+    each is checked when it is stored."""
+    total = 0
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            try:
+                if _STORED_NAME.fullmatch(entry.name):
+                    total += entry.stat(follow_symlinks=False).st_size
+            except FileNotFoundError:
+                # Removed while the directory was being read.
+                continue
+    return total
+
+
+def reserve_quota(directory: str, size: int) -> bool:
+    """Whether size more bytes fit in the artifact store under
+    download_quota_size. When they do, they count as stored from here on.
+
+    The directory is read once and the total is kept in memory after that.
+    It is read again before a file is refused, so space an operator or a
+    cleanup job freed is found without a restart."""
+    quota = CowrieConfig.getint("honeypot", "download_quota_size", fallback=0)
+    if quota <= 0:
+        return True
+    used = _stored_bytes.get(directory)
+    if used is None or used + size > quota:
+        used = _stored_size(directory)
+    fits = used + size <= quota
+    _stored_bytes[directory] = used + size if fits else used
+    return fits
+
+
+_QUOTA_MESSAGE = (
+    "Not storing file with SHA-256 %(shasum)s (%(size)s bytes): "
+    "download_quota_size reached"
+)
+
+
+def report_download_discarded(
+    events: Any, shasum: str, size: int, **fields: Any
+) -> None:
+    """Report a download that was discarded because the artifact store is
+    full, in place of its file_download event."""
+    events.dispatch(
+        "cowrie.session.file_download.quota_exceeded",
+        _QUOTA_MESSAGE,
+        shasum=shasum,
+        size=size,
+        **fields,
+    )
+
+
+def report_upload_discarded(events: Any, shasum: str, size: int, **fields: Any) -> None:
+    """Report an upload that was discarded because the artifact store is
+    full, in place of its file_upload event."""
+    events.dispatch(
+        "cowrie.session.file_upload.quota_exceeded",
+        _QUOTA_MESSAGE,
+        shasum=shasum,
+        size=size,
+        **fields,
+    )
+
+
 def store_by_hash(path: str, artifact_dir: str) -> tuple[str, str, bool]:
     """Move a finished file into the artifact store, named by its SHA-256.
 
     Returns the hash, the stored path, and whether that content was already
     stored. A duplicate is deleted; the caller reports the outcome once, on
-    its file_download event (duplicate=True)."""
+    its file_download event (duplicate=True).
+
+    Raises QuotaExceededError when the file does not fit in
+    download_quota_size. The file is deleted and what is stored stays."""
     with open(path, "rb") as f:
         shasum = hashlib.sha256(f.read()).hexdigest()
     stored = os.path.join(artifact_dir, shasum)
     if os.path.exists(stored):
         os.remove(path)
         return shasum, stored, True
+    size = os.path.getsize(path)
+    if not reserve_quota(artifact_dir, size):
+        os.remove(path)
+        raise QuotaExceededError(shasum, size)
     os.rename(path, stored)
     umask = os.umask(0)
     os.umask(umask)
@@ -97,7 +185,15 @@ def store_leftover_artifacts(directory: str | None = None) -> None:
         if os.path.getsize(path) == 0:
             os.remove(path)
             continue
-        shasum, _stored, _duplicate = store_by_hash(path, directory)
+        try:
+            shasum, _stored, _duplicate = store_by_hash(path, directory)
+        except QuotaExceededError as e:
+            _log.info(
+                "Discarded partial download {name} left by an earlier run: {error}",
+                name=name,
+                error=str(e),
+            )
+            continue
         _log.info(
             "Stored partial download {name} left by an earlier run as {shasum}",
             name=name,
@@ -133,6 +229,10 @@ class Artifact:
         self.shasum: str = ""
         self.shasumFilename: str = ""
         self.duplicate: bool = False
+        # Set by close(): the bytes received, and whether they were discarded
+        # because they did not fit in download_quota_size.
+        self.size: int = 0
+        self.discarded: bool = False
 
         # Set by the owner of the transfer that fills this artifact: stops the
         # transfer and reports it as failed. Without one, ending only closes.
@@ -194,6 +294,7 @@ class Artifact:
             self._idle_call.cancel()
         Artifact.open_artifacts.discard(self)
         size: int = self.fp.tell()
+        self.size = size
         if size == 0 and not keepEmpty:
             self.fp.close()
             self.closed = True
@@ -205,7 +306,12 @@ class Artifact:
 
         self.fp.close()
         self.closed = True
-        self.shasum, self.shasumFilename, self.duplicate = store_by_hash(
-            self.fp.name, self.artifactDir
-        )
+        try:
+            self.shasum, self.shasumFilename, self.duplicate = store_by_hash(
+                self.fp.name, self.artifactDir
+            )
+        except QuotaExceededError as e:
+            self.shasum = e.shasum
+            self.discarded = True
+            return None
         return self.shasum, self.shasumFilename

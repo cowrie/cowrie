@@ -19,6 +19,7 @@ from twisted.python.failure import Failure
 from twisted.web.client import Agent, BrowserLikePolicyForHTTPS, ResponseDone
 from twisted.web.http import PotentialDataLoss
 
+from cowrie.core.artifact import report_download_discarded
 from cowrie.core.config import CowrieConfig
 from cowrie.core.network import outbound_bind_address, resolve_allowed
 from cowrie.core.rate_limiter import RateLimiter
@@ -240,13 +241,30 @@ def capture_download(
         )
         command.fs.update_realfile(command.fs.getfile(outfile), artifact.shasumFilename)
 
-    command.protocol.events.dispatch(
+    report_download(command.protocol.events, artifact, url)
+
+
+def report_download(events: Any, artifact: Artifact, url: str, **fields: Any) -> None:
+    """Dispatch the session event for a closed download artifact:
+    file_download, or file_download.quota_exceeded when the file was
+    discarded because it did not fit in download_quota_size."""
+    if artifact.discarded:
+        report_download_discarded(
+            events,
+            artifact.shasum,
+            artifact.size,
+            url=url,
+            **fields,
+        )
+        return
+    events.dispatch(
         "cowrie.session.file_download",
         "Downloaded URL (%(url)s) with SHA-256 %(shasum)s to %(outfile)s",
         url=url,
         outfile=artifact.shasumFilename,
         shasum=artifact.shasum,
         duplicate=artifact.duplicate,
+        **fields,
     )
 
 

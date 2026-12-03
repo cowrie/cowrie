@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from cowrie.core import honeyfs
+from cowrie.core import artifact, honeyfs
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import fs
 
@@ -335,7 +335,8 @@ class UploadCloseTests(unittest.TestCase):
         # CowrieConfig.set, so read back wherever close() will actually store
         # the upload rather than pinning it here.
         self.download_path = CowrieConfig.get("honeypot", "download_path")
-        self.fs.events = MagicMock()
+        self.events = MagicMock()
+        self.fs.events = self.events
 
     def _open_upload(self, contents: bytes) -> int:
         """Start an upload of these bytes; returns its descriptor.
@@ -398,6 +399,27 @@ class UploadCloseTests(unittest.TestCase):
         self.fs.close(fd)
 
         self.assertFalse(os.path.exists(tempname))
+
+    def test_upload_past_the_quota_is_discarded(self) -> None:
+        contents = b"payload for the quota test"
+        fd = self._open_upload(contents)
+        tempname = self.fs.tempfiles[fd]
+        shasum = hashlib.sha256(contents).hexdigest()
+
+        with (
+            patch.object(artifact, "_stored_bytes", {}),
+            patch.dict(os.environ, {"COWRIE_HONEYPOT_DOWNLOAD_QUOTA_SIZE": "1"}),
+        ):
+            self.fs.close(fd)
+
+        self.assertFalse(os.path.exists(tempname))
+        self.assertFalse((Path(self.download_path) / shasum).exists())
+        dispatched = self.events.dispatch.call_args
+        self.assertEqual(
+            dispatched.args[0], "cowrie.session.file_upload.quota_exceeded"
+        )
+        self.assertEqual(dispatched.kwargs["shasum"], shasum)
+        self.assertEqual(dispatched.kwargs["size"], len(contents))
 
     def test_bookkeeping_is_cleared(self) -> None:
         fd = self._open_upload(b"payload for the bookkeeping test")

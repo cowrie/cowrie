@@ -12,16 +12,20 @@ import os
 import tempfile
 import unittest
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from twisted.internet.task import Clock
 
 from cowrie.core import artifact as artifact_module
 from cowrie.core.artifact import (
     Artifact,
+    QuotaExceededError,
     abort_open_artifacts,
+    reserve_quota,
+    store_by_hash,
     store_leftover_artifacts,
 )
+from cowrie.core.download import report_download
 
 
 class ArtifactDuplicateTests(unittest.TestCase):
@@ -220,6 +224,147 @@ class LeftoverArtifactTests(unittest.TestCase):
         store_leftover_artifacts(self.tmpdir)
 
         self.assertEqual(os.listdir(self.tmpdir), [stored])
+
+
+class ArtifactQuotaTests(unittest.TestCase):
+    """download_quota_size caps what the artifact store holds: a file that
+    does not fit is discarded and what is stored stays."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+        patches: tuple[Any, ...] = (
+            patch.object(Artifact, "artifactDir", self.tmpdir),
+            patch.object(Artifact, "idle_timeout", 0),
+            patch.object(artifact_module, "_stored_bytes", {}),
+            patch.dict(os.environ, {"COWRIE_HONEYPOT_DOWNLOAD_QUOTA_SIZE": "20"}),
+        )
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(self._remove_tmpdir)
+
+    def _remove_tmpdir(self) -> None:
+        for name in os.listdir(self.tmpdir):
+            os.remove(os.path.join(self.tmpdir, name))
+        os.rmdir(self.tmpdir)
+
+    def _store(self, data: bytes) -> Artifact:
+        a = Artifact("quota")
+        a.write(data)
+        a.close()
+        return a
+
+    def test_file_within_the_quota_is_stored(self) -> None:
+        a = self._store(b"x" * 20)
+
+        self.assertFalse(a.discarded)
+        self.assertEqual(os.listdir(self.tmpdir), [a.shasum])
+
+    def test_file_past_the_quota_is_discarded(self) -> None:
+        first = self._store(b"a" * 12)
+        second = self._store(b"b" * 9)
+
+        self.assertTrue(second.discarded)
+        self.assertEqual(second.shasum, hashlib.sha256(b"b" * 9).hexdigest())
+        self.assertEqual(second.size, 9)
+        self.assertEqual(second.shasumFilename, "")
+        self.assertEqual(os.listdir(self.tmpdir), [first.shasum])
+
+    def test_smaller_file_still_fits_after_a_refusal(self) -> None:
+        self._store(b"a" * 12)
+        self._store(b"b" * 9)
+        third = self._store(b"c" * 8)
+
+        self.assertFalse(third.discarded)
+        self.assertEqual(len(os.listdir(self.tmpdir)), 2)
+
+    def test_duplicate_of_stored_content_is_not_refused(self) -> None:
+        self._store(b"a" * 20)
+        again = self._store(b"a" * 20)
+
+        self.assertFalse(again.discarded)
+        self.assertTrue(again.duplicate)
+
+    def test_space_freed_by_the_operator_is_found(self) -> None:
+        first = self._store(b"a" * 20)
+        self.assertTrue(self._store(b"b" * 20).discarded)
+
+        os.remove(first.shasumFilename)
+
+        self.assertFalse(self._store(b"b" * 20).discarded)
+
+    def test_artifacts_from_before_the_start_count(self) -> None:
+        earlier = hashlib.sha256(b"e" * 15).hexdigest()
+        with open(os.path.join(self.tmpdir, earlier), "wb") as f:
+            f.write(b"e" * 15)
+
+        self.assertTrue(self._store(b"a" * 6).discarded)
+        self.assertFalse(self._store(b"a" * 5).discarded)
+
+    def test_pending_temp_files_do_not_count(self) -> None:
+        # Redirect captures of one session are all stored at logout: the
+        # ones still waiting must not push the first one over the quota.
+        paths = [os.path.join(self.tmpdir, f"redir_{n}") for n in range(3)]
+        for n, path in enumerate(paths):
+            with open(path, "wb") as f:
+                f.write(bytes([n]) * 10)
+
+        store_by_hash(paths[0], self.tmpdir)
+        store_by_hash(paths[1], self.tmpdir)
+        with self.assertRaises(QuotaExceededError):
+            store_by_hash(paths[2], self.tmpdir)
+
+    def test_zero_means_no_quota(self) -> None:
+        with patch.dict(os.environ, {"COWRIE_HONEYPOT_DOWNLOAD_QUOTA_SIZE": "0"}):
+            a = self._store(b"x" * 500)
+            fits = reserve_quota(self.tmpdir, 10**12)
+
+        self.assertFalse(a.discarded)
+        self.assertTrue(fits)
+
+    def test_store_by_hash_deletes_the_refused_file(self) -> None:
+        path = os.path.join(self.tmpdir, "redir_0123")
+        with open(path, "wb") as f:
+            f.write(b"r" * 21)
+
+        with self.assertRaises(QuotaExceededError) as raised:
+            store_by_hash(path, self.tmpdir)
+
+        self.assertEqual(raised.exception.size, 21)
+        self.assertEqual(os.listdir(self.tmpdir), [])
+
+    def test_leftover_past_the_quota_is_discarded(self) -> None:
+        with open(os.path.join(self.tmpdir, "tmpab_cd123"), "wb") as f:
+            f.write(b"p" * 21)
+
+        store_leftover_artifacts(self.tmpdir)
+
+        self.assertEqual(os.listdir(self.tmpdir), [])
+
+    def test_discarded_download_is_reported(self) -> None:
+        events = MagicMock()
+        a = self._store(b"x" * 21)
+
+        report_download(events, a, "http://192.0.2.1/x", destfile="x")
+
+        eventid = events.dispatch.call_args.args[0]
+        fields = events.dispatch.call_args.kwargs
+        self.assertEqual(eventid, "cowrie.session.file_download.quota_exceeded")
+        self.assertEqual(fields["shasum"], a.shasum)
+        self.assertEqual(fields["size"], 21)
+        self.assertEqual(fields["url"], "http://192.0.2.1/x")
+        self.assertNotIn("outfile", fields)
+
+    def test_stored_download_is_reported_as_before(self) -> None:
+        events = MagicMock()
+        a = self._store(b"x" * 20)
+
+        report_download(events, a, "http://192.0.2.1/x")
+
+        self.assertEqual(
+            events.dispatch.call_args.args[0], "cowrie.session.file_download"
+        )
+        self.assertEqual(events.dispatch.call_args.kwargs["outfile"], a.shasumFilename)
 
 
 if __name__ == "__main__":

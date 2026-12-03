@@ -21,7 +21,11 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 from twisted.logger import Logger
 
 from cowrie.core import honeyfs
-from cowrie.core.artifact import temp_download_path
+from cowrie.core.artifact import (
+    report_upload_discarded,
+    reserve_quota,
+    temp_download_path,
+)
 from cowrie.core.config import CowrieConfig
 from cowrie.core.resources import read_data_bytes
 
@@ -559,23 +563,34 @@ class HoneyPotFilesystem:
         # POSIX allows both while a handle is still open, but Windows refuses
         # them with PermissionError, which ends the upload.
         os.close(fd)
-        with open(self.tempfiles[fd], "rb") as f:
+        hostfile: str = self.tempfiles.pop(fd)
+        filename: str = self.filenames.pop(fd)
+        with open(hostfile, "rb") as f:
             shasum: str = hashlib.sha256(f.read()).hexdigest()
-        shasumfile: str = CowrieConfig.get("honeypot", "download_path") + "/" + shasum
+        download_path: str = CowrieConfig.get("honeypot", "download_path")
+        shasumfile: str = download_path + "/" + shasum
+        size: int = os.path.getsize(hostfile)
         if os.path.exists(shasumfile):
-            os.remove(self.tempfiles[fd])
+            os.remove(hostfile)
+        elif reserve_quota(download_path, size):
+            os.rename(hostfile, shasumfile)
         else:
-            os.rename(self.tempfiles[fd], shasumfile)
-        self.update_realfile(self.getfile(self.filenames[fd]), shasumfile)
+            os.remove(hostfile)
+            report_upload_discarded(
+                self.events,
+                shasum,
+                size,
+                filename=posixpath.basename(filename),
+            )
+            return
+        self.update_realfile(self.getfile(filename), shasumfile)
         self.events.dispatch(
             "cowrie.session.file_upload",
             'SFTP Uploaded file "%(filename)s" to %(outfile)s',
-            filename=posixpath.basename(self.filenames[fd]),
+            filename=posixpath.basename(filename),
             outfile=shasumfile,
             shasum=shasum,
         )
-        del self.tempfiles[fd]
-        del self.filenames[fd]
 
     def lseek(self, fd: int, offset: int, whence: int) -> int:
         if not fd:
