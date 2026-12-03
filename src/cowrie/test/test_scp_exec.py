@@ -16,6 +16,7 @@ from unittest import mock
 from twisted.internet.protocol import connectionDone
 
 from cowrie.commands import scp
+from cowrie.core import artifact
 from cowrie.insults import insults
 from cowrie.shell import protocol
 from cowrie.test.eventcapture import CaptureSink, make_exec_transport
@@ -253,6 +254,24 @@ class ScpExecHardeningTests(unittest.TestCase):
 
         self.assertEqual(saved, [body])
         self.assertIn("cowrie.session.file_upload", [e.get("eventid") for e in events])
+
+    def test_upload_past_the_quota_is_discarded(self) -> None:
+        """An upload that does not fit in download_quota_size is not stored
+        and is reported as such."""
+        body = b"payload"
+        framed = b"C0644 %d f\n" % len(body) + body + b"\x00"
+
+        with (
+            mock.patch.object(artifact, "_stored_bytes", {}),
+            mock.patch.dict(os.environ, {"COWRIE_HONEYPOT_DOWNLOAD_QUOTA_SIZE": "6"}),
+        ):
+            saved, events = run_exec_scp_push(framed)
+
+        self.assertEqual(saved, [])
+        self.assertEqual(
+            [e["eventid"] for e in events if "file_upload" in e.get("eventid", "")],
+            ["cowrie.session.file_upload.quota_exceeded"],
+        )
 
     def test_max_files_per_session_caps_saves(self) -> None:
         """One session must not be able to force an unbounded number of real

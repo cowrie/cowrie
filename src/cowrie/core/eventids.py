@@ -79,7 +79,9 @@ ALL: frozenset[str] = frozenset(
         "cowrie.session.connect",
         "cowrie.session.file_download",
         "cowrie.session.file_download.failed",
+        "cowrie.session.file_download.quota_exceeded",
         "cowrie.session.file_upload",
+        "cowrie.session.file_upload.quota_exceeded",
         "cowrie.session.input",
         "cowrie.session.params",
         # Telnet negotiation

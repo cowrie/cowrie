@@ -13,7 +13,11 @@ from typing import TYPE_CHECKING
 
 from twisted.logger import Logger
 
-from cowrie.core.artifact import store_by_hash
+from cowrie.core.artifact import (
+    QuotaExceededError,
+    report_download_discarded,
+    store_by_hash,
+)
 from cowrie.core.config import CowrieConfig
 from cowrie.core.resources import open_data_binary
 from cowrie.shell import fs
@@ -65,6 +69,15 @@ class CowrieServer:
                     continue
                 shasum, stored, duplicate = store_by_hash(realfile, download_path)
             except FileNotFoundError:
+                continue
+            except QuotaExceededError as e:
+                if events is not None:
+                    report_download_discarded(
+                        events,
+                        e.shasum,
+                        e.size,
+                        destfile=destfile,
+                    )
                 continue
             except OSError as e:
                 self._log.error(
