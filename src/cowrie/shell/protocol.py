@@ -525,8 +525,7 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
             # Backspace / delete: drop the last byte of the pending line. On
             # a pty, step back and clear to the end of the line, or ring the
             # bell when there is nothing to delete.
-            if pty:
-                self.terminal.write(b"\x08\x1b[K" if self._stdin_line else b"\x07")
+            self._echo(b"\x08\x1b[K" if self._stdin_line else b"\x07")
             del self._stdin_line[-1:]
         elif keyID == b"\x03":
             # CTRL-C: discard the pending line. On a pty it is an interrupt:
@@ -535,9 +534,13 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
             if pty and self.cmdstack:
                 self.cmdstack[-1].handle_CTRL_C()
         elif len(self._stdin_line) < self.STDIN_LINE_MAX:
-            if pty:
-                self.terminal.write(keyID)
+            self._echo(keyID)
             self._stdin_line += keyID
+
+    def _echo(self, data: bytes) -> None:
+        """Echo typed input on a pty, unless it is a password."""
+        if self.terminal.has_pty and not self.password_input:
+            self.terminal.write(data)
 
     def _dispatch_stdin_line(self) -> None:
         """Run the accumulated stdin line through the command stack."""

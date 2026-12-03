@@ -96,7 +96,7 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
         self.proto.lineReceived(b"changeme\n")
         self.assertEqual(
             self.tr.value(),
-            b"Enter new UNIX password: Retype new UNIX password: passwd: password updated successfully\n"
+            b"New password: Retype new password: passwd: password updated successfully\n"
             + PROMPT,
         )
 
