@@ -24,20 +24,30 @@ from cowrie.core.pending import PendingQueue
 IAC_DO_ECHO = b"\xff\xfd\x01"
 IAC_DONT_ECHO = b"\xff\xfe\x01"
 
+# Most bytes kept of a username or password the client types before the
+# proxy answers the backend's prompt. The input is held until the client
+# sends CR, so without a bound it grows with whatever the client sends,
+# before it has logged in.
+MAX_LOGIN_INPUT = 1024
+
+# Most bytes kept of one command line for the cowrie.command.input event,
+# the default of [shell] max_input_size.
+MAX_COMMAND_INPUT = 16384
+
 
 def process_backspaces(s: bytes) -> bytes:
     """
     Takes a user-input string that might have backspaces in it (represented as 0x7F),
     and actually performs the 'backspace operation' to return a clean string.
     """
-    n = b""
-    for i in range(len(s)):
-        char = chr(s[i]).encode()
-        if char == b"\x7f":
-            n = n[:-1]
+    n = bytearray()
+    for byte in s:
+        if byte == 0x7F:
+            del n[-1:]
         else:
-            n += char
-    return n
+            # Each byte as the UTF-8 of the code point it stands for.
+            n += chr(byte).encode()
+    return bytes(n)
 
 
 def remove_all(original_string: bytes, remove_list: list[bytes]) -> bytes:
@@ -220,7 +230,11 @@ class TelnetHandler:
 
         # log user commands
         if parent == "frontend" and was_logged_in:
-            self.currentCommand += data.replace(b"\r\x00", b"").replace(b"\r\n", b"")
+            room = MAX_COMMAND_INPUT - len(self.currentCommand)
+            if room > 0:
+                self.currentCommand += data.replace(b"\r\x00", b"").replace(
+                    b"\r\n", b""
+                )[:room]
 
             # check if a command has terminated
             if b"\r" in data:
@@ -254,7 +268,9 @@ class TelnetHandler:
 
         # remove control characters
         control_chars = [b"\r", b"\x00", b"\n"]
-        self.usernameState += remove_all(self.currentData, control_chars)
+        room = MAX_LOGIN_INPUT - len(self.usernameState)
+        if room > 0:
+            self.usernameState += remove_all(self.currentData, control_chars)[:room]
 
         # backend echoes data back to user to show on terminal prompt
         #     - NULL char is replaced by NEWLINE by backend
@@ -294,7 +310,9 @@ class TelnetHandler:
 
         # remove control characters
         control_chars = [b"\xff", b"\xfd", b"\x01", b"\r", b"\x00", b"\n"]
-        self.passwordState += remove_all(self.currentData, control_chars)
+        room = MAX_LOGIN_INPUT - len(self.passwordState)
+        if room > 0:
+            self.passwordState += remove_all(self.currentData, control_chars)[:room]
 
         # check if done inputing
         if b"\r" in self.currentData:

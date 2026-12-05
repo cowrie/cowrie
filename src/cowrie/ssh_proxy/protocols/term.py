@@ -15,6 +15,11 @@ from cowrie.core import ttylog
 from cowrie.core.config import CowrieConfig
 from cowrie.ssh_proxy.protocols import base_protocol
 
+# Most bytes kept of one command line for the cowrie.command.input event,
+# the default of [shell] max_input_size. The line grows until the client
+# sends Enter, and inserting at the cursor costs its length.
+MAX_COMMAND_INPUT = 16384
+
 
 class Term(base_protocol.BaseProtocol):
     _log = Logger()
@@ -22,7 +27,7 @@ class Term(base_protocol.BaseProtocol):
     def __init__(self, uuid, chan_name, ssh, channelId):
         super().__init__(uuid, chan_name, ssh)
 
-        self.command: bytes = b""
+        self.command: bytearray = bytearray()
         self.pointer: int = 0
         self.tabPress: bool = False
         self.upArrow: bool = False
@@ -71,37 +76,45 @@ class Term(base_protocol.BaseProtocol):
                     duration_ms=round((time.time() - self.startTime) * 1000),
                 )
 
+    def _insert(self, byte: bytes) -> bool:
+        """Insert one typed byte at the cursor, unless the line is already
+        MAX_COMMAND_INPUT long. Returns whether it went in."""
+        if len(self.command) >= MAX_COMMAND_INPUT:
+            return False
+        self.command[self.pointer : self.pointer] = byte
+        return True
+
     def parse_packet(self, parent: str, data: bytes) -> None:
+        # The packet is walked with an index rather than by slicing the bytes
+        # already handled off its front, which copies the rest of the packet
+        # once per byte.
         self.data: bytes = data
+        n = len(data)
+        i = 0
 
         if parent == "[SERVER]":
-            while len(self.data) > 0:
+            while i < n:
+                byte = data[i : i + 1]
                 # If Tab Pressed
-                if self.data[:1] == b"\x09":
+                if byte == b"\x09":
                     self.tabPress = True
-                    self.data = self.data[1:]
+                    i += 1
                 # If Backspace Pressed
-                elif self.data[:1] == b"\x7f" or self.data[:1] == b"\x08":
+                elif byte == b"\x7f" or byte == b"\x08":
                     if self.pointer > 0:
-                        self.command = (
-                            self.command[: self.pointer - 1]
-                            + self.command[self.pointer :]
-                        )
+                        # A slice, as the cursor can stand past the end.
+                        del self.command[self.pointer - 1 : self.pointer]
                         self.pointer -= 1
-                    self.data = self.data[1:]
+                    i += 1
                 # If enter or ctrl+c or newline
-                elif (
-                    self.data[:1] == b"\x0d"
-                    or self.data[:1] == b"\x03"
-                    or self.data[:1] == b"\x0a"
-                ):
-                    if self.data[:1] == b"\x03":
+                elif byte == b"\x0d" or byte == b"\x03" or byte == b"\x0a":
+                    if byte == b"\x03":
                         self.command += b"^C"
 
-                    self.data = self.data[1:]
+                    i += 1
 
                     try:
-                        if self.command != b"" and self.events:
+                        if self.command and self.events:
                             self.events.dispatch(
                                 "cowrie.command.input",
                                 "CMD: %(input)s",
@@ -109,43 +122,40 @@ class Term(base_protocol.BaseProtocol):
                             )
                     except UnicodeDecodeError:
                         self._log.error(
-                            "Unusual execcmd: {command!r}", command=self.command
+                            "Unusual execcmd: {command!r}", command=bytes(self.command)
                         )
 
-                    self.command = b""
+                    self.command = bytearray()
                     self.pointer = 0
                 # If Home Pressed
-                elif self.data[:3] == b"\x1b\x4f\x48":
+                elif data.startswith(b"\x1b\x4f\x48", i):
                     self.pointer = 0
-                    self.data = self.data[3:]
+                    i += 3
                 # If End Pressed
-                elif self.data[:3] == b"\x1b\x4f\x46":
+                elif data.startswith(b"\x1b\x4f\x46", i):
                     self.pointer = len(self.command)
-                    self.data = self.data[3:]
+                    i += 3
                 # If Right Pressed
-                elif self.data[:3] == b"\x1b\x5b\x43":
+                elif data.startswith(b"\x1b\x5b\x43", i):
                     if self.pointer != len(self.command):
                         self.pointer += 1
-                    self.data = self.data[3:]
+                    i += 3
                 # If Left Pressed
-                elif self.data[:3] == b"\x1b\x5b\x44":
+                elif data.startswith(b"\x1b\x5b\x44", i):
                     if self.pointer != 0:
                         self.pointer -= 1
-                    self.data = self.data[3:]
+                    i += 3
                 # If up or down arrow
-                elif (
-                    self.data[:3] == b"\x1b\x5b\x41" or self.data[:3] == b"\x1b\x5b\x42"
+                elif data.startswith(b"\x1b\x5b\x41", i) or data.startswith(
+                    b"\x1b\x5b\x42", i
                 ):
                     self.upArrow = True
-                    self.data = self.data[3:]
+                    i += 3
                 else:
-                    self.command = (
-                        self.command[: self.pointer]
-                        + self.data[:1]
-                        + self.command[self.pointer :]
-                    )
-                    self.pointer += 1
-                    self.data = self.data[1:]
+                    if self._insert(byte):
+                        self.pointer += 1
+                    i += 1
+            self.data = b""
 
             if self.ttylogEnabled:
                 self.ttylogSize += len(data)
@@ -159,43 +169,46 @@ class Term(base_protocol.BaseProtocol):
 
         elif parent == "[CLIENT]":
             if self.tabPress:
-                if not self.data.startswith(b"\x0d"):
-                    if self.data != b"\x07":
-                        self.command = self.command + self.data
+                if not data.startswith(b"\x0d"):
+                    if data != b"\x07":
+                        room = MAX_COMMAND_INPUT - len(self.command)
+                        if room > 0:
+                            self.command += data[:room]
                 self.tabPress = False
 
             if self.upArrow:
-                while len(self.data) != 0:
+                while i < n:
+                    byte = data[i : i + 1]
                     # Backspace
-                    if self.data[:1] == b"\x08":
-                        self.command = self.command[:-1]
+                    if byte == b"\x08":
+                        del self.command[-1:]
                         self.pointer -= 1
-                        self.data = self.data[1:]
+                        i += 1
                     # ESC[K - Clear Line
-                    elif self.data[:3] == b"\x1b\x5b\x4b":
-                        self.command = self.command[: self.pointer]
-                        self.data = self.data[3:]
-                    elif self.data[:1] == b"\x0d":
+                    elif data.startswith(b"\x1b\x5b\x4b", i):
+                        del self.command[self.pointer :]
+                        i += 3
+                    elif byte == b"\x0d":
                         self.pointer = 0
-                        self.data = self.data[1:]
+                        i += 1
                     # Right Arrow
-                    elif self.data[:3] == b"\x1b\x5b\x43":
+                    elif data.startswith(b"\x1b\x5b\x43", i):
                         self.pointer += 1
-                        self.data = self.data[3:]
-                    elif self.data[:2] == b"\x1b\x5b" and self.data[3:3] == b"\x50":
-                        self.data = self.data[4:]
+                        i += 3
+                    elif (
+                        data.startswith(b"\x1b\x5b", i)
+                        and data[i + 3 : i + 3] == b"\x50"
+                    ):
+                        i += 4
                     # Needed?!
-                    elif self.data[:1] != b"\x07" and self.data[:1] != b"\x0d":
-                        self.command = (
-                            self.command[: self.pointer]
-                            + self.data[:1]
-                            + self.command[self.pointer :]
-                        )
-                        self.pointer += 1
-                        self.data = self.data[1:]
+                    elif byte != b"\x07" and byte != b"\x0d":
+                        if self._insert(byte):
+                            self.pointer += 1
+                        i += 1
                     else:
                         self.pointer += 1
-                        self.data = self.data[1:]
+                        i += 1
+                self.data = b""
 
                 self.upArrow = False
 
