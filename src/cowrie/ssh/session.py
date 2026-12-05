@@ -15,6 +15,12 @@ from twisted.conch.ssh import session
 from twisted.conch.ssh.common import getNS
 from twisted.logger import Logger
 
+# Most output a session channel holds back for a client that does not open
+# its window: twice the window OpenSSH's client offers (2 MiB). A client
+# that never sends SSH_MSG_CHANNEL_WINDOW_ADJUST otherwise makes the
+# channel keep everything the shell writes, without limit.
+MAX_PENDING_OUTPUT = 4 << 20
+
 
 class HoneyPotSSHSession(session.SSHSession):
     """
@@ -22,9 +28,36 @@ class HoneyPotSSHSession(session.SSHSession):
     """
 
     _log = Logger()
+    _output_dropped: bool = False
 
     def __init__(self, *args, **kw):
         session.SSHSession.__init__(self, *args, **kw)
+
+    def write(self, data: bytes) -> None:
+        """
+        Twisted keeps output beyond the client's window in self.buf until
+        the client opens the window. Keep at most MAX_PENDING_OUTPUT of it;
+        the rest is dropped and the drop is logged once.
+        """
+        if not self.buf:
+            session.SSHSession.write(self, data)
+            if len(self.buf) > MAX_PENDING_OUTPUT:
+                self.buf = self.buf[:MAX_PENDING_OUTPUT]
+                self._drop_output()
+            return
+        room = MAX_PENDING_OUTPUT - len(self.buf)
+        if room < len(data):
+            self._drop_output()
+        if room > 0:
+            self.buf += data[:room]
+
+    def _drop_output(self) -> None:
+        if not self._output_dropped:
+            self._output_dropped = True
+            self._log.info(
+                "Client does not read its output; holding at most {limit} bytes",
+                limit=MAX_PENDING_OUTPUT,
+            )
 
     def request_env(self, data: bytes) -> Literal[0, 1]:
         name, rest = getNS(data)
