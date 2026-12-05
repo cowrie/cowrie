@@ -7,7 +7,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import shutil
 import tempfile
 import unittest
 from typing import Any
@@ -110,6 +112,105 @@ class SftpReassemblyTests(unittest.TestCase):
         sftp.parse_packet("[SERVER]", server[6:])
 
         self.assertEqual(seen, [b"cd /tmp/client", b"cd /tmp/server"])
+
+
+def _message(kind: int, request_id: int, *fields: bytes) -> bytes:
+    """A framed SFTP message: type, request id, then the given fields."""
+    body = bytes([kind]) + request_id.to_bytes(4, "big") + b"".join(fields)
+    return len(body).to_bytes(4, "big") + body
+
+
+def _string(value: bytes) -> bytes:
+    return len(value).to_bytes(4, "big") + value
+
+
+HANDLE = b"h1"
+
+
+class SftpUploadCaptureTests(unittest.TestCase):
+    """The proxy keeps a copy of each file the client uploads, built from the
+    client's offset-addressed writes."""
+
+    def setUp(self) -> None:
+        self.sftp = proxy_sftp.SFTP("uuid", "chan", MagicMock())
+        self.sftp.downloadPath = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.sftp.downloadPath)
+
+    def _upload(self, writes: list[tuple[int, bytes]]) -> list[str]:
+        """Open /tmp/up for writing, apply the writes, close it; returns the
+        files the proxy stored."""
+        self.sftp.parse_packet(
+            "[CLIENT]",
+            _message(
+                filetransfer.FXP_OPEN,
+                1,
+                _string(b"/tmp/up"),
+                (filetransfer.FXF_WRITE | filetransfer.FXF_CREAT).to_bytes(4, "big"),
+                (0).to_bytes(4, "big"),
+            ),
+        )
+        self.sftp.parse_packet(
+            "[SERVER]", _message(filetransfer.FXP_HANDLE, 1, _string(HANDLE))
+        )
+        for request_id, (offset, data) in enumerate(writes, start=2):
+            self.sftp.parse_packet(
+                "[CLIENT]",
+                _message(
+                    filetransfer.FXP_WRITE,
+                    request_id,
+                    _string(HANDLE),
+                    offset.to_bytes(8, "big"),
+                    _string(data),
+                ),
+            )
+        self.sftp.parse_packet(
+            "[CLIENT]", _message(filetransfer.FXP_CLOSE, 99, _string(HANDLE))
+        )
+        return os.listdir(self.sftp.downloadPath)
+
+    def test_upload_is_stored_under_its_hash(self) -> None:
+        stored = self._upload([(0, b"01234"), (5, b"56789")])
+        self.assertEqual(stored, [hashlib.sha256(b"0123456789").hexdigest()])
+
+    def test_rewriting_an_earlier_chunk_keeps_the_later_ones(self) -> None:
+        """A retried chunk overwrites its own bytes only, as in a file."""
+        stored = self._upload([(0, b"01234"), (5, b"56789"), (0, b"01234")])
+        self.assertEqual(stored, [hashlib.sha256(b"0123456789").hexdigest()])
+
+    def test_upload_past_the_limit_is_not_stored(self) -> None:
+        self.sftp.uploadLimit = 8
+        self.assertEqual(self._upload([(0, b"01234"), (5, b"56789")]), [])
+
+    def test_upload_within_the_limit_is_stored(self) -> None:
+        self.sftp.uploadLimit = 10
+        stored = self._upload([(0, b"01234"), (5, b"56789")])
+        self.assertEqual(stored, [hashlib.sha256(b"0123456789").hexdigest()])
+
+
+class SftpMessageLengthTests(unittest.TestCase):
+    """The length of a message is the client's choice; the parser must not
+    buffer toward a message no SFTP server would accept."""
+
+    def test_overlong_message_is_not_buffered(self) -> None:
+        sftp = proxy_sftp.SFTP("uuid", "chan", MagicMock())
+        sftp.parse_packet("[CLIENT]", (2**31).to_bytes(4, "big") + bytes(1024))
+        for _ in range(64):
+            sftp.parse_packet("[CLIENT]", bytes(16384))
+        self.assertLessEqual(len(sftp.clientPacket.buffer), 4)
+
+    def test_other_direction_is_still_parsed(self) -> None:
+        sftp = proxy_sftp.SFTP("uuid", "chan", MagicMock())
+        sftp.parse_packet("[CLIENT]", (2**31).to_bytes(4, "big"))
+        seen: list[bytes] = []
+        original = sftp.handle_packet
+
+        def record(parent: str) -> None:
+            original(parent)
+            seen.append(sftp.command)
+
+        sftp.handle_packet = record  # type: ignore[method-assign]
+        sftp.parse_packet("[SERVER]", _realpath(b"/tmp/server"))
+        self.assertEqual(seen, [b"cd /tmp/server"])
 
 
 if __name__ == "__main__":
