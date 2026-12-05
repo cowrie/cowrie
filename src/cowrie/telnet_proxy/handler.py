@@ -129,6 +129,7 @@ class TelnetHandler:
                 self.ttylogPath, time.strftime("%Y%m%d-%H%M%S")
             )
             ttylog.ttylog_open(self.ttylogFile, self.startTime)
+            self.recorder = ttylog.LimitedRecorder(self.ttylogFile, self.ttylogPath)
 
     @property
     def authStarted(self) -> bool:
@@ -190,14 +191,7 @@ class TelnetHandler:
             cleanData = data.replace(
                 b"\x00", b"\n"
             )  # some frontends send 0xFF instead of newline
-            ttylog.ttylog_write(
-                self.ttylogFile,
-                len(cleanData),
-                ttylog.TYPE_INPUT,
-                time.time(),
-                cleanData,
-            )
-            self.ttylogSize += len(cleanData)
+            self.ttylogSize += self.recorder.write(ttylog.TYPE_INPUT, cleanData)
 
     def sendFrontend(self, data: bytes) -> None:
         self.server.transport.write(data)
@@ -207,10 +201,7 @@ class TelnetHandler:
             self._log.info("to_frontend - {data}", data=data.decode("unicode-escape"))
 
         if self.ttylogEnabled and self.authStarted:
-            ttylog.ttylog_write(
-                self.ttylogFile, len(data), ttylog.TYPE_OUTPUT, time.time(), data
-            )
-            # self.ttylogSize += len(data)
+            self.ttylogSize += self.recorder.write(ttylog.TYPE_OUTPUT, data)
 
     def addPacket(self, parent: str, data: bytes) -> None:
         self.currentData = data
