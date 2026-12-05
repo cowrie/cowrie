@@ -36,6 +36,7 @@ from cowrie.shell.bashparse import (
     BraceGroup,
     CaseClause,
     Command,
+    ExpansionTooLarge,
     ForClause,
     FunctionDef,
     IfClause,
@@ -750,7 +751,7 @@ class HoneyPotShell:
         A rejected ``$((...))`` is the user's error, not ours: it is reported
         the way bash reports it, and only that statement fails (bash also
         discards the rest of the line)."""
-        if failure.check(ArithmeticExpansionError):
+        if failure.check(ArithmeticExpansionError, ExpansionTooLarge):
             self._write_shell_error(f"{self.error_prefix()}{failure.value}\n".encode())
         else:
             self._log.failure("shell statement failed", failure=failure)
