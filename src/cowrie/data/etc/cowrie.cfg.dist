@@ -132,6 +132,12 @@ ttylog_path = ${honeypot:state_path}/tty
 # (default: 180)
 idle_timeout = 180
 
+# Interactive timeout determines when an SSH connection of a logged in
+# client is closed because none of its channels has seen traffic. It also
+# ends connections that never open a shell. In seconds.
+# (default: 300)
+#interactive_timeout = 300
+
 # Authentication Timeout
 # The server disconnects after this time if the user has not successfully logged in.
 # The default is 120 seconds.
