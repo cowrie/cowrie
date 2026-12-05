@@ -308,6 +308,22 @@ class ParseTimeoutError(Exception):
     """Raised when a shell parse exceeds ``parse_timeout_seconds``."""
 
 
+# Most characters the expansions in one command's words may produce together:
+# variables, command substitutions and arithmetic. A variable can refer to
+# itself, so without a bound a line of `x=$x$x` statements doubles a value
+# until the process runs out of memory. Literal text is bounded by the input
+# limits already.
+MAX_EXPANSION_SIZE = 1 << 20
+
+
+class ExpansionTooLarge(Exception):
+    """A command's expansions passed ``MAX_EXPANSION_SIZE``. The message is
+    the one bash prints when it cannot allocate the result."""
+
+    def __init__(self, size: int) -> None:
+        super().__init__(f"xmalloc: cannot allocate {size} bytes")
+
+
 def parse_timeout_seconds() -> float:
     """Maximum wall-clock time for one shell parse; zero disables the limit."""
     return CowrieConfig.getfloat("shell", "parse_timeout_seconds", fallback=10.0)
@@ -668,6 +684,9 @@ class BashParser:
         # of their "<<" in the stripped text.
         self._line_offset = 0
         self._heredocs: dict[int, HereDoc] = {}
+        # Characters the expansions of the command being evaluated have
+        # produced so far (see MAX_EXPANSION_SIZE).
+        self._expanded = 0
 
     # -- public API ---------------------------------------------------------
 
@@ -1394,6 +1413,7 @@ class BashParser:
         here-string's word with a newline appended, become a
         :class:`HereDocBody` token carrying the fd it feeds.
         """
+        self._expanded = 0
         tokens: list[str] = []
         leading = True  # still in the NAME=value words before the command
         declaration = False
@@ -1470,24 +1490,36 @@ class BashParser:
                 else:  # HD_TEXT, BARE_DOLLAR
                     parts.append(str(part.value))
             elif part.data == "dollar_var" or part.data == "dollar_brace":
-                parts.append(self._expand_embedded(part))
+                parts.append(self._charge(self._expand_embedded(part)))
             elif part.data == "param_op":
-                parts.append(self._expand_param_op(part))
+                parts.append(self._charge(self._expand_param_op(part)))
             elif part.data == "arith":
-                parts.append(await self._eval_arith(part))
+                parts.append(self._charge(await self._eval_arith(part)))
             elif part.data == "cmdsub":
                 parts.append(
-                    await self.context.command_substitution(
-                        self._group_source(text, part)
+                    self._charge(
+                        await self.context.command_substitution(
+                            self._group_source(text, part)
+                        )
                     )
                 )
             elif part.data == "backtick":
                 parts.append(
-                    await self.context.command_substitution(
-                        self._backtick_source(text, part)
+                    self._charge(
+                        await self.context.command_substitution(
+                            self._backtick_source(text, part)
+                        )
                     )
                 )
         return "".join(parts)
+
+    def _charge(self, text: str) -> str:
+        """Count an expansion's result toward MAX_EXPANSION_SIZE before it
+        is joined to anything, and pass it through."""
+        self._expanded += len(text)
+        if self._expanded > MAX_EXPANSION_SIZE:
+            raise ExpansionTooLarge(self._expanded)
+        return text
 
     @staticmethod
     def _is_assignment(word: Tree[Token]) -> bool:
@@ -1535,7 +1567,10 @@ class BashParser:
                     pieces.append((segment, False))
                 continue
             unquoted = isinstance(atom, Tree) and atom.data in _UNQUOTED_EXPANSIONS
-            pieces.append((await self._eval_atom(line, atom), unquoted))
+            text = await self._eval_atom(line, atom)
+            if unquoted:
+                self._charge(text)
+            pieces.append((text, unquoted))
         if not split:
             if all(piece is not None and piece[1] and not piece[0] for piece in pieces):
                 return []
@@ -1655,11 +1690,16 @@ class BashParser:
             if isinstance(part, Tree) and self._is_at(part):
                 params = self._positional_params()
                 if params:
+                    for param in params:
+                        self._charge(param)
                     segments[-1] += params[0]
                     segments.extend(params[1:])
                 continue
             only_at = False
-            segments[-1] += await self._eval_dquoted_part(line, part)
+            text = await self._eval_dquoted_part(line, part)
+            if isinstance(part, Tree):
+                self._charge(text)
+            segments[-1] += text
         if only_at and dq.children and not self._positional_params():
             return []
         return segments
