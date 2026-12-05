@@ -27,12 +27,15 @@ from cowrie.core.config import CowrieConfig
 from cowrie.core.events import EventLog, transport_events
 from cowrie.core.pending import PendingQueue
 from cowrie.core.utils import escape_nonprintable, hassh_client
+from cowrie.ssh.compression import BoundedDecompressionTransport
 from cowrie.ssh.kex import KexMessageTransport
 from cowrie.ssh_proxy import client_transport
 from cowrie.ssh_proxy.protocols import ssh
 
 
-class FrontendSSHTransport(KexMessageTransport, TimeoutMixin):
+class FrontendSSHTransport(
+    BoundedDecompressionTransport, KexMessageTransport, TimeoutMixin
+):
     """
     Represents a connection from the frontend (a client or attacker).
     When such connection is received, start the connection to the backend (the VM that will provide the session);
