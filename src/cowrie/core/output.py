@@ -15,6 +15,8 @@ from twisted.logger import Logger
 from cowrie.core.config import CowrieConfig
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cowrie.core.events import EventDispatcher
 
 # ABOUTME: Base class for output plugins: config wiring, sensor naming, and
@@ -74,6 +76,17 @@ class Output(metaclass=abc.ABCMeta):
             self.timeFormat = "%Y-%m-%dT%H:%M:%S.%f%z"
 
         self.start()
+
+    def send_limited(self, send: Callable[[], Any]) -> None:
+        """Start ``send`` within the plugin's SendLimit (see
+        cowrie.core.sendlimit), for plugins that send each event to a
+        remote service."""
+        from cowrie.core.sendlimit import SendLimit
+
+        limit = self.__dict__.get("_send_limit")
+        if limit is None:
+            limit = self._send_limit = SendLimit(type(self).__module__)
+        limit.submit(send)
 
     def dispatch(self, **event: Any) -> None:
         """Emit an enrichment event into the event pipeline, carrying

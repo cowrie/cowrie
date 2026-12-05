@@ -13,6 +13,8 @@ import unittest
 from typing import Any
 from unittest.mock import Mock, patch
 
+from twisted.internet import defer
+
 try:
     import slack  # noqa: F401
 except ImportError:
@@ -22,6 +24,17 @@ except ImportError:
     sys.modules["slack"] = _slack
 
 from cowrie.output import slack as slack_output
+
+
+def setUpModule() -> None:
+    # The plugin posts from a thread; run the post at once instead, so the
+    # tests can look at what was posted.
+    patcher = patch(
+        "twisted.internet.threads.deferToThread",
+        side_effect=lambda f, *a, **k: defer.maybeDeferred(f, *a, **k),
+    )
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 def _make(simplified: bool = True, verbose: bool = True) -> Any:

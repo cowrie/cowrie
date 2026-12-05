@@ -66,16 +66,24 @@ class Output(cowrie.core.output.Output):
         # treq.get returns a Deferred; a network failure surfaces there, not as
         # a synchronous exception, so it needs an errback rather than a
         # try/except to avoid an unhandled Deferred error.
-        d = treq.get(
-            "https://api.telegram.org/bot" + self.bot_token + "/sendMessage",
-            params=[
-                ("chat_id", str(self.chat_id)),
-                ("parse_mode", "HTML"),
-                ("text", message),
-            ],
-            allow_redirects=False,
-        )
-        d.addErrback(self._request_failed)
+
+        def send():
+            d = treq.get(
+                "https://api.telegram.org/bot" + self.bot_token + "/sendMessage",
+                params=[
+                    ("chat_id", str(self.chat_id)),
+                    ("parse_mode", "HTML"),
+                    ("text", message),
+                ],
+                allow_redirects=False,
+            )
+            # Read the response: treq keeps a connection whose body was not
+            # read open, outside its pool.
+            d.addCallback(treq.content)
+            d.addErrback(self._request_failed)
+            return d
+
+        self.send_limited(send)
 
     def _request_failed(self, failure):
         self._log.info(

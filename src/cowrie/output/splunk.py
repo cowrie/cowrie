@@ -65,7 +65,7 @@ class Output(cowrie.core.output.Output):
         else:
             splunkentry["host"] = event["sensor"]
         splunkentry["event"] = event
-        self.postentry(splunkentry)
+        self.send_limited(lambda: self.postentry(splunkentry))
 
     def postentry(self, entry):
         """
