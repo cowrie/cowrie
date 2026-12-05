@@ -55,8 +55,16 @@ class Output(cowrie.core.output.Output):
         )
 
         body = FileBodyProducer(BytesIO(json.dumps(entry).encode("utf8")))
-        d = self.agent.request(b"POST", self.url, headers, body)
-        d.addErrback(self._request_failed)
+
+        def send():
+            d = self.agent.request(b"POST", self.url, headers, body)
+            # The send is done once the response body is in; the connection
+            # closes then.
+            d.addCallback(client.readBody)
+            d.addErrback(self._request_failed)
+            return d
+
+        self.send_limited(send)
 
     def _request_failed(self, failure):
         # Best-effort telemetry: log a failed request (timeout, DNS, reset,

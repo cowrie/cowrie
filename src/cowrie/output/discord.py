@@ -20,11 +20,13 @@ from typing import TYPE_CHECKING, Any, cast
 
 from twisted.internet import defer, reactor
 from twisted.internet.defer import Deferred
+from twisted.logger import Logger
 from twisted.web import client, http_headers
 from twisted.web.client import FileBodyProducer, readBody
 
 import cowrie.core.output
 from cowrie.core.config import CowrieConfig
+from cowrie.core.sendlimit import DROP_LOG_INTERVAL, MAX_QUEUED
 
 if TYPE_CHECKING:
     from twisted.web.iweb import IBodyProducer
@@ -44,6 +46,7 @@ MAX_RETRIES = 5  # max retry attempts for non-429 errors
 class Output(cowrie.core.output.Output):
     """Discord webhook output plugin with sequential queue and retry logic."""
 
+    _log = Logger()
     _SKIP_KEYS = frozenset({"eventid", "message", "timestamp"})
     _LOG_PREFIX = "log_"
 
@@ -55,6 +58,7 @@ class Output(cowrie.core.output.Output):
         # Queue state
         self._reactor: Any = reactor  # typed loosely for callLater
         self._queue: deque[dict[str, Any]] = deque()
+        self._dropped = 0
         self._sending: bool = False
         self._stopped: bool = False
         # Runtime tunables (allow override via config if present)
@@ -77,6 +81,16 @@ class Output(cowrie.core.output.Output):
     def write(self, event: dict[str, Any]) -> None:
         """Queue an event and kick off sending if idle."""
         if self._stopped:
+            return
+        if len(self._queue) >= MAX_QUEUED:
+            # Discord takes one message per default_delay; events beyond
+            # what it can take would wait in memory without end.
+            self._dropped += 1
+            if self._dropped == 1 or self._dropped % DROP_LOG_INTERVAL == 0:
+                self._log.warn(
+                    "Discord: {dropped} events not sent, the webhook does not keep up",
+                    dropped=self._dropped,
+                )
             return
         self._queue.append({"attempts": 0, **self._build_embed(event)})
         self._process_queue()

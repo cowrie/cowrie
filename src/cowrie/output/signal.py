@@ -58,12 +58,20 @@ class Output(cowrie.core.output.Output):
         headers: dict[bytes | str, list[bytes | str]] = {
             b"Content-Type": [b"application/json"]
         }
-        d = treq.post(
-            f"{self.api_url}/v2/send",
-            data=payload,
-            headers=headers,
-            allow_redirects=False,
-        )
-        d.addErrback(
-            lambda f: self._log.failure("Signal plugin request failed", failure=f)
-        )
+
+        def send():
+            d = treq.post(
+                f"{self.api_url}/v2/send",
+                data=payload,
+                headers=headers,
+                allow_redirects=False,
+            )
+            # Read the response: treq keeps a connection whose body was not
+            # read open, outside its pool.
+            d.addCallback(treq.content)
+            d.addErrback(
+                lambda f: self._log.failure("Signal plugin request failed", failure=f)
+            )
+            return d
+
+        self.send_limited(send)
