@@ -32,10 +32,13 @@ from twisted.python import failure, randbytes
 from cowrie.core.config import CowrieConfig
 from cowrie.core.events import EventLog, transport_events
 from cowrie.core.utils import escape_nonprintable, hassh_client
+from cowrie.ssh.compression import BoundedDecompressionTransport
 from cowrie.ssh.kex import KexMessageTransport
 
 
-class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
+class HoneyPotSSHTransport(
+    BoundedDecompressionTransport, KexMessageTransport, TimeoutMixin
+):
     _log = Logger()
     startTime: float = 0.0
     gotVersion: bool = False
