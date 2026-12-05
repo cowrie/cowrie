@@ -243,7 +243,7 @@ class ProxyModeTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, sftp.downloadPath, True)
         sftp.command = b"put /tmp/ev\xffil"
         sftp.path = b"/tmp/ev\xffil"
-        sftp.theFile = b"uploaded-content"
+        sftp.theFile = bytearray(b"uploaded-content")
         sftp.handle = b"h"
         # An FXP_CLOSE packet for that handle: type, request id, handle.
         sftp.parentPacket = base_protocol.BaseProtocol()
