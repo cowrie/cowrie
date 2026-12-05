@@ -51,13 +51,11 @@ class ExecTerm(base_protocol.BaseProtocol):
                 self.channelId,
             )
             ttylog.ttylog_open(self.ttylogFile, self.startTime)
+            self.recorder = ttylog.LimitedRecorder(self.ttylogFile, self.ttylogPath)
 
     def parse_packet(self, parent: str, data: bytes) -> None:
         if self.ttylogEnabled:
-            ttylog.ttylog_write(
-                self.ttylogFile, len(data), ttylog.TYPE_OUTPUT, time.time(), data
-            )
-            self.ttylogSize += len(data)
+            self.ttylogSize += self.recorder.write(ttylog.TYPE_OUTPUT, data)
 
     def channel_closed(self):
         if self.ttylogEnabled:

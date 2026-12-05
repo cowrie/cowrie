@@ -11,11 +11,22 @@ Should be compatible with user mode linux
 from __future__ import annotations
 
 import hashlib
+import shutil
 import struct
+import time
+
+from twisted.logger import Logger
+
+from cowrie.core.config import CowrieConfig
 
 OP_OPEN, OP_CLOSE, OP_WRITE, OP_EXEC = 1, 2, 3, 4
 TYPE_INPUT, TYPE_OUTPUT, TYPE_INTERACT = 1, 2, 3
 TTYSTRUCT = "<iLiiLL"
+
+# Free space is checked each time a log grows past a multiple of this.
+FREE_SPACE_CHECK_INTERVAL = 1 << 20
+
+_log = Logger()
 
 
 def ttylog_open(logfile: str, stamp: float) -> None:
@@ -91,3 +102,60 @@ def ttylog_inputhash(logfile: str) -> str:
 
         shasum: str = hashlib.sha256(inputbytes).hexdigest()
         return shasum
+
+
+class LimitedRecorder:
+    """Write one session's TTY log within ttylog_limit_size and
+    ttylog_min_free. Once either is reached, or the disk refuses a write,
+    nothing more is recorded for the session. The proxies record through
+    this; the emulated shell enforces the same limits in
+    LoggingServerProtocol and also ends the session at the size limit."""
+
+    sizeLimit: int = CowrieConfig.getint(
+        "honeypot", "ttylog_limit_size", fallback=10485760
+    )
+    minFree: int = CowrieConfig.getint("honeypot", "ttylog_min_free", fallback=0)
+
+    def __init__(self, logfile: str, directory: str) -> None:
+        self.logfile = logfile
+        self.directory = directory
+        self.written = 0
+        self.recording = True
+
+    def space_available(self) -> bool:
+        """Whether the log's filesystem has ttylog_min_free bytes free."""
+        if not self.minFree:
+            return True
+        try:
+            return shutil.disk_usage(self.directory).free >= self.minFree
+        except OSError:
+            return False
+
+    def _stop(self, reason: str) -> int:
+        self.recording = False
+        _log.info(
+            "Stopped recording TTY log {ttylog}: {reason}",
+            ttylog=self.logfile,
+            reason=reason,
+        )
+        return 0
+
+    def write(self, direction: int, data: bytes) -> int:
+        """Record ``data``; returns how many bytes went into the log."""
+        if not self.recording:
+            return 0
+        written = self.written + len(data)
+        if self.sizeLimit and written > self.sizeLimit:
+            return self._stop("ttylog_limit_size reached")
+        if (
+            self.written // FREE_SPACE_CHECK_INTERVAL
+            != written // FREE_SPACE_CHECK_INTERVAL
+            and not self.space_available()
+        ):
+            return self._stop("free space below ttylog_min_free")
+        try:
+            ttylog_write(self.logfile, len(data), direction, time.time(), data)
+        except OSError as e:
+            return self._stop(f"write failed: {e}")
+        self.written = written
+        return len(data)

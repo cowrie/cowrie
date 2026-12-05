@@ -48,6 +48,7 @@ class Term(base_protocol.BaseProtocol):
                 self.ttylogPath, time.strftime("%Y%m%d-%H%M%S"), uuid, self.channelId
             )
             ttylog.ttylog_open(self.ttylogFile, self.startTime)
+            self.recorder = ttylog.LimitedRecorder(self.ttylogFile, self.ttylogPath)
 
     def channel_closed(self) -> None:
         if self.ttylogEnabled:
@@ -158,14 +159,7 @@ class Term(base_protocol.BaseProtocol):
             self.data = b""
 
             if self.ttylogEnabled:
-                self.ttylogSize += len(data)
-                ttylog.ttylog_write(
-                    self.ttylogFile,
-                    len(data),
-                    ttylog.TYPE_OUTPUT,
-                    time.time(),
-                    data,
-                )
+                self.ttylogSize += self.recorder.write(ttylog.TYPE_OUTPUT, data)
 
         elif parent == "[CLIENT]":
             if self.tabPress:
@@ -213,11 +207,4 @@ class Term(base_protocol.BaseProtocol):
                 self.upArrow = False
 
             if self.ttylogEnabled:
-                self.ttylogSize += len(data)
-                ttylog.ttylog_write(
-                    self.ttylogFile,
-                    len(data),
-                    ttylog.TYPE_INPUT,
-                    time.time(),
-                    data,
-                )
+                self.ttylogSize += self.recorder.write(ttylog.TYPE_INPUT, data)
