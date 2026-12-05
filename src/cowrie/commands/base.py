@@ -375,3 +375,59 @@ class Command_continue(Command_break):
 
 commands["break"] = Command_break
 commands["continue"] = Command_continue
+
+
+class Command_return(HoneyPotCommand):
+    """``return [n]`` -- end the running shell function with status n, or
+    with that of the last command when no n is given."""
+
+    def call(self) -> None:
+        prefix = f"{self.shell.error_prefix()}return: "
+        code = self.shell.last_exit_code
+        if len(self.args) > 1:
+            self.errorWrite(f"{prefix}too many arguments\n")
+            code = 1
+        elif self.args:
+            try:
+                code = int(self.args[0]) % 256
+            except ValueError:
+                self.errorWrite(f"{prefix}{self.args[0]}: numeric argument required\n")
+                code = 2
+        if not self.shell.return_from_function():
+            self.errorWrite(
+                f"{prefix}can only `return' from a function or sourced script\n"
+            )
+            code = 2
+        self.exit_code = code
+
+
+commands["return"] = Command_return
+
+
+class Command_shift(HoneyPotCommand):
+    """``shift [n]`` -- drop the first n positional parameters, one when no
+    n is given. With fewer than n there, nothing changes and the status is 1."""
+
+    def call(self) -> None:
+        prefix = f"{self.shell.error_prefix()}shift: "
+        count = 1
+        if len(self.args) > 1:
+            self.errorWrite(f"{prefix}too many arguments\n")
+            self.exit_code = 1
+            return
+        if self.args:
+            try:
+                count = int(self.args[0])
+            except ValueError:
+                self.errorWrite(f"{prefix}{self.args[0]}: numeric argument required\n")
+                self.exit_code = 1
+                return
+            if count < 0:
+                self.errorWrite(f"{prefix}{self.args[0]}: shift count out of range\n")
+                self.exit_code = 1
+                return
+        if not self.shell.shift_positional_params(count):
+            self.exit_code = 1
+
+
+commands["shift"] = Command_shift

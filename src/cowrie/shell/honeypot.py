@@ -85,12 +85,16 @@ class _Continuation:
     ``cmdpending`` so it can react to a condition's exit status or step a loop.
     ``is_loop_cont`` marks the continuation that closes one loop-body iteration,
     which is where a pending ``break`` / ``continue`` is consumed.
-    ``on_discard`` runs instead of ``fn`` when a ``break`` / ``continue``
-    drops this entry unreached, to undo state the entry would have restored.
+    ``is_function_end`` marks the one that closes a function call, which is
+    where a ``return`` stops dropping the rest of the body.
+    ``on_discard`` runs instead of ``fn`` when a ``break`` / ``continue`` /
+    ``return`` drops this entry unreached, to undo state the entry would have
+    restored.
     """
 
     fn: Callable[[], None]
     is_loop_cont: bool = False
+    is_function_end: bool = False
     op: str | None = None
     on_discard: Callable[[], None] | None = None
 
@@ -149,10 +153,14 @@ class HoneyPotShell:
             self.functions: dict[str, list[Statement]] = dict(
                 getattr(parent, "functions", {})
             )
+            # A subshell or pipeline stage inside a function is still inside
+            # it: `return` there ends that child.
+            self._function_depth: int = getattr(parent, "_function_depth", 0)
         else:
             self.environ = copy.copy(protocol.environ)
             self.exported = set(protocol.environ.keys())
             self.functions = {}
+            self._function_depth = 0
             self.user = {
                 "uid": protocol.user.uid,
                 "gid": protocol.user.gid,
@@ -977,16 +985,45 @@ class HoneyPotShell:
         # The caller's loops are not the body's: break / continue in the
         # body only see loops the body itself runs.
         saved_loop_depth, self._loop_depth = self._loop_depth, 0
+        self._function_depth += 1
 
         def restore() -> None:
             for key in self._positional_params():
                 del self.environ[key]
             self.environ.update(saved)
             self._loop_depth = saved_loop_depth
+            self._function_depth -= 1
             self._advance()
 
-        self.cmdpending[0:0] = [*body, _Continuation(restore)]
+        self.cmdpending[0:0] = [*body, _Continuation(restore, is_function_end=True)]
         self._advance()
+
+    def return_from_function(self) -> bool:
+        """Drop what is left of the running function's body, for the
+        ``return`` builtin, so that the call ends with the statement after
+        it. In a subshell or pipeline stage inside the function that is the
+        rest of this child shell. Returns False outside a function."""
+        if not self._function_depth:
+            return False
+        while self.cmdpending:
+            node = self.cmdpending[0]
+            if isinstance(node, _Continuation) and node.is_function_end:
+                break
+            self.cmdpending.pop(0)
+            if isinstance(node, _Continuation) and node.on_discard is not None:
+                node.on_discard()
+        return True
+
+    def shift_positional_params(self, count: int) -> bool:
+        """Drop the first ``count`` positional parameters, for the ``shift``
+        builtin. Returns False, changing nothing, when there are fewer."""
+        total = int(self.environ.get("#", "0"))
+        if count > total:
+            return False
+        self.replace_positional_params(
+            [self.environ.get(str(i), "") for i in range(count + 1, total + 1)]
+        )
+        return True
 
     def _strip_exec(self, tokens: list[str]) -> tuple[bool, bool]:
         """Consume a leading ``exec`` and its options from ``tokens`` in place.
