@@ -10,6 +10,14 @@ Unreleased
 
 **SECURITY AND HARDENING:**
 
+* A connection may use at most 10 seconds of CPU time running shell
+  commands, set by the new ``[honeypot] session_cpu_limit`` option.
+  The allowance refills at a tenth of a second per second, and waiting
+  in ``sleep`` or for input costs nothing. A connection that uses it up
+  is disconnected before its next command starts. Before, one line
+  with a long loop of slow commands could keep Cowrie busy for hours,
+  and no other session got served meanwhile. Set the option to 0 to
+  turn the limit off.
 * ``grep``, ``sed`` and ``awk`` spend at most a tenth of a second per
   command matching regular expressions. Before, a short command such
   as ``sed -E 's/(a|a)*$/X/'`` on a line of 40 characters kept Cowrie

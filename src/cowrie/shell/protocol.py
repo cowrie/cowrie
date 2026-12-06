@@ -371,7 +371,16 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
     def call_command(self, pp, cmd, *args):
         """Run a command with the stdio wiring ``pp``. A command that runs
         another synchronously during ``start()`` (``su -c``, ``sh -c``, a
-        nested shell, busybox) reaches back here and executes it inline."""
+        nested shell, busybox) reaches back here and executes it inline.
+
+        A connection that has used up its CPU allowance is ended instead, as
+        a process over its CPU limit is killed. The command does not start,
+        so the line it belongs to stops there."""
+        if self.user.server.cpu.spent():
+            if not self._process_ended:
+                self._log.info("Session CPU limit reached, closing session")
+            self.end_process(137)
+            return
         self.pp = pp
         obj = cmd(self, *args)
         obj.set_input_data(pp.input_data)

@@ -9,6 +9,8 @@ import configparser
 import json
 import os
 import random
+import time
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
 from twisted.logger import Logger
@@ -19,9 +21,70 @@ from cowrie.core.resources import open_data_binary
 from cowrie.shell import fs
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+
     from twisted.cred.portal import IRealm
 
     from cowrie.core.events import EventLog
+
+
+class CpuAllowance:
+    """
+    The CPU time one connection may spend running shell commands.
+
+    Commands run in the reactor thread, so the CPU time one connection uses
+    is time no other session is served. The allowance starts full at
+    ``limit`` seconds, drains by the CPU time used inside ``charged()``
+    blocks, and refills at ``refill_rate`` seconds per second that passes, up
+    to ``limit``. Waiting costs nothing: a command that sleeps or reads its
+    input uses no CPU time.
+    """
+
+    limit: float = CowrieConfig.getfloat("honeypot", "session_cpu_limit", fallback=10.0)
+    refill_rate: float = 0.1
+
+    def __init__(
+        self,
+        cpu_clock: Callable[[], float] = time.thread_time,
+        wall_clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.cpu_clock = cpu_clock
+        self.wall_clock = wall_clock
+        self.available = self.limit
+        # How many charged() blocks are open; only the outermost one counts.
+        self.depth = 0
+        self.cpu_mark = 0.0
+        self.wall_mark = wall_clock()
+
+    def _settle(self) -> None:
+        """Bring ``available`` up to date with both clocks."""
+        cpu = self.cpu_clock()
+        wall = self.wall_clock()
+        if self.depth:
+            self.available -= cpu - self.cpu_mark
+        self.available = min(
+            self.limit, self.available + (wall - self.wall_mark) * self.refill_rate
+        )
+        self.cpu_mark = cpu
+        self.wall_mark = wall
+
+    @contextmanager
+    def charged(self) -> Iterator[None]:
+        """Charge the CPU time used inside the block to the allowance."""
+        self._settle()
+        self.depth += 1
+        try:
+            yield
+        finally:
+            self._settle()
+            self.depth -= 1
+
+    def spent(self) -> bool:
+        """Whether the allowance is used up. A limit of 0 means no limit."""
+        if not self.limit:
+            return False
+        self._settle()
+        return self.available <= 0
 
 
 class CowrieServer:
@@ -34,6 +97,7 @@ class CowrieServer:
 
     def __init__(self, realm: IRealm) -> None:
         self.fs: fs.HoneyPotFilesystem | None = None
+        self.cpu = CpuAllowance()
         self.process = None
         self.hostname: str = CowrieConfig.get("honeypot", "hostname", fallback="svr04")
         try:
