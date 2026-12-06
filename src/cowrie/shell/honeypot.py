@@ -401,7 +401,8 @@ class HoneyPotShell:
 
     def lineReceived(self, line: str) -> None:
         """Parse a command line with the Lark grammar and run the result."""
-        self._feed_line(line, run=True)
+        with self.protocol.user.server.cpu.charged():
+            self._feed_line(line, run=True)
 
     def queue_line(self, line: str) -> None:
         """Queue a line that arrived while a command holds the terminal.
@@ -409,7 +410,8 @@ class HoneyPotShell:
         The statements are parsed now but run only when this shell resumes
         after the command exits, like tty input read by the next reader.
         """
-        self._feed_line(line, run=False)
+        with self.protocol.user.server.cpu.charged():
+            self._feed_line(line, run=False)
 
     def _feed_line(self, line: str, *, run: bool) -> None:
         """Take one unit of input: a physical line for a shell fed line by
@@ -717,26 +719,30 @@ class HoneyPotShell:
         and unwinds; the outermost call drives a flat loop. A command that
         instead pauses on a Deferred (e.g. wget) unwinds normally and its later
         ``resume`` starts a fresh drive.
+
+        The CPU time a drive uses is charged to the connection's allowance.
         """
         if self._advancing:
             self._advance_pending = True
             return
         self._advancing = True
         try:
-            running = True
-            while running:
-                self._advance_pending = False
-                if self.cmdpending:
-                    self.runCommand()
-                elif self._busy():
-                    # The queue is drained but something this shell started is
-                    # still running (an async download, or a pipeline stage
-                    # waiting on one). The statement is not over: whatever is
-                    # above resumes this shell when it finishes.
-                    return
-                else:
-                    self._finish()
-                running = self._advance_pending
+            with self.protocol.user.server.cpu.charged():
+                running = True
+                while running:
+                    self._advance_pending = False
+                    if self.cmdpending:
+                        self.runCommand()
+                    elif self._busy():
+                        # The queue is drained but something this shell
+                        # started is still running (an async download, or a
+                        # pipeline stage waiting on one). The statement is not
+                        # over: whatever is above resumes this shell when it
+                        # finishes.
+                        return
+                    else:
+                        self._finish()
+                    running = self._advance_pending
         finally:
             self._advancing = False
 

@@ -79,6 +79,17 @@ etc_path = etc
 txtcmds_path = txtcmds
 
 
+# CPU time (in seconds) one connection may use running shell commands before
+# it is disconnected. Commands run one at a time for all sessions, so CPU time
+# one connection uses is time the others wait. The allowance refills at a
+# tenth of a second per second, so only a connection that keeps the CPU busy
+# reaches the limit; time spent waiting, in 'sleep' or for input, is free.
+# A value of 0 means no limit.
+#
+# (default: 10)
+#session_cpu_limit = 10
+
+
 # Maximum file size (in bytes) for downloaded files to be stored in 'download_path'.
 # A value of 0 means no limit. If the file size is known to be too big from the start,
 # the file will not be stored on disk at all.
