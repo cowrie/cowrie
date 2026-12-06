@@ -461,9 +461,6 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
 class HoneyPotExecProtocol(HoneyPotBaseProtocol):
     _log = Logger()
 
-    # input_data is static buffer for stdin received from remote client
-    input_data = b""
-
     # Longest accepted stdin line in line mode, bash's per-argument limit
     # (MAX_ARG_STRLEN). Bytes beyond it are dropped so an endless
     # unterminated stream cannot grow memory without bound.
@@ -504,7 +501,10 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
 
     def keystrokeReceived(self, keyID, modifier):
         if not self.stdin_line_mode:
-            self.input_data += keyID
+            # Raw stdin of an exec command is already in the stdin log, where
+            # the commands read it. Keeping a second copy here, grown by one
+            # byte per keystroke, cost time quadratic in the size of an upload
+            # and stalled the reactor for every other session.
             return
         if not isinstance(keyID, bytes):
             # A function key parsed from an escape sequence has no place in a
