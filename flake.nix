@@ -59,6 +59,7 @@
               packaging
               pyasn1
               pyasn1-modules
+              regex
               service-identity
               treq
               twisted

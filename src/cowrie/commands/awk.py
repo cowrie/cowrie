@@ -15,6 +15,7 @@ from __future__ import annotations
 import getopt
 import re
 
+from cowrie.shell import matching
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.fs import FileNotFound
 
@@ -37,6 +38,7 @@ class Command_awk(HoneyPotCommand):
     record_number: int = 0
 
     def start(self) -> None:
+        self.budget = matching.MatchBudget()
         try:
             optlist, args = getopt.gnu_getopt(
                 self.args,
@@ -138,8 +140,8 @@ class Command_awk(HoneyPotCommand):
         if len(self.separator) == 1:
             return line.split(self.separator)
         try:
-            return re.split(self.separator, line)
-        except re.error:
+            return self.budget.compile(self.separator).split(line)
+        except matching.error:
             return line.split(self.separator)
 
     def evaluate_print(self, arguments: str, line: str, fields: list[str]) -> str:
@@ -201,9 +203,11 @@ class Command_awk(HoneyPotCommand):
             fields = self.split_fields(inputline)
             for c in self.code:
                 try:
-                    if c["regex"] and not re.search(c["regex"], inputline):
+                    if c["regex"] and not self.budget.compile(c["regex"]).search(
+                        inputline
+                    ):
                         continue
-                except re.error:
+                except matching.error:
                     continue
                 for statement in c["code"].split(";"):
                     m = re.match(r"\s*print\b(.*)", statement, re.DOTALL)

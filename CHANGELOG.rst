@@ -10,6 +10,16 @@ Unreleased
 
 **SECURITY AND HARDENING:**
 
+* ``grep``, ``sed`` and ``awk`` spend at most a tenth of a second per
+  command matching regular expressions. Before, a short command such
+  as ``sed -E 's/(a|a)*$/X/'`` on a line of 40 characters kept Cowrie
+  busy for hours, and no other session got served while it ran. A
+  command that uses up its time sees no further matches, and Cowrie
+  logs the pattern. The limit is per command, so a line that chains
+  many such commands still holds Cowrie for a tenth of a second each.
+  Cowrie now needs the ``regex`` package, which ``requirements.txt``
+  installs. On PyPy, ``regex`` can match wrongly on text outside
+  ASCII in ``sed`` and ``awk``.
 * ``find`` lists symbolic links but no longer follows them, like GNU
   ``find`` by default. Before, ``find / -name x`` followed the links
   under ``/sys`` and never finished, and no other session got served

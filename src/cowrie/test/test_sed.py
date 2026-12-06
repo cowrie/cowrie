@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest import mock
 
 from cowrie.commands.sed import split_in_place
+from cowrie.shell.matching import MatchBudget
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
@@ -173,6 +175,24 @@ class SedTests(unittest.TestCase):
         output = self.run_line(b"sed; echo rc=$?")
         self.assertTrue(output.startswith(b"Usage: sed [OPTION]..."), output)
         self.assertTrue(output.endswith(b"rc=1\n"), output)
+
+    @mock.patch.object(MatchBudget, "seconds", 0.01)
+    def test_backtracking_pattern_leaves_the_line_unchanged(self) -> None:
+        """The line does match; sed leaves it alone because the search ran
+        out of time instead of blocking the reactor."""
+        subject = b"a" * 22 + b"b"
+        self.assertEqual(
+            self.run_line(b"echo " + subject + b" | sed -E 's/(a|a)*$/X/'"),
+            subject + b"\n",
+        )
+
+    @mock.patch.object(MatchBudget, "seconds", 0.01)
+    def test_backtracking_address_selects_nothing(self) -> None:
+        subject = b"a" * 22 + b"b"
+        self.assertEqual(
+            self.run_line(b"echo " + subject + b" | sed -E '/(a|a)*$/d'"),
+            subject + b"\n",
+        )
 
 
 class SplitInPlaceTests(unittest.TestCase):
