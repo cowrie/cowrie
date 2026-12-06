@@ -6,7 +6,9 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from unittest import mock
 
+from cowrie.shell.matching import MatchBudget
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
@@ -114,6 +116,21 @@ class ShellEchoCommandTests(unittest.TestCase):
 
     def test_bad_escape_in_string_does_not_wedge(self) -> None:
         self.assertEqual(self.run_line(b"echo a | awk '{print \"x\\q\"}'"), b"xq\n")
+
+    @mock.patch.object(MatchBudget, "seconds", 0.01)
+    def test_backtracking_pattern_selects_nothing(self) -> None:
+        """The line does match; awk skips it because the search ran out of
+        time instead of blocking the reactor."""
+        subject = b"a" * 22 + b"b"
+        self.assertEqual(self.run_line(b"echo " + subject + b" | awk '/(a|a)*$/'"), b"")
+
+    @mock.patch.object(MatchBudget, "seconds", 0.01)
+    def test_backtracking_field_separator_leaves_one_field(self) -> None:
+        subject = b"a" * 22 + b"b"
+        self.assertEqual(
+            self.run_line(b"echo " + subject + b" | awk -F '(a|a)*$' '{print NF}'"),
+            b"1\n",
+        )
 
     def test_awk_command_005(self) -> None:
         self.proto.lineReceived(b"echo \"test test\" | awk '{ print $1$2 }'\n")
