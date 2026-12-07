@@ -90,6 +90,17 @@ txtcmds_path = txtcmds
 #session_cpu_limit = 10
 
 
+# Text (in characters) one connection may produce by shell expansion before
+# it is disconnected: the values of variables and the output of command
+# substitutions, added up over the whole connection. Without a limit a
+# variable assigned from itself (x=$x$x) doubles with every statement and
+# exhausts the memory of the host. Text the client types is not counted.
+# A value of 0 means no limit.
+#
+# (default: 1048576)
+#session_expansion_limit = 1048576
+
+
 # Maximum file size (in bytes) for downloaded files to be stored in 'download_path'.
 # A value of 0 means no limit. If the file size is known to be too big from the start,
 # the file will not be stored on disk at all.
