@@ -258,6 +258,30 @@ class PsWithoutTerminalTests(unittest.TestCase):
         lsp.makeConnection(transport)
         return out.decode().splitlines()
 
+    def test_channels_of_a_connection_share_its_process_ids(self) -> None:
+        """Two commands of one connection: the same SSH server process, and
+        the second command's processes come after the first's."""
+        server = FakeServer()
+        server.process = [dict(row) for row in PROCESSES]
+        avatar = FakeAvatar(server)
+        seen = []
+        for _ in range(2):
+            out = bytearray()
+            transport = make_exec_transport(CaptureSink())
+            transport.write = out.extend
+            lsp = insults.LoggingServerProtocol(
+                protocol.HoneyPotExecProtocol, avatar, b"ps -ef"
+            )
+            lsp.has_pty = False
+            lsp.makeConnection(transport)
+            rows = {}
+            for line in out.decode().splitlines()[1:]:
+                fields = line.split(None, 7)
+                rows[fields[7]] = int(fields[1])
+            seen.append(rows)
+        self.assertEqual(seen[0][SSHD_NOTTY], seen[1][SSHD_NOTTY])
+        self.assertGreater(seen[1]["bash -c ps -ef"], seen[0][PS_EF])
+
     def test_plain_lists_own_processes_without_a_terminal(self) -> None:
         lines = self.run_line("ps")
         names = [line.split()[3] for line in lines[1:]]
