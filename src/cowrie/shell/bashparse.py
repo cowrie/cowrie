@@ -40,7 +40,9 @@ definitions.
 
 Known deviations from standard bash (none are emulated yet):
 
-* A trailing ``&`` is treated as a literal argument, not a background job.
+* A list ended by ``&`` runs in a subshell like a background job, but to its
+  end before the next command starts; there is no job table (``jobs``,
+  ``fg``, ``wait`` for a job) and no "Done" notice.
 * Brace (``{a,b}`` / ``{1..3}``) and ANSI-C quoting (``$'...'``) are passed
   through literally. Tilde expansion is done (see :meth:`BashParser._tildes`),
   except for the directory stack forms ``~+N`` / ``~-N``.
@@ -455,6 +457,8 @@ class Subshell:
     statements: list[Statement] = field(default_factory=list)
     op: str | None = None
     redirections: Command | None = None
+    # The list a "&" ended ("a && b &"): bash runs it in a subshell as a job.
+    background: bool = False
 
 
 @dataclass
@@ -625,7 +629,7 @@ _RESERVED = frozenset(
 _CLOSERS = frozenset({"then", "elif", "else", "fi", "do", "done", "esac", "}"})
 
 # Tokens that end a statement, and those that end one pipeline stage.
-_STATEMENT_END = frozenset({"SEP", "NEWLINE"})
+_STATEMENT_END = frozenset({"SEP", "NEWLINE", "AMP"})
 _STAGE_END = _STATEMENT_END | {"PIPE"}
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -809,7 +813,7 @@ class BashParser:
         return node.type if isinstance(node, Token) else None
 
     def _is_separator(self, node: Tree[Token] | Token | None) -> bool:
-        return self._token_type(node) in ("SEP", "NEWLINE")
+        return self._token_type(node) in _STATEMENT_END
 
     def _separator_op(self, node: Tree[Token] | Token) -> str:
         """The join operator a separator implies: && / || keep their meaning;
@@ -817,7 +821,7 @@ class BashParser:
         if self._token_type(node) == "SEP":
             assert isinstance(node, Token)
             return str(node.value)
-        return ";"  # NEWLINE
+        return ";"  # NEWLINE, AMP
 
     def _word_literal(self, node: Tree[Token] | Token | None) -> str | None:
         """Return the text of a word that is a single unquoted literal atom, else
@@ -839,8 +843,8 @@ class BashParser:
     def _parse_list(
         self, line: str, cursor: _Cursor, stop: frozenset[str]
     ) -> list[Statement]:
-        """Parse statements separated by ``;`` / newline / ``&&`` / ``||`` until a
-        reserved stop word or the end of input."""
+        """Parse statements separated by ``;`` / newline / ``&`` / ``&&`` /
+        ``||`` until a reserved stop word or the end of input."""
         statements: list[Statement] = []
         pending_op: str | None = None
         seen = False
@@ -851,11 +855,35 @@ class BashParser:
         while True:
             # Consume the separators between statements, tracking the operator
             # that will join the next statement to the previous one.
+            # What ended the last statement: None directly after it, then the
+            # type of the separator read last.
+            ended_by: str | None = None
             while self._is_separator(cursor.peek()):
                 separator = cursor.next()
-                if self._token_type(separator) == "NEWLINE":
+                kind = self._token_type(separator)
+                if kind == "NEWLINE":
                     line_start = len(statements)
                 value = self._separator_op(separator)
+                if kind == "AMP":
+                    value = "&"
+                # A "&" ends the list directly before it, and no other
+                # operator may follow it on the line ("a & ; b", "& a").
+                misplaced = (
+                    (not seen or ended_by is not None)
+                    if kind == "AMP"
+                    else (kind == "SEP" and ended_by == "AMP")
+                )
+                if misplaced:
+                    del statements[line_start:]
+                    statements.append(
+                        SyntaxError_(token=value, lineno=self._node_line(separator))
+                    )
+                    return statements
+                ended_by = kind
+                if kind == "AMP":
+                    line_start = min(line_start, self._background(statements))
+                    pending_op = ";"
+                    continue
                 if value in ("&&", "||"):
                     if not seen:
                         # A leading && / || is a bash syntax error.
@@ -910,6 +938,24 @@ class BashParser:
                 return statements
 
         return statements
+
+    @staticmethod
+    def _background(statements: list[Statement]) -> int:
+        """Wrap the and-or list that ends ``statements`` ("a && b" in
+        "x; a && b &") in a background :class:`Subshell`, as the "&" after it
+        asks, and return the index it now has."""
+        start = len(statements) - 1
+        while start > 0:
+            last = statements[start]
+            if isinstance(last, SyntaxError_) or last.op not in ("&&", "||"):
+                break
+            start -= 1
+        group = statements[start:]
+        first = group[0]
+        assert not isinstance(first, SyntaxError_)
+        op, first.op = first.op, None
+        statements[start:] = [Subshell(statements=group, op=op, background=True)]
+        return start
 
     def _parse_statement(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
         """One statement: a command, or a pipeline of commands joined by ``|``.

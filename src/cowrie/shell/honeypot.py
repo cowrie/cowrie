@@ -142,6 +142,8 @@ class HoneyPotShell:
         # that user's home. cwd and user are this shell's own from here on: a
         # cd or su inside a substitution or nested script shell never changes
         # the parent's.
+        # How many background jobs ("a &") this shell has started.
+        self.jobs: int = 0
         if protocol.cmdstack:
             parent = protocol.cmdstack[-1]
             self.environ: dict[str, str] = copy.copy(parent.environ)
@@ -1065,9 +1067,8 @@ class HoneyPotShell:
         the shell terminates once the command finishes. exec's own options do
         not change what runs (``-a NAME`` supplies argv[0], ``-c`` cleans the
         environment, ``-l`` makes it a login shell), so they are dropped. A
-        backgrounded (``&``) command runs in a subshell, so ``exec`` there
-        never replaces this shell; a bare ``exec`` (possibly with only
-        redirections) runs no command and the shell survives it.
+        bare ``exec`` (possibly with only redirections) runs no command and
+        the shell survives it.
         """
         if not tokens or tokens[0] != "exec":
             return False, False
@@ -1078,8 +1079,7 @@ class HoneyPotShell:
                 break
             if "a" in opt and tokens:
                 tokens.pop(0)
-        replaces = bool(tokens) and tokens[-1] != "&"
-        return True, replaces
+        return True, bool(tokens)
 
     def runCommand(self):
         # A pending break / continue: drop the rest of the current loop body up
@@ -1196,6 +1196,12 @@ class HoneyPotShell:
         exit inside it does not reach this shell. It inherits this shell's fd
         table, so it writes where this shell writes (terminal, file, or the
         shared capture sink)."""
+        if command.background:
+            # An interactive bash names the job and its process ID.
+            self.jobs += 1
+            if self.interactive:
+                notice = f"[{self.jobs}] {self.protocol.next_pid()}\n"
+                self._write_shell_error(notice.encode())
         stdin, self.stdin = self.stdin, None
         self.run_child(
             command.statements,
@@ -1203,13 +1209,14 @@ class HoneyPotShell:
             capture_buf=self._capture,
             stdin=stdin,
             inherits_stdin=True,
-        ).addCallback(self._child_finished)
+        ).addCallback(self._child_finished, command.background)
 
-    def _child_finished(self, child: HoneyPotShell) -> None:
+    def _child_finished(self, child: HoneyPotShell, background: bool = False) -> None:
         """A "(...)" group's child shell is done: take its status and carry on.
         Its output went straight to this shell's fds (terminal, file or the
-        shared capture sink), so there is nothing to fold in here."""
-        self.last_exit_code = child.last_exit_code
+        shared capture sink), so there is nothing to fold in here. Starting a
+        background job ("a &") succeeds whatever the job does."""
+        self.last_exit_code = 0 if background else child.last_exit_code
         self._advance()
 
     def _run_redirected(self, command: Statement, redirections: Command) -> None:
