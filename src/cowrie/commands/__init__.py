@@ -40,6 +40,7 @@ command_modules = [
     "id",
     "ifconfig",
     "iptables",
+    "kill",
     "last",
     "locate",
     "ls",

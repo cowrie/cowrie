@@ -117,6 +117,81 @@ def split_list(text: str) -> list[str]:
     return [item for item in text.replace(",", " ").split() if item]
 
 
+def terminal_of(command: HoneyPotCommand) -> str:
+    """The terminal of a command's session, "?" for a command without one."""
+    if getattr(command.protocol.terminal, "has_pty", True):
+        return "pts/0"
+    return "?"
+
+
+def parent_of(row: dict[str, Any]) -> int:
+    """The parent of a listed process. The list does not name it: a kernel
+    thread belongs to kthreadd, a service to the first process."""
+    name = str(row.get("COMMAND", "")).strip()
+    if int(row["PID"]) == 1 or name == "[kthreadd]":
+        return 0
+    if name.startswith("[") and name.endswith("]"):
+        return 2
+    return 1
+
+
+def machine_processes(
+    command: HoneyPotCommand, own: str | None = None
+) -> list[dict[str, Any]]:
+    """Every process of the machine as ``command`` sees it: the operator's
+    process list, then the SSH server process of this connection, the login
+    shell and the command itself. ``own`` is the command line of the command;
+    None for a shell builtin, which is no process of its own. The processes of
+    the session carry the key SESSION."""
+    protocol = command.protocol
+    listed = getattr(protocol.user.server, "process", None)
+    rows = [dict(row) for row in (listed or FALLBACK_PROCESSES)]
+    listener = next(
+        (
+            int(row["PID"])
+            for row in rows
+            if "sshd" in comm_of(str(row.get("COMMAND", "")))
+        ),
+        1,
+    )
+    for row in rows:
+        row.setdefault("PPID", parent_of(row))
+
+    user = str(command.user["username"])
+    tty = terminal_of(command)
+    shell = protocol.cmdstack[0] if protocol.cmdstack else command.shell
+    shell_pid = int(getattr(shell, "pid", command.ppid))
+    sshd_pid = int(getattr(shell, "ppid", shell_pid - 1))
+    started = time.strftime("%H:%M")
+    execcmd = getattr(protocol, "execcmd", None)
+    login = "-bash" if execcmd is None else f"bash -c {execcmd}"
+    where = "notty" if tty == "?" else tty
+    session = [
+        (sshd_pid, listener, "root", "?", "Ss", 14904, 8960, f"sshd: {user}@{where}"),
+        (shell_pid, sshd_pid, user, tty, "Ss", 8168, 4864, login),
+    ]  # fmt: skip
+    if own is not None:
+        running = "R+" if tty != "?" else "R"
+        session.append((command.pid, command.ppid, user, tty, running, 8108, 4344, own))
+    for pid, ppid, owner, terminal, stat, vsz, rss, line in session:
+        rows.append(
+            {
+                "PID": pid,
+                "PPID": ppid,
+                "USER": owner,
+                "TTY": terminal,
+                "STAT": stat,
+                "VSZ": vsz * 1024,
+                "RSS": rss * 1024,
+                "MEM": 0.1,
+                "START": started,
+                "COMMAND": line,
+                "SESSION": True,
+            }
+        )
+    return rows
+
+
 class Command_ps(HoneyPotCommand):
     def call(self) -> None:
         self.everyone = False  # -e, -A: every process
@@ -291,68 +366,10 @@ class Command_ps(HoneyPotCommand):
     # -- data -----------------------------------------------------------------
 
     def tty(self) -> str:
-        """The terminal of this session, "?" for a command without one."""
-        if getattr(self.protocol.terminal, "has_pty", True):
-            return "pts/0"
-        return "?"
+        return terminal_of(self)
 
     def processes(self) -> list[dict[str, Any]]:
-        """Every process of the machine: the operator's process list, then the
-        SSH server process of this connection, the login shell and this ps."""
-        listed = getattr(self.protocol.user.server, "process", None)
-        rows = [dict(row) for row in (listed or FALLBACK_PROCESSES)]
-        listener = next(
-            (
-                int(row["PID"])
-                for row in rows
-                if "sshd" in comm_of(str(row.get("COMMAND", "")))
-            ),
-            1,
-        )
-        for row in rows:
-            row.setdefault("PPID", self.parent_of(row))
-
-        user = str(self.user["username"])
-        tty = self.tty()
-        shell = self.protocol.cmdstack[0] if self.protocol.cmdstack else self.shell
-        shell_pid = int(getattr(shell, "pid", self.ppid))
-        sshd_pid = int(getattr(shell, "ppid", shell_pid - 1))
-        started = time.strftime("%H:%M")
-        execcmd = getattr(self.protocol, "execcmd", None)
-        login = "-bash" if execcmd is None else f"bash -c {execcmd}"
-        where = "notty" if tty == "?" else tty
-        session = [
-            (sshd_pid, listener, "root", "?", "Ss", 14904, 8960, f"sshd: {user}@{where}"),
-            (shell_pid, sshd_pid, user, tty, "Ss", 8168, 4864, login),
-            (self.pid, self.ppid, user, tty, "R+" if tty != "?" else "R", 8108, 4344, " ".join(["ps", *self.args])),
-        ]  # fmt: skip
-        for pid, ppid, owner, terminal, stat, vsz, rss, command in session:
-            rows.append(
-                {
-                    "PID": pid,
-                    "PPID": ppid,
-                    "USER": owner,
-                    "TTY": terminal,
-                    "STAT": stat,
-                    "VSZ": vsz * 1024,
-                    "RSS": rss * 1024,
-                    "MEM": 0.1,
-                    "START": started,
-                    "COMMAND": command,
-                }
-            )
-        return rows
-
-    @staticmethod
-    def parent_of(row: dict[str, Any]) -> int:
-        """The parent of a listed process. The list does not name it: a
-        kernel thread belongs to kthreadd, a service to the first process."""
-        command = str(row.get("COMMAND", "")).strip()
-        if int(row["PID"]) == 1 or command == "[kthreadd]":
-            return 0
-        if command.startswith("[") and command.endswith("]"):
-            return 2
-        return 1
+        return machine_processes(self, " ".join(["ps", *self.args]))
 
     def select(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         user = str(self.user["username"])
