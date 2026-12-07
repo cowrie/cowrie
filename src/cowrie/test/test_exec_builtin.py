@@ -80,18 +80,18 @@ class ExecInteractiveTests(unittest.TestCase):
         self.assertEqual(self.run_line(b"echo $?"), b"127\n")
 
     def test_exec_backgrounded_keeps_shell(self) -> None:
-        # `exec cmd &` replaces a backgrounded subshell, not this shell. The
-        # parser passes a trailing `&` through as a literal argument.
+        # `exec cmd &` replaces a backgrounded subshell, not this shell.
         shell = self.proto.cmdstack[0]
-        self.assertEqual(self.run_line(b"exec echo hi &"), b"hi &\n")
+        self.assertRegex(self.run_line(b"exec echo hi &"), rb"^\[1\] \d+\nhi\n$")
         self.assertIn(shell, self.proto.cmdstack)
 
     def test_exec_backgrounded_not_found_keeps_shell(self) -> None:
+        # Starting the job succeeds; the failed exec is the job's own status.
         shell = self.proto.cmdstack[0]
         out = self.run_line(b"exec nosuchcmd &")
-        self.assertEqual(out, b"-bash: exec: nosuchcmd: not found\n")
+        self.assertRegex(out, rb"^\[1\] \d+\n-bash: exec: nosuchcmd: not found\n$")
         self.assertIn(shell, self.proto.cmdstack)
-        self.assertEqual(self.run_line(b"echo $?"), b"127\n")
+        self.assertEqual(self.run_line(b"echo $?"), b"0\n")
 
     def test_exec_in_pipeline_keeps_shell(self) -> None:
         # A pipeline stage runs in a subshell, so `exec` there does not
