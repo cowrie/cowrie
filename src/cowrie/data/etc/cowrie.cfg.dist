@@ -676,6 +676,8 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 # file run as a script (for example an HTML error page fetched from a dead
 # payload URL) can hang the process. Longer input is refused: a script file
 # with "cannot execute binary file", a command line with a syntax error.
+# The limit applies to the text the parser sees: here-document bodies
+# (cat <<EOF ... EOF) are not counted, only max_heredoc_size limits them.
 # (default: 16384)
 #max_input_size = 16384
 

@@ -12,9 +12,10 @@ A single pass over shell input, run before the Lark grammar in
 * Here-documents. The body of ``cat <<EOF`` is whatever follows the next
   newline up to a line holding the delimiter, which depends on an earlier
   word (issue #40597 is why the grammar keeps every construct unambiguous).
-  The scanner lifts each body out into a :class:`HereDoc`, leaving an empty
-  line in its place so line numbers are unchanged, and records the cuts so
-  a span of the stripped text can be mapped back onto the original.
+  The scanner lifts each body out into a :class:`HereDoc`, together with its
+  lines, and records the cuts so a span of the stripped text can be mapped
+  back onto the original, and the lines removed so a line of the stripped
+  text can be mapped back onto its line number in the original.
 * Incomplete input. A shell reading line by line must know whether the text
   so far still has an open quote, ``$(``, ``${``, backtick, a trailing
   backslash or an unfinished heredoc body before it asks the grammar, which
@@ -57,6 +58,9 @@ class HereDoc:
     line of the ``<<`` operator, for the warning bash prints when
     ``terminated`` is False (EOF came before the delimiter). ``fd`` is the
     descriptor the operator names (``3<<EOF``), filled in by the parser.
+    ``strip_tabs`` is True for ``<<-``, whose delimiter line may be indented
+    with tabs; a shell reading the body line by line needs it to recognise
+    the end of the body without scanning the whole text again.
     """
 
     body: str
@@ -65,6 +69,7 @@ class HereDoc:
     lineno: int
     fd: int = 0
     terminated: bool = True
+    strip_tabs: bool = False
 
 
 @dataclass
@@ -72,9 +77,15 @@ class ScanResult:
     """What :func:`scan` found.
 
     ``stripped`` is the input with every heredoc body and delimiter line
-    replaced by an empty line; ``heredocs`` maps the position of each ``<<``
-    in it to its body; ``cuts`` lists ``(stripped_pos, removed)``: ``removed``
-    characters of the original were dropped just before ``stripped_pos``.
+    removed, newlines included (a run of blank lines costs the grammar as
+    much as the same number of characters of text, and a body can be
+    large); ``heredocs`` maps the position of each ``<<`` in it to its
+    body; ``cuts`` lists ``(stripped_pos, removed)``: ``removed`` characters
+    of the original were dropped just before ``stripped_pos``;
+    ``line_gaps`` lists ``(stripped_line, removed)``: from ``stripped_line``
+    (1-based) on, ``removed`` lines of the original have been dropped before
+    that line, so its line in the original is ``stripped_line + removed``
+    (the last entry whose ``stripped_line`` is not past it applies).
     ``incomplete`` is None, or what the input still needs: the closer of an
     open ``"``, ``'``, ````` (reported as that character), ``$(`` (``)``) or
     ``${`` (``}``); ``(`` for an open subshell, which bash reports like an
@@ -88,6 +99,7 @@ class ScanResult:
     stripped: str
     heredocs: dict[int, HereDoc] = field(default_factory=dict)
     cuts: list[tuple[int, int]] = field(default_factory=list)
+    line_gaps: list[tuple[int, int]] = field(default_factory=list)
     incomplete: str | None = None
     incomplete_line: int = 0
     truncated: bool = False
@@ -115,6 +127,8 @@ class _Scanner:
         self.pending: list[_Pending] = []
         self.heredocs: dict[int, HereDoc] = {}
         self.cuts: list[tuple[int, int]] = []
+        self.line_gaps: list[tuple[int, int]] = []
+        self.lines_removed = 0  # lines of bodies and delimiters cut so far
         self.pieces: list[str] = []  # the stripped text, in order
         self.kept_from = 0  # start of the original text not yet copied out
         self.removed = 0  # characters cut so far: stripped pos = pos - removed
@@ -141,6 +155,7 @@ class _Scanner:
                 delimiter=spec.delimiter,
                 lineno=spec.lineno,
                 terminated=False,
+                strip_tabs=spec.strip_tabs,
             )
         self.pending.clear()
 
@@ -167,6 +182,7 @@ class _Scanner:
             stripped="".join(self.pieces),
             heredocs=self.heredocs,
             cuts=self.cuts,
+            line_gaps=self.line_gaps,
             incomplete=incomplete,
             incomplete_line=incomplete_line,
             truncated=self.truncated,
@@ -365,6 +381,7 @@ class _Scanner:
             lines: list[str] = []
             size = 0
             terminated = False
+            consumed = 0
             while self.i < n:
                 start = self.i
                 end = text.find("\n", start)
@@ -374,9 +391,10 @@ class _Scanner:
                 line = text[start:end]
                 if spec.strip_tabs:
                     line = line.lstrip("\t")
-                # The line goes, its newline stays: line numbers are unchanged.
-                self._cut(start, end)
+                # The line goes, newline and all; line_gaps keeps the count.
                 self.i = end + 1 if has_newline else n
+                self._cut(start, self.i)
+                consumed += 1
                 if has_newline:
                     self.line += 1
                 if line == spec.delimiter:
@@ -387,12 +405,18 @@ class _Scanner:
                     size += len(line) + 1
                 else:
                     self.truncated = True
+            if consumed:
+                self.lines_removed += consumed
+                self.line_gaps.append(
+                    (self.line - self.lines_removed, self.lines_removed)
+                )
             self.heredocs[spec.pos] = HereDoc(
                 body="".join(lines),
                 expand=spec.expand,
                 delimiter=spec.delimiter,
                 lineno=spec.lineno,
                 terminated=terminated,
+                strip_tabs=spec.strip_tabs,
             )
         self.pending.clear()
 

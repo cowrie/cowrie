@@ -43,7 +43,8 @@ from cowrie.shell.bashparse import (
     Subshell,
     SyntaxError_,
     WhileClause,
-    max_input_size,
+    exceeds_input_limit,
+    max_heredoc_size,
 )
 from cowrie.shell.parser import CommandParser
 from cowrie.shell.pipe import (
@@ -212,6 +213,15 @@ class HoneyPotShell:
         # ``reads_stdin`` shell has closed.
         self._pending: list[str] = []
         self._lines_fed: int = 0
+        # While a here-document body is being read, the here-documents whose
+        # delimiter is still awaited (in order), the characters of the
+        # current body kept so far, and the body lines dropped past
+        # max_heredoc_size. Nothing inside a body can change what the
+        # parser makes of the input, so such lines are only buffered until
+        # the delimiter line arrives (see _buffer_heredoc_line).
+        self._heredoc_wait: list[HereDoc] = []
+        self._heredoc_size: int = 0
+        self._heredoc_dropped: int = 0
         self.stdin_eof: bool = False
         # Child-shell state (see run_child): a pipeline stage, a "(...)" group
         # or a $(...) substitution runs in its own shell, as a forked child.
@@ -433,6 +443,10 @@ class HoneyPotShell:
             "cowrie.command.input", "CMD: %(input)s", input=line
         )
         if self.interactive or self.reads_stdin:
+            if self._heredoc_wait and self._buffer_heredoc_line(line):
+                if run:
+                    self.showPrompt()
+                return
             self._pending.append(line)
             text = self._pending_text()
             first_line = self._lines_fed + 1
@@ -443,7 +457,9 @@ class HoneyPotShell:
                     self._advance()
                 return
             statements = self.bashparser.parse(text, first_line=first_line)
-            if self._incomplete(statements):
+            incomplete = self._incomplete(statements)
+            if incomplete:
+                self._await_heredocs(incomplete)
                 if run:
                     self.showPrompt()
                 return
@@ -459,6 +475,50 @@ class HoneyPotShell:
         self._queue_statements(queued, text, first_line)
         if run:
             self._advance()
+
+    def _await_heredocs(self, incomplete: SyntaxError_) -> None:
+        """Note, after a parse that came back incomplete, which here-document
+        delimiters it is waiting for: none unless the input ended inside a
+        body."""
+        self._heredoc_size = 0
+        if incomplete.opener == "heredoc":
+            self._heredoc_wait = list(incomplete.heredocs)
+        else:
+            self._heredoc_wait = []
+
+    def _buffer_heredoc_line(self, line: str) -> bool:
+        """Take a line that arrives while a here-document body is open.
+
+        Parsing the whole buffer again for every line of a body costs more
+        with each line (the body's lines stay in the parsed text as empty
+        ones), so a large payload pasted into ``base64 -d << EOF`` would block
+        the reactor for minutes. A body line cannot change the parse; only
+        the delimiter line, found by the scanner's own rule (the whole
+        line, after leading tabs for ``<<-``), can. So lines are only stored
+        until then, and the buffer is parsed once when the last awaited
+        delimiter arrives (returns False: the caller parses). Past
+        max_heredoc_size body lines are dropped, as the scanner would drop
+        them, so the buffer stays bounded; the input was logged already.
+        """
+        awaited = self._heredoc_wait[0]
+        candidate = line.lstrip("\t") if awaited.strip_tabs else line
+        if candidate == awaited.delimiter:
+            del self._heredoc_wait[0]
+            self._heredoc_size = 0
+            if not self._heredoc_wait:
+                return False
+        elif self._heredoc_size + len(line) + 1 > max_heredoc_size():
+            if not self._heredoc_dropped:
+                self._log.info(
+                    "here-document body truncated to {limit} characters",
+                    limit=max_heredoc_size(),
+                )
+            self._heredoc_dropped += 1
+            return True
+        else:
+            self._heredoc_size += len(line) + 1
+        self._pending.append(line)
+        return True
 
     @staticmethod
     def _incomplete(statements: list[Statement]) -> SyntaxError_ | None:
@@ -476,14 +536,20 @@ class HoneyPotShell:
 
     def _discard_pending(self) -> None:
         """Forget the buffered lines, counting them as consumed."""
-        self._lines_fed += len(self._pending)
+        self._lines_fed += len(self._pending) + self._heredoc_dropped
         self._pending.clear()
+        self._heredoc_wait = []
+        self._heredoc_size = 0
+        self._heredoc_dropped = 0
 
     def _flush_pending(self) -> None:
         """Stdin ended inside a construct: run the buffered lines as they
         stand, reporting the unexpected end of file as bash does."""
         text = self._pending_text()
         first_line = self._lines_fed + 1
+        if self._reject_oversized(text[:-1]):
+            self._discard_pending()
+            return
         statements = self.bashparser.parse(text, first_line=first_line)
         self._discard_pending()
         self._queue_statements(
@@ -537,11 +603,13 @@ class HoneyPotShell:
         )
 
     def _reject_oversized(self, line: str) -> bool:
-        """Refuse a line longer than max_input_size before it reaches the
-        parser, reporting it like a syntax error. The input is still
-        dispatched as a cowrie.command.input event: what the attacker sent
-        is worth logging even when it is not worth parsing."""
-        if len(line) <= max_input_size():
+        """Refuse input longer than max_input_size before it reaches the
+        parser, reporting it like a syntax error. Here-document bodies do
+        not count, as the grammar never sees them (see exceeds_input_limit).
+        The input is still dispatched as a cowrie.command.input event: what
+        the attacker sent is worth logging even when it is not worth
+        parsing."""
+        if not exceeds_input_limit(line):
             return False
         self._report_syntax_error(SyntaxError_(token=""))
         return True
