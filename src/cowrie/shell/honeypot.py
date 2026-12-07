@@ -932,7 +932,7 @@ class HoneyPotShell:
         word = " ".join(tokens)
         for patterns, body in node.items:
             for pattern in patterns:
-                if fnmatch.fnmatchcase(word, self._strip_quotes(pattern)):
+                if fnmatch.fnmatchcase(word, self._case_pattern(pattern)):
                     # A matched body's status is its last command, or 0 when the
                     # body is empty; the prior command's status must not leak.
                     if not body:
@@ -945,13 +945,45 @@ class HoneyPotShell:
         self._advance()
 
     @staticmethod
-    def _strip_quotes(pattern: str) -> str:
-        """Drop a single pair of surrounding quotes from a case pattern so a
-        quoted literal like ``'x86_64'`` matches; glob metacharacters in an
-        unquoted pattern are left untouched for fnmatch."""
-        if len(pattern) >= 2 and pattern[0] == pattern[-1] and pattern[0] in "\"'":
-            return pattern[1:-1]
-        return pattern
+    def _case_pattern(pattern: str) -> str:
+        """The fnmatch pattern for a case pattern as it was written. Text in
+        single or double quotes or after a backslash matches literally, as in
+        ``'x86_64'``, ``'status':*`` or ``*"/proc/"*``; glob metacharacters
+        outside quotes are left untouched for fnmatch."""
+        out: list[str] = []
+        quote = ""
+        index = 0
+        while index < len(pattern):
+            text, quote, index = HoneyPotShell._case_pattern_step(pattern, index, quote)
+            out.append(text)
+        return "".join(out)
+
+    @staticmethod
+    def _case_pattern_step(
+        pattern: str, index: int, quote: str
+    ) -> tuple[str, str, int]:
+        """Read the character at ``index`` of a case pattern while ``quote``
+        is open: the fnmatch text it adds, the quote open after it and the
+        index of the next character to read."""
+        char = pattern[index]
+        if char == quote:
+            return "", "", index + 1
+        if quote == "'":
+            return HoneyPotShell._case_literal(char), quote, index + 1
+        following = pattern[index + 1 : index + 2]
+        # Inside double quotes a backslash only escapes " \ $ and `.
+        if char == "\\" and following and (not quote or following in '"\\$`'):
+            return HoneyPotShell._case_literal(following), quote, index + 2
+        if quote:
+            return HoneyPotShell._case_literal(char), quote, index + 1
+        if char in "'\"":
+            return "", char, index + 1
+        return char, quote, index + 1
+
+    @staticmethod
+    def _case_literal(char: str) -> str:
+        """``char`` as an fnmatch pattern that matches only itself."""
+        return f"[{char}]" if char in "*?[" else char
 
     def set_positional_params(self, args: list[str]) -> None:
         """Bind $1.. , $#, $@ and $* to ``args``."""
