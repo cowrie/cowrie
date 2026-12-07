@@ -81,7 +81,7 @@ s3 = ["botocore"]
 slack = ["slackclient"]
 dev = [
 "build==1.6.1",
-"coverage==7.17.4",
+"coverage==7.18.0",
 "mypy-extensions==1.2.0; platform_python_implementation=='CPython'",
 "mypy-zope==1.0.17; platform_python_implementation=='CPython'",
 "mypy==2.4.1; platform_python_implementation=='CPython'",
