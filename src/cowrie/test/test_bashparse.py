@@ -47,6 +47,9 @@ class FakeContext:
     def get_pid(self) -> str:
         return "4242"
 
+    def charge_expansion(self, size: int) -> None:
+        pass
+
     def command_substitution(self, source: str) -> Deferred[str]:
         self.substitutions.append(source)
         # Echo back a marker so tests can assert the captured source text.

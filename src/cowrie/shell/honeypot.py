@@ -36,7 +36,6 @@ from cowrie.shell.bashparse import (
     BraceGroup,
     CaseClause,
     Command,
-    ExpansionTooLarge,
     ForClause,
     FunctionDef,
     IfClause,
@@ -90,6 +89,11 @@ def _single_line(command: str) -> str:
     way the event lines around it are.
     """
     return printable(command)
+
+
+class ExpansionLimitReached(Exception):
+    """The connection's expansion allowance is used up: the expansion under
+    way stops, and with it the statement it belongs to."""
 
 
 class LoopSignal(enum.Enum):
@@ -387,6 +391,14 @@ class HoneyPotShell:
     def get_pid(self) -> str:
         """Return $$ -- this shell's process ID as a string."""
         return str(self.shell_pid)
+
+    def charge_expansion(self, size: int) -> None:
+        """Count ``size`` characters of expansion against the connection's
+        allowance; raise :class:`ExpansionLimitReached` once it is used up."""
+        allowance = self.protocol.user.server.expansion
+        allowance.charge(size)
+        if allowance.spent():
+            raise ExpansionLimitReached
 
     @property
     def captured(self) -> bytes:
@@ -798,8 +810,14 @@ class HoneyPotShell:
 
         A rejected ``$((...))`` is the user's error, not ours: it is reported
         the way bash reports it, and only that statement fails (bash also
-        discards the rest of the line)."""
-        if failure.check(ArithmeticExpansionError, ExpansionTooLarge):
+        discards the rest of the line).
+
+        A connection whose expansions used up its allowance is ended; the
+        rest of the queue does not run."""
+        if failure.check(ExpansionLimitReached):
+            self.protocol.end_over_limit("expansion")
+            return
+        if failure.check(ArithmeticExpansionError):
             self._write_shell_error(f"{self.error_prefix()}{failure.value}\n".encode())
         else:
             self._log.failure("shell statement failed", failure=failure)

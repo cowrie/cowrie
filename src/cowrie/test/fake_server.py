@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from cowrie.shell import fs
-from cowrie.shell.server import CpuAllowance
+from cowrie.shell.server import CpuAllowance, ExpansionAllowance
 
 
 class FakeServer:
@@ -22,6 +22,7 @@ class FakeServer:
 
         self.fs = fs.HoneyPotFilesystem("arch", "/root")
         self.cpu = CpuAllowance()
+        self.expansion = ExpansionAllowance()
         self.process = None
 
     def initFileSystem(self, home: str) -> None:

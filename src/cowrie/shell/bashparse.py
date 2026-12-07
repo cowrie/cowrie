@@ -308,22 +308,6 @@ class ParseTimeoutError(Exception):
     """Raised when a shell parse exceeds ``parse_timeout_seconds``."""
 
 
-# Most characters the expansions in one command's words may produce together:
-# variables, command substitutions and arithmetic. A variable can refer to
-# itself, so without a bound a line of `x=$x$x` statements doubles a value
-# until the process runs out of memory. Literal text is bounded by the input
-# limits already.
-MAX_EXPANSION_SIZE = 1 << 20
-
-
-class ExpansionTooLarge(Exception):
-    """A command's expansions passed ``MAX_EXPANSION_SIZE``. The message is
-    the one bash prints when it cannot allocate the result."""
-
-    def __init__(self, size: int) -> None:
-        super().__init__(f"xmalloc: cannot allocate {size} bytes")
-
-
 def parse_timeout_seconds() -> float:
     """Maximum wall-clock time for one shell parse; zero disables the limit."""
     return CowrieConfig.getfloat("shell", "parse_timeout_seconds", fallback=10.0)
@@ -399,6 +383,11 @@ class ShellContext(Protocol):
         """The directory a tilde-prefix names: ``""`` for ``~`` (the home
         directory), ``"+"`` and ``"-"`` for the current and previous working
         directory, or a login name. None leaves the word as written."""
+        ...
+
+    def charge_expansion(self, size: int) -> None:
+        """Count ``size`` characters an expansion produced. The shell may
+        raise to stop the evaluation when it has produced too much."""
         ...
 
 
@@ -684,9 +673,6 @@ class BashParser:
         # of their "<<" in the stripped text.
         self._line_offset = 0
         self._heredocs: dict[int, HereDoc] = {}
-        # Characters the expansions of the command being evaluated have
-        # produced so far (see MAX_EXPANSION_SIZE).
-        self._expanded = 0
 
     # -- public API ---------------------------------------------------------
 
@@ -1413,7 +1399,6 @@ class BashParser:
         here-string's word with a newline appended, become a
         :class:`HereDocBody` token carrying the fd it feeds.
         """
-        self._expanded = 0
         tokens: list[str] = []
         leading = True  # still in the NAME=value words before the command
         declaration = False
@@ -1489,37 +1474,9 @@ class BashParser:
                         parts.append(str(part.value))
                 else:  # HD_TEXT, BARE_DOLLAR
                     parts.append(str(part.value))
-            elif part.data == "dollar_var" or part.data == "dollar_brace":
-                parts.append(self._charge(self._expand_embedded(part)))
-            elif part.data == "param_op":
-                parts.append(self._charge(self._expand_param_op(part)))
-            elif part.data == "arith":
-                parts.append(self._charge(await self._eval_arith(part)))
-            elif part.data == "cmdsub":
-                parts.append(
-                    self._charge(
-                        await self.context.command_substitution(
-                            self._group_source(text, part)
-                        )
-                    )
-                )
-            elif part.data == "backtick":
-                parts.append(
-                    self._charge(
-                        await self.context.command_substitution(
-                            self._backtick_source(text, part)
-                        )
-                    )
-                )
+            else:
+                parts.append(await self._eval_expansion(text, part))
         return "".join(parts)
-
-    def _charge(self, text: str) -> str:
-        """Count an expansion's result toward MAX_EXPANSION_SIZE before it
-        is joined to anything, and pass it through."""
-        self._expanded += len(text)
-        if self._expanded > MAX_EXPANSION_SIZE:
-            raise ExpansionTooLarge(self._expanded)
-        return text
 
     @staticmethod
     def _is_assignment(word: Tree[Token]) -> bool:
@@ -1567,10 +1524,7 @@ class BashParser:
                     pieces.append((segment, False))
                 continue
             unquoted = isinstance(atom, Tree) and atom.data in _UNQUOTED_EXPANSIONS
-            text = await self._eval_atom(line, atom)
-            if unquoted:
-                self._charge(text)
-            pieces.append((text, unquoted))
+            pieces.append((await self._eval_atom(line, atom), unquoted))
         if not split:
             if all(piece is not None and piece[1] and not piece[0] for piece in pieces):
                 return []
@@ -1659,21 +1613,37 @@ class BashParser:
 
         if atom.data == "sq":
             return self._leaf_value(atom)[1:-1]  # strip surrounding quotes
-        if atom.data == "dollar_var" or atom.data == "dollar_brace":
-            return self._expand_embedded(atom)
-        if atom.data == "param_op":
-            return self._expand_param_op(atom)
-        if atom.data == "arith":
-            return await self._eval_arith(atom)
-        if atom.data == "cmdsub":
-            return await self.context.command_substitution(
-                self._group_source(line, atom)
+        return await self._eval_expansion(line, atom)
+
+    async def _eval_expansion(self, source: str, node: Tree[Token]) -> str:
+        """Expand one ``$``-expansion or backtick substitution found in
+        ``source`` -- unquoted, inside double quotes or in a here-document
+        body -- and report the size of its result to the shell."""
+        if node.data == "dollar_var" or node.data == "dollar_brace":
+            return self._charge(self._expand_embedded(node))
+        if node.data == "param_op":
+            return self._charge(self._expand_param_op(node))
+        if node.data == "arith":
+            return self._charge(await self._eval_arith(node))
+        if node.data == "cmdsub":
+            return self._charge(
+                await self.context.command_substitution(
+                    self._group_source(source, node)
+                )
             )
-        if atom.data == "backtick":
-            return await self.context.command_substitution(
-                self._backtick_source(line, atom)
+        if node.data == "backtick":
+            return self._charge(
+                await self.context.command_substitution(
+                    self._backtick_source(source, node)
+                )
             )
         return ""
+
+    def _charge(self, text: str) -> str:
+        """Report the size of an expansion's result to the shell and return
+        the result."""
+        self.context.charge_expansion(len(text))
+        return text
 
     async def _eval_dquoted(self, line: str, dq: Tree[Token]) -> list[str]:
         """Evaluate a double-quoted string to its segments.
@@ -1690,16 +1660,12 @@ class BashParser:
             if isinstance(part, Tree) and self._is_at(part):
                 params = self._positional_params()
                 if params:
-                    for param in params:
-                        self._charge(param)
+                    self._charge("".join(params))
                     segments[-1] += params[0]
                     segments.extend(params[1:])
                 continue
             only_at = False
-            text = await self._eval_dquoted_part(line, part)
-            if isinstance(part, Tree):
-                self._charge(text)
-            segments[-1] += text
+            segments[-1] += await self._eval_dquoted_part(line, part)
         if only_at and dq.children and not self._positional_params():
             return []
         return segments
@@ -1711,21 +1677,7 @@ class BashParser:
             if part.type == "DQ_ESC":
                 return self._unescape_dq(part.value)
             return ""
-        if part.data == "dollar_var" or part.data == "dollar_brace":
-            return self._expand_embedded(part)
-        if part.data == "param_op":
-            return self._expand_param_op(part)
-        if part.data == "arith":
-            return await self._eval_arith(part)
-        if part.data == "cmdsub":
-            return await self.context.command_substitution(
-                self._group_source(line, part)
-            )
-        if part.data == "backtick":
-            return await self.context.command_substitution(
-                self._backtick_source(line, part)
-            )
-        return ""
+        return await self._eval_expansion(line, part)
 
     async def _eval_arith(self, node: Tree[Token]) -> str:
         """Evaluate a ``$((...))``: expand the ``$name`` references and

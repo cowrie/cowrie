@@ -155,7 +155,9 @@ class Command_printf(HoneyPotCommand):
         except _Stop:
             pass
         if var is not None:
-            self.environ[var] = out.decode("utf-8", errors="replace")
+            value = out.decode("utf-8", errors="replace")
+            self.protocol.user.server.expansion.charge(len(value))
+            self.environ[var] = value
         else:
             self.writeBytes(bytes(out))
         self.exit_code = self.status
