@@ -38,6 +38,7 @@ command_modules = [
     "headtail",
     "ifconfig",
     "iptables",
+    "kill",
     "last",
     "locate",
     "ls",

@@ -322,10 +322,6 @@ class Command_nop(HoneyPotCommand):
 commands["umask"] = Command_nop
 commands["alias"] = Command_nop
 commands["jobs"] = Command_nop
-commands["kill"] = Command_nop
-commands["/bin/kill"] = Command_nop
-commands["/bin/pkill"] = Command_nop
-commands["/bin/killall"] = Command_nop
 commands["/bin/killall5"] = Command_nop
 commands["/bin/chown"] = Command_nop
 commands["chown"] = Command_nop
