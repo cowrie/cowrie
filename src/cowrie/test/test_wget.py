@@ -130,6 +130,33 @@ class WgetArtifactCleanupTests(unittest.TestCase):
 
         self.assertIn(b"Connection timed out", b"".join(writes))
 
+    def test_quiet_reports_no_failed_transfer(self) -> None:
+        # GNU wget prints nothing with -q, also when the transfer fails; the
+        # exit status alone tells. Seen on a sensor: `wget -qO /tmp/.a URL`
+        # against a server that did not answer printed "cancel failed:
+        # Operation timed out." into the session.
+        for failure in (
+            error.ConnectingCancelledError(None),
+            error.TCPTimedOutError(),
+            error.ConnectionDone(),
+            error.DNSLookupError(),
+        ):
+            cmd = Command_wget.__new__(Command_wget)
+            cmd.protocol = self.proto
+            writes: list[bytes] = []
+            cmd.errorWritefn = lambda data, writes=writes: writes.append(data)  # type: ignore[misc]
+            cmd.exit = lambda code=None: None  # type: ignore[method-assign]
+            cmd.url = b"http://192.0.2.1:8090/file"
+            cmd.host = "192.0.2.1"
+            cmd.port = 8090
+            cmd.quiet = True
+            cmd.artifact = Artifact("wget-download")
+
+            cmd.error(Failure(failure))
+
+            self.assertEqual(writes, [], type(failure).__name__)
+            self.assertEqual(cmd.exit_code, 1)
+
     def test_ended_ftp_transfer_closes_control_and_reports_timeout(self) -> None:
         # For FTP, ending the artifact closes the control connection; FTPClient
         # then fails the retrieve with ConnectionLost. That must be reported as
