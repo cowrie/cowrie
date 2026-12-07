@@ -95,15 +95,22 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         self.data = None
         self.password_input = False
         self.cmdstack = []
-        # The last process ID handed out in this session. Each new shell takes
-        # the next one, so $$ grows the way PIDs do on a busy host.
-        self.last_pid: int = random.randint(2000, 30000)
-        # The session's sshd process: the parent of the login shell.
-        self.login_pid: int = self.last_pid
+        # The session's sshd process, the parent of the login shell, and the
+        # last process ID handed out. Each new shell takes the next one, so $$
+        # grows the way PIDs do on a busy host. Both belong to the connection:
+        # its channels have the same sshd process and go on counting where
+        # the channel before them stopped.
+        server = self.user.server
+        if getattr(server, "login_pid", None) is None:
+            server.login_pid = server.last_pid = random.randint(2000, 30000)
+        self.login_pid: int = server.login_pid
+        self.last_pid: int = server.last_pid
 
     def next_pid(self) -> int:
         """Allocate a process ID for a new process in this session."""
         self.last_pid += random.randint(1, 8)
+        if self.user is not None:
+            self.user.server.last_pid = self.last_pid
         return self.last_pid
 
     def getProtoTransport(self):

@@ -102,6 +102,10 @@ class CowrieServer:
         self.fs: fs.HoneyPotFilesystem | None = None
         self.cpu = CpuAllowance()
         self.process = None
+        # The connection's sshd process and the last process ID one of its
+        # channels handed out; the first channel chooses them.
+        self.login_pid: int | None = None
+        self.last_pid: int = 0
         self.hostname: str = CowrieConfig.get("honeypot", "hostname", fallback="svr04")
         try:
             arches = [
