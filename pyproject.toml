@@ -101,7 +101,7 @@ dev = [
 "sphinx-copybutton==0.5.2",
 "sphinx_rtd_theme==3.1.0",
 "sphinxcontrib-googleanalytics==0.6",
-"tox==4.67.15",
+"tox==4.67.17",
 "types-regex==2026.11.30.20261201",
 "yamllint==1.38.0",
 ]
