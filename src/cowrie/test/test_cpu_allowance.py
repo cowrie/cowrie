@@ -12,6 +12,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+from twisted.logger import capturedLogs
+
+from cowrie.shell import avatar, telnet
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.shell.server import CpuAllowance
 from cowrie.test.fake_server import FakeAvatar, FakeServer
@@ -91,6 +94,16 @@ class CpuAllowanceTests(unittest.TestCase):
             self.cpu += 6
         self.assertTrue(allowance.spent())
 
+    def test_used_totals_the_charged_cpu_time(self) -> None:
+        allowance = self.allowance()
+        with allowance.charged():
+            self.cpu += 2
+        self.cpu += 100
+        self.wall += 1000
+        with allowance.charged():
+            self.cpu += 1.5
+        self.assertEqual(allowance.used, 3.5)
+
     def test_limit_of_zero_is_never_spent(self) -> None:
         with mock.patch.object(CpuAllowance, "limit", 0.0):
             allowance = self.allowance()
@@ -147,6 +160,32 @@ class SessionCpuLimitTests(unittest.TestCase):
         transport.clear()
         second.lineReceived(b"echo hello\n")
         self.assertNotIn(b"hello", transport.value())
+
+
+class LogoutReportTests(unittest.TestCase):
+    """The log line written when a connection ends says how much CPU time it
+    used, for SSH and for Telnet."""
+
+    def logged_cpu(
+        self, user: avatar.CowrieUser | telnet.HoneyPotTelnetSession
+    ) -> float:
+        with capturedLogs() as events:
+            user.logout()
+        (cpu,) = [event["cpu"] for event in events if "cpu" in event]
+        return float(cpu)
+
+    def test_ssh_logout_reports_cpu_used(self) -> None:
+        server = FakeServer()
+        server.cpu.used = 1.25
+        user = avatar.CowrieUser(b"root", server)  # type: ignore[arg-type]
+        with mock.patch.object(server, "logout", create=True):
+            self.assertEqual(self.logged_cpu(user), 1.25)
+
+    def test_telnet_logout_reports_cpu_used(self) -> None:
+        server = FakeServer()
+        server.cpu.used = 2.5
+        user = telnet.HoneyPotTelnetSession(b"root", server)
+        self.assertEqual(self.logged_cpu(user), 2.5)
 
 
 if __name__ == "__main__":

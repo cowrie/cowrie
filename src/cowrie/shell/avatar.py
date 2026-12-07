@@ -58,7 +58,11 @@ class CowrieUser(avatar.ConchUser):
             )
 
     def logout(self) -> None:
-        self._log.info("avatar {username} logging out", username=self.username)
+        self._log.info(
+            "avatar {username} logging out, used {cpu:.3f} seconds of CPU time",
+            username=self.username,
+            cpu=self.server.cpu.used,
+        )
         # The connection service sets conn once it starts; a login that never
         # opened it has no events to report on.
         conn = getattr(self, "conn", None)

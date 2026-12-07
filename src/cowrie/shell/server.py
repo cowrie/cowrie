@@ -51,6 +51,8 @@ class CpuAllowance:
         self.cpu_clock = cpu_clock
         self.wall_clock = wall_clock
         self.available = self.limit
+        # All the CPU time charged so far, for the report when the connection ends.
+        self.used = 0.0
         # How many charged() blocks are open; only the outermost one counts.
         self.depth = 0
         self.cpu_mark = 0.0
@@ -62,6 +64,7 @@ class CpuAllowance:
         wall = self.wall_clock()
         if self.depth:
             self.available -= cpu - self.cpu_mark
+            self.used += cpu - self.cpu_mark
         self.available = min(
             self.limit, self.available + (wall - self.wall_mark) * self.refill_rate
         )
