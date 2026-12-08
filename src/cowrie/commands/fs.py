@@ -25,40 +25,78 @@ commands: dict[str, Callable[..., Any]] = {}
 
 
 class Command_cd(HoneyPotCommand):
-    """
-    cd command
+    """``cd [-L|-P [-e]] [-@] [dir]``, the shell builtin.
+
+    It keeps $PWD and $OLDPWD as bash does: after each change PWD is the
+    new directory and OLDPWD the one before, so `cd -` (which prints where it
+    goes) and scripts that use $PWD work.
     """
 
+    USAGE = "cd: usage: cd [-L|[-P [-e]]] [-@] [dir]\n"
+
     def call(self) -> None:
-        if not self.args or self.args[0] == "~":
-            pname = self.user["home"]
+        prefix = self.shell.error_prefix()
+        args = list(self.args)
+        while args and args[0].startswith("-") and len(args[0]) > 1 and args[0] != "-":
+            option = args.pop(0)
+            if option == "--":
+                break
+            bad = next((flag for flag in option[1:] if flag not in "LPe@"), None)
+            if bad is not None:
+                self.errorWrite(f"{prefix}cd: -{bad}: invalid option\n{self.USAGE}")
+                self.exit_code = 2
+                return
+        if len(args) > 1:
+            self.errorWrite(f"{prefix}cd: too many arguments\n")
+            self.exit_code = 2
+            return
+
+        environ = self.shell.environ
+        announce = False
+        if not args:
+            if "HOME" not in environ:
+                self.errorWrite(f"{prefix}cd: HOME not set\n")
+                self.exit_code = 1
+                return
+            # An empty HOME leaves the shell where it is, as in bash.
+            pname = environ["HOME"] or self.shell.cwd
+        elif args[0] == "~":
+            pname = environ.get("HOME", self.user["home"])
+        elif args[0] == "-":
+            if not environ.get("OLDPWD"):
+                self.errorWrite(f"{prefix}cd: OLDPWD not set\n")
+                self.exit_code = 1
+                return
+            pname = environ["OLDPWD"]
+            announce = True
+        elif args[0] == "":
+            self.errorWrite(f"{prefix}cd: null directory\n")
+            self.exit_code = 1
+            return
         else:
-            pname = self.args[0]
+            pname = args[0]
         newpath = ""
         try:
             newpath = self.fs.resolve_path(pname, self.cwd)
             inode = self.fs.getfile(newpath)
         except Exception:
             inode = None
-        if pname == "-":
-            self.errorWrite(f"{self.shell.error_prefix()}cd: OLDPWD not set\n")
-            self.exit_code = 1
-            return
         if inode is None or inode is False:
-            self.errorWrite(
-                f"{self.shell.error_prefix()}cd: {pname}: No such file or directory\n"
-            )
+            self.errorWrite(f"{prefix}cd: {pname}: No such file or directory\n")
             self.exit_code = 1
             return
         if inode[fs.A_TYPE] != fs.T_DIR:
-            self.errorWrite(
-                f"{self.shell.error_prefix()}cd: {pname}: Not a directory\n"
-            )
+            self.errorWrite(f"{prefix}cd: {pname}: Not a directory\n")
             self.exit_code = 1
             return
         # cd is a builtin: it changes the running shell's directory, not this
         # command process's own.
+        environ["OLDPWD"] = environ.get("PWD", self.shell.cwd)
+        environ["PWD"] = newpath
+        self.shell.exported.update(("OLDPWD", "PWD"))
         self.shell.cwd = newpath
+        if announce:
+            self.write(f"{newpath}\n")
 
 
 commands["cd"] = Command_cd

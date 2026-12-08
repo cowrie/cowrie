@@ -227,6 +227,14 @@ class SuEnvironmentTests(unittest.TestCase):
         self.proto.lineReceived(b"echo $HOME\n")
         self.assertIn(b"/home/phil", self.tr.value())
 
+    def test_su_login_shell_sets_pwd(self) -> None:
+        """su - starts in the home directory, with PWD set and no OLDPWD."""
+        self.proto.lineReceived(b"su - phil\n")
+        self.tr.clear()
+
+        self.proto.lineReceived(b'echo "[$PWD][$OLDPWD]"\n')
+        self.assertEqual(self.tr.value(), b"[/home/phil][]\n" + PHIL_HOME_PROMPT)
+
     def test_su_login_shell_sets_user(self) -> None:
         """Test su - sets USER and LOGNAME."""
         self.proto.lineReceived(b"su - phil\n")
