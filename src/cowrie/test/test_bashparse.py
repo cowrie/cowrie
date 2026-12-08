@@ -51,6 +51,10 @@ class FakeContext:
         # Echo back a marker so tests can assert the captured source text.
         return succeed(f"<{source.strip()}>")
 
+    def expand_tilde(self, prefix: str) -> str | None:
+        homes = {"": self.env.get("HOME", "/root"), "+": "/cwd", "root": "/root"}
+        return homes.get(prefix)
+
 
 def evaluate_now(parser: BashParser, statement: Command) -> list[str]:
     """Drive the evaluator coroutine; every await here resolves synchronously,
@@ -118,6 +122,35 @@ class BashParseVariableTests(unittest.TestCase):
 
     def test_bare_variable_expands(self) -> None:
         self.assertEqual(self._tokens("echo $LOGNAME"), ["echo", "root"])
+
+    def test_tilde_prefix_at_word_start(self) -> None:
+        self.assertEqual(
+            self._tokens("echo ~ ~/x ~root/a ~+ ~nosuch a~ ~\"/x\" '~' \\~"),
+            [
+                "echo",
+                "/root",
+                "/root/x",
+                "/root/a",
+                "/cwd",
+                "~nosuch",
+                "a~",
+                "~/x",
+                "~",
+                "~",
+            ],
+        )
+
+    def test_tilde_result_is_not_split(self) -> None:
+        self.ctx.env["HOME"] = "/home/a b"
+        self.assertEqual(self._tokens("echo ~/x"), ["echo", "/home/a b/x"])
+
+    def test_tilde_in_assignment_value(self) -> None:
+        # After the "=" and after each ":" of a NAME=value word, also as an
+        # argument (bash outside POSIX mode); not after a second "=".
+        self.assertEqual(
+            self._tokens("x=~/a:~root:b~ echo a=~ x=a=~ --opt=~ b:~"),
+            ["x=/root/a:/root:b~", "echo", "a=/root", "x=a=~", "--opt=~", "b:~"],
+        )
 
     def test_braced_variable_expands(self) -> None:
         self.assertEqual(self._tokens("echo ${LOGNAME}"), ["echo", "root"])
