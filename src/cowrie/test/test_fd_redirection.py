@@ -717,3 +717,83 @@ class ShellExecStdinTests(unittest.TestCase):
             self.tr.value(),
             b"-bash: /nonexistent: No such file or directory\nrc=1\n" + PROMPT,
         )
+
+
+def run_session(*lines: bytes) -> bytes:
+    """Run ``lines`` in a fresh session and return what the last one wrote,
+    without the prompt that follows it."""
+    proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+    transport = FakeTransport("", "31337")
+    proto.makeConnection(transport)
+    try:
+        for line in lines[:-1]:
+            proto.lineReceived(line)
+        transport.clear()
+        proto.lineReceived(lines[-1])
+        output: bytes = transport.value()
+    finally:
+        proto.connectionLost()
+    return output.removesuffix(PROMPT)
+
+
+class RedirectIntoExistingPathTests(unittest.TestCase):
+    """A redirection writes into the file already at its target, as a shell
+    opening it with O_APPEND or O_TRUNC does, rather than replacing it."""
+
+    BACKDOOR = b"echo 'evil:x:0:0::/root:/bin/sh' >> /etc/passwd"
+
+    def test_append_keeps_the_existing_contents(self) -> None:
+        self.assertEqual(run_session(b"wc -l < /etc/passwd"), b"21\n")
+        self.assertEqual(
+            run_session(
+                self.BACKDOOR,
+                b"wc -l < /etc/passwd; head -n 1 /etc/passwd; tail -n 1 /etc/passwd",
+            ),
+            b"22\nroot:x:0:0:root:/root:/bin/bash\nevil:x:0:0::/root:/bin/sh\n",
+        )
+        self.assertEqual(
+            run_session(
+                self.BACKDOOR, b"echo two >> /etc/passwd", b"tail -n 2 /etc/passwd"
+            ),
+            b"evil:x:0:0::/root:/bin/sh\ntwo\n",
+        )
+        self.assertEqual(
+            run_session(b"ls /nonexistent 2>> /etc/issue", b"head -n 1 /etc/issue"),
+            b"Debian GNU/Linux 12 \\n \\l\n",
+        )
+
+    def test_the_bundled_file_itself_is_not_changed(self) -> None:
+        # The append went to a copy: a later session sees the original.
+        run_session(self.BACKDOOR)
+        self.assertEqual(run_session(b"wc -l < /etc/passwd"), b"21\n")
+
+    def test_owner_and_mode_are_kept(self) -> None:
+        shadow = b"-rw-r----- 1 root shadow "
+        self.assertTrue(run_session(b"ls -l /etc/shadow").startswith(shadow))
+        for line in (b"echo x >> /etc/shadow", b"echo x > /etc/shadow"):
+            with self.subTest(line=line):
+                output = run_session(line, b"ls -l /etc/shadow")
+                self.assertTrue(output.startswith(shadow), output)
+
+    def test_new_file_belongs_to_the_session_user(self) -> None:
+        output = run_session(b"echo new >> /tmp/newfile", b"ls -l /tmp/newfile")
+        self.assertTrue(output.startswith(b"-rw-r--r-- 1 root root 4 "), output)
+
+    def test_directory_target_is_an_error(self) -> None:
+        for line, word in (
+            (b"echo x > /etc", b"/etc"),
+            (b"echo x >> /etc", b"/etc"),
+            (b"ls /nonexistent 2> /tmp", b"/tmp"),
+            (b"{ echo a; } > /root", b"/root"),
+            (b"(cd /; echo x > etc)", b"etc"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(
+                    run_session(line + b"; echo $?"),
+                    b"-bash: " + word + b": Is a directory\n1\n",
+                )
+        # The directory and what is in it are untouched.
+        self.assertEqual(
+            run_session(b"echo x > /etc", b"head -n 1 /etc/passwd"),
+            b"root:x:0:0:root:/root:/bin/bash\n",
+        )
