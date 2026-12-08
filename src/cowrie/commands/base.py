@@ -145,18 +145,6 @@ commands["/bin/hostname"] = Command_hostname
 commands["hostname"] = Command_hostname
 
 
-class Command_id(HoneyPotCommand):
-    def call(self) -> None:
-        u = self.user
-        self.write(
-            f"uid={u['uid']}({u['username']}) gid={u.get('gid', u['uid'])}({u['username']}) groups={u.get('gid', u['uid'])}({u['username']})\n"
-        )
-
-
-commands["/usr/bin/id"] = Command_id
-commands["id"] = Command_id
-
-
 class Command_history(HoneyPotCommand):
     def call(self) -> None:
         try:
