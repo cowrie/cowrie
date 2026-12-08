@@ -223,6 +223,34 @@ class ShellVariableTests(unittest.TestCase):
         self.assertNotIn(b"y=bye", self.run_line(b"env"))
         self.assertEqual(self.run_line(b"echo $y end"), b"end\n")
 
+    # Tilde expansion, checked against bash: the home directory comes from
+    # $HOME, a user's from /etc/passwd.
+    def test_tilde_expands_to_home(self) -> None:
+        self.assertEqual(
+            self.run_line(b"echo ~ ~/.ssh ~root"), b"/root /root/.ssh /root\n"
+        )
+        self.assertEqual(
+            self.run_line(b"echo ~daemon ~www-data/x"), b"/usr/sbin /var/www/x\n"
+        )
+        self.assertEqual(
+            self.run_line(b"echo ~nosuchuser '~' \"~\""), b"~nosuchuser ~ ~\n"
+        )
+
+    def test_tilde_follows_home_and_working_directory(self) -> None:
+        self.assertEqual(self.run_line(b"HOME=/tmp; echo ~/x"), b"/tmp/x\n")
+        self.proto.lineReceived(b"unset HOME")
+        self.assertEqual(self.run_line(b"echo ~"), b"/root\n")
+        self.assertEqual(self.run_line(b"(cd /etc; echo ~+)"), b"/etc\n")
+
+    def test_tilde_in_assignments_and_redirections(self) -> None:
+        self.assertEqual(
+            self.run_line(b"P=~/bin:~/sbin; echo $P"), b"/root/bin:/root/sbin\n"
+        )
+        self.assertEqual(
+            self.run_line(b"echo key > ~/.tilde_test; cat /root/.tilde_test"),
+            b"key\n",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

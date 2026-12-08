@@ -255,6 +255,31 @@ class HoneyPotShell:
             return self.name
         return value
 
+    def expand_tilde(self, prefix: str) -> str | None:
+        """The directory a tilde-prefix names, for the word evaluator: $HOME
+        (the session user's home when HOME is unset) for ``~``, the working
+        directory for ``~+``, $OLDPWD for ``~-``, and a user's home from the
+        session's /etc/passwd for ``~user``. None leaves the word as written."""
+        if prefix == "":
+            home = self.environ.get("HOME")
+            return home if home is not None else str(self.user["home"])
+        if prefix == "+":
+            return str(self.cwd)
+        if prefix == "-":
+            return self.environ.get("OLDPWD")
+        try:
+            passwd: bytes = self.protocol.fs.file_contents("/etc/passwd")
+        except Exception:
+            passwd = b""
+        for line in passwd.decode("utf-8", errors="replace").splitlines():
+            fields = line.split(":")
+            if len(fields) >= 7 and fields[0] == prefix:
+                return fields[5]
+        if prefix == self.user["username"]:
+            # A session user Cowrie made up at login is not in /etc/passwd.
+            return str(self.user["home"])
+        return None
+
     @property
     def is_login_shell(self) -> bool:
         """A login shell names itself with a leading "-", as "-bash"."""

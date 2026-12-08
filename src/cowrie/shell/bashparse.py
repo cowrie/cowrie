@@ -40,8 +40,9 @@ definitions.
 Known deviations from standard bash (none are emulated yet):
 
 * A trailing ``&`` is treated as a literal argument, not a background job.
-* Tilde (``~``), brace (``{a,b}`` / ``{1..3}``) and ANSI-C quoting
-  (``$'...'``) are passed through literally.
+* Brace (``{a,b}`` / ``{1..3}``) and ANSI-C quoting (``$'...'``) are passed
+  through literally. Tilde expansion is done (see :meth:`BashParser._tildes`),
+  except for the directory stack forms ``~+N`` / ``~-N``.
 * Of the parameter expansion operators, the length (``${#x}``), the prefix
   and suffix removals (``${x#p}``, ``${x##p}``, ``${x%p}``, ``${x%%p}``) and
   the default and alternate values (``${x:-w}``, ``${x-w}``, ``${x:+w}``,
@@ -385,6 +386,12 @@ class ShellContext(Protocol):
     def command_substitution(self, source: str) -> Awaitable[str]:
         """Execute ``source``; the awaitable completes with its captured stdout
         (trailing newlines stripped) once every command in it has finished."""
+        ...
+
+    def expand_tilde(self, prefix: str) -> str | None:
+        """The directory a tilde-prefix names: ``""`` for ``~`` (the home
+        directory), ``"+"`` and ``"-"`` for the current and previous working
+        directory, or a login name. None leaves the word as written."""
         ...
 
 
@@ -1332,7 +1339,9 @@ class BashParser:
                 or (assignment and (leading or declaration))
             )
             redirect_target = False
-            fields = await self._eval_word(command.line, item, split=not whole)
+            fields = await self._eval_word(
+                command.line, item, split=not whole, assignment=assignment
+            )
             if here_string_fd is not None:
                 tokens.append(HereDocBody("".join(fields) + "\n", fd=here_string_fd))
                 here_string_fd = None
@@ -1412,7 +1421,7 @@ class BashParser:
         )
 
     async def _eval_word(
-        self, line: str, word: Tree[Token], *, split: bool
+        self, line: str, word: Tree[Token], *, split: bool, assignment: bool = False
     ) -> list[str]:
         """Evaluate a word to its fields.
 
@@ -1422,10 +1431,19 @@ class BashParser:
         like ``echo $unset`` or ``$(true)``, while a quoted empty string
         (``""``) is a field. A ``"$@"`` ends a field at each boundary between
         positional parameters; where the word stays one field, those
-        boundaries become spaces, as in ``x="$@"``.
+        boundaries become spaces, as in ``x="$@"``. Tilde-prefixes in the
+        word's unquoted literal text are expanded first (``assignment`` marks
+        a NAME=value word, see :meth:`_tildes`).
         """
         pieces: list[tuple[str, bool] | None] = []
-        for atom in word.children:
+        last = len(word.children) - 1
+        for index, atom in enumerate(word.children):
+            if isinstance(atom, Token) and atom.type == "LITERAL" and "~" in atom:
+                text = self._tildes(
+                    str(atom.value), index == 0, index == last, assignment
+                )
+                pieces.append((text, False))
+                continue
             if isinstance(atom, Tree) and atom.data == "dq":
                 segments = await self._eval_dquoted(line, atom)
                 if not segments:
@@ -1444,6 +1462,44 @@ class BashParser:
                 return []
             return ["".join(" " if piece is None else piece[0] for piece in pieces)]
         return self._split_fields(pieces)
+
+    def _tildes(self, text: str, first: bool, last: bool, assignment: bool) -> str:
+        """Expand the tilde-prefixes in one unquoted literal of a word.
+
+        A tilde-prefix is a ``~`` and the characters after it up to the
+        first ``/``. It starts a word; in a NAME=value word (an assignment,
+        or an argument that looks like one, as bash outside POSIX mode
+        allows) it may also start the value or follow a ``:``, and ends at
+        ``/`` or ``:`` (``PATH=~/bin:~/sbin``). A prefix that runs on into a
+        quoted or expanded part of the word is not expanded (``~"/x"``,
+        ``'~'``), and neither is one :meth:`ShellContext.expand_tilde` has no
+        directory for (``~nosuchuser``). The result is not split.
+        """
+        starts: list[int] = []
+        stops = "/"
+        if assignment:
+            stops = "/:"
+            # The value starts after the first "=", in the word's first atom.
+            value = text.index("=") + 1 if first else 0
+            if first and text.startswith("~", value):
+                starts.append(value)
+            starts.extend(
+                i + 1
+                for i in range(value, len(text) - 1)
+                if text[i] == ":" and text[i + 1] == "~"
+            )
+        elif first and text.startswith("~"):
+            starts.append(0)
+        for start in sorted(set(starts), reverse=True):
+            end = next(
+                (i for i in range(start + 1, len(text)) if text[i] in stops), len(text)
+            )
+            if end == len(text) and not last:
+                continue
+            directory = self.context.expand_tilde(text[start + 1 : end])
+            if directory is not None:
+                text = text[:start] + directory + text[end:]
+        return text
 
     @staticmethod
     def _split_fields(pieces: list[tuple[str, bool] | None]) -> list[str]:
