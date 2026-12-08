@@ -38,6 +38,7 @@ from cowrie.shell.bashparse import (
     ForClause,
     FunctionDef,
     IfClause,
+    Negation,
     Pipeline,
     Statement,
     Subshell,
@@ -618,6 +619,8 @@ class HoneyPotShell:
                 inner = statement.statements
             elif isinstance(statement, Pipeline):
                 inner = statement.stages
+            elif isinstance(statement, Negation) and statement.statement is not None:
+                inner = [statement.statement]
             else:
                 continue
             error = self._find_syntax_error(inner)
@@ -1081,6 +1084,8 @@ class HoneyPotShell:
             self._run_subshell(command)
         elif isinstance(command, Pipeline):
             self._run_pipeline(command)
+        elif isinstance(command, Negation):
+            self._run_negation(command)
         elif isinstance(command, BraceGroup):
             # A { ...; } group runs its statements in the current shell.
             self.cmdpending[0:0] = command.statements
@@ -1098,6 +1103,24 @@ class HoneyPotShell:
             self.functions[command.name] = command.body
             self.last_exit_code = 0
             self._advance()
+
+    def _run_negation(self, node: Negation) -> None:
+        """``! pipeline``: run the statement, then invert its status (0
+        becomes 1, anything else 0). The statement is spliced to the front of
+        the queue with a continuation after it, so the inversion also waits
+        for a statement that pauses on a Deferred (wget, a pipeline stage)."""
+        if node.statement is None:
+            # A bare "!" negates an empty command, which succeeds.
+            self.last_exit_code = 1
+            self._advance()
+            return
+
+        def invert() -> None:
+            self.last_exit_code = 1 if self.last_exit_code == 0 else 0
+            self._advance()
+
+        self.cmdpending[0:0] = [node.statement, _Continuation(invert)]
+        self._advance()
 
     def _run_subshell(self, command: Subshell) -> None:
         """Run a "(...)" group in a child shell, so a cd, an assignment or an
