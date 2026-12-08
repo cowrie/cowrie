@@ -32,7 +32,8 @@ Newlines separate statements like ``;`` so a script is parsed directly rather
 than line-by-line.
 
 The grammar models the subset of bash that Cowrie emulates: lists separated by
-``;`` / newline / ``&&`` / ``||``, pipelines, simple redirections, single/double
+``;`` / newline / ``&&`` / ``||``, pipelines (optionally negated with ``!``),
+simple redirections, single/double
 quoting, ``$VAR`` / ``${VAR}`` expansion, command substitution (``$(...)`` and
 backticks), subshells (``(...)``), the compound commands above, and function
 definitions.
@@ -422,6 +423,20 @@ class Pipeline:
 
 
 @dataclass
+class Negation:
+    """``! pipeline``: run ``statement`` and invert its exit status, as bash
+    does for a pipeline preceded by the reserved word ``!`` (0 becomes 1, any
+    other status becomes 0). ``statement`` is a simple command, a compound
+    command, a pipeline or another negation (``! ! cmd``); it is None for a
+    bare ``!`` with nothing after it, whose status is 1. ``op`` joins the
+    negation to the previous statement; the negated statement carries none.
+    """
+
+    statement: Statement | None = None
+    op: str | None = None
+
+
+@dataclass
 class Subshell:
     """A ``(...)`` group, holding its parsed (still unevaluated) inner statements.
 
@@ -558,6 +573,7 @@ class SourceText(str):
 Statement = (
     Command
     | Pipeline
+    | Negation
     | Subshell
     | BraceGroup
     | ForClause
@@ -894,6 +910,8 @@ class BashParser:
         A newline may follow a ``|`` (bash keeps reading the pipeline on the
         next line); a ``|`` with no command on either side is a syntax error.
         """
+        if self._word_literal(cursor.peek()) == "!":
+            return self._parse_negation(line, cursor, op)
         if self._token_type(cursor.peek()) == "PIPE":
             return SyntaxError_(token="|")
         stages = [self._parse_command(line, cursor, op)]
@@ -918,6 +936,32 @@ class BashParser:
         assert not isinstance(first, SyntaxError_)
         first.op = None  # the join operator belongs to the pipeline
         return Pipeline(stages=stages, op=op)
+
+    def _parse_negation(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
+        """``! pipeline``. Like the other reserved words, ``!`` is recognised
+        only as an unquoted word of its own at the start of a statement, so
+        ``echo !``, ``'!' cmd`` and ``!cmd`` are unchanged. A bare ``!``
+        before ``;``, a newline or the end of the input negates an empty
+        command (status 1), as in bash; ``&&``, ``||`` or a closing reserved
+        word straight after it is a syntax error.
+        """
+        cursor.next()  # "!"
+        node = cursor.peek()
+        token_type = self._token_type(node)
+        if node is None or token_type == "NEWLINE":
+            return Negation(statement=None, op=op)
+        if token_type == "SEP":
+            assert isinstance(node, Token)
+            if node.value == ";":
+                return Negation(statement=None, op=op)
+            return SyntaxError_(token=str(node.value))
+        keyword = self._keyword(node)
+        if keyword in _CLOSERS:
+            return SyntaxError_(token=keyword)
+        statement = self._parse_statement(line, cursor, None)
+        if isinstance(statement, SyntaxError_):
+            return statement
+        return Negation(statement=statement, op=op)
 
     def _parse_command(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
         """One command: a simple command or a compound command, with any
