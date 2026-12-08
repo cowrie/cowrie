@@ -224,14 +224,25 @@ class PipeProtocol:
                 "start_size": 0,
                 "devnull": True,
             }
+        if p is not None and p[fs.A_TYPE] == fs.T_DIR:
+            # bash refuses to open a directory for writing; the directory
+            # and everything under it stay as they are.
+            self._emit_redirection_error(
+                f"{self.error_prefix}{target}: Is a directory\n"
+            )
+            return None
         start_size = p[fs.A_SIZE] if p and append else 0
 
         if self._needs_new_backing(p):
-            safeoutfile = self._create_redirect_target(outfile)
+            # The read-only backing file is copied, not written to: an
+            # append keeps the contents the file already had, and both an
+            # append and a truncation keep its owner and mode, as writing
+            # through the same inode does on a real system.
+            existing = self._existing_contents(outfile, p) if append else b""
+            safeoutfile = self._create_redirect_target(outfile, p, existing)
             if safeoutfile is None:
                 return None
-            # The fresh backing file starts empty, even for an append.
-            start_size = 0
+            start_size = len(existing)
         else:
             reuse = self._reuse_existing_backing(outfile, p, append)
             if reuse is None:
@@ -258,20 +269,52 @@ class PipeProtocol:
             return True
         return p[fs.A_REALFILE] not in self.protocol.fs.backing_files
 
-    def _create_redirect_target(self, outfile: str) -> str | None:
-        """Create a new backing file for a redirected output target."""
+    def _existing_contents(self, outfile: str, p: Any) -> bytes:
+        """The stored contents of the regular file ``p`` an append extends:
+        its honeyfs or download bytes, or nothing for a new file or one the
+        filesystem holds no contents for."""
+        if not p or p[fs.A_TYPE] != fs.T_FILE:
+            return b""
+        if not p[fs.A_REALFILE] and not isinstance(p[fs.A_CONTENTS], bytes):
+            return b""
+        try:
+            contents: bytes = self.protocol.fs.file_contents(outfile)
+        except (OSError, fs.FileNotFound) as e:
+            self._log.info(
+                "Failed to read append target {outfile}: {error}",
+                outfile=outfile,
+                error=e,
+            )
+            return b""
+        return contents
+
+    def _create_redirect_target(
+        self, outfile: str, existing: Any = None, contents: bytes = b""
+    ) -> str | None:
+        """Create a new backing file for a redirected output target.
+
+        ``existing`` is the regular file being redirected into, if any: its
+        owner and mode carry over to the new entry. ``contents`` seeds the
+        backing file, for an append to a file whose backing is read-only.
+        """
         # The backing file is renamed to its sha256 once the session ends
         # and session attribution travels with the event, so the name only
         # needs to be unique (#40351).
         safeoutfile = temp_download_path("redir")
-        perm = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
+        if existing and existing[fs.A_TYPE] == fs.T_FILE:
+            uid, gid = existing[fs.A_UID], existing[fs.A_GID]
+            mode = existing[fs.A_MODE]
+        else:
+            uid, gid = self.user["uid"], self.user["gid"]
+            perm = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
+            mode = stat.S_IFREG | perm
         try:
             self.protocol.fs.mkfile(
                 outfile,
-                self.user["uid"],
-                self.user["gid"],
-                0,
-                stat.S_IFREG | perm,
+                uid,
+                gid,
+                len(contents),
+                mode,
             )
         except fs.FileNotFound:
             self._emit_redirection_error(
@@ -289,10 +332,9 @@ class PipeProtocol:
             )
             return None
 
-        with open(safeoutfile, "ab"):
-            self.protocol.fs.update_realfile(
-                self.protocol.fs.getfile(outfile), safeoutfile
-            )
+        with open(safeoutfile, "ab") as backing:
+            backing.write(contents)
+        self.protocol.fs.update_realfile(self.protocol.fs.getfile(outfile), safeoutfile)
         self.protocol.fs.backing_files[safeoutfile] = outfile
         return safeoutfile
 
