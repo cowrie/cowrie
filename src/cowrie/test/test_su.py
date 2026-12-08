@@ -24,6 +24,13 @@ PHIL_PROMPT = b"phil@unitTest:/root$ "
 # Login shell changes to user's home (/home/phil exists in test fs)
 PHIL_HOME_PROMPT = b"phil@unitTest:~$ "
 
+# su sets the target user's supplementary groups (initgroups), so id lists
+# phil's memberships from /etc/group after the primary group.
+PHIL_ID = (
+    b"uid=1000(phil) gid=1000(phil) groups=1000(phil),24(cdrom),25(floppy),"
+    b"29(audio),30(dip),44(video),46(plugdev)\n"
+)
+
 
 class FakeNonRootAvatar(FakeAvatar):
     """A non-root avatar for testing password prompts."""
@@ -88,7 +95,7 @@ class SuCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"su -c id phil\n")
         self.assertEqual(
             self.tr.value(),
-            b"uid=1000(phil) gid=1000(phil) groups=1000(phil)\n" + ROOT_PROMPT,
+            PHIL_ID + ROOT_PROMPT,
         )
 
     def test_su_nonexistent_user(self) -> None:
@@ -119,7 +126,7 @@ class SuCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"id\n")
         self.assertEqual(
             self.tr.value(),
-            b"uid=1000(phil) gid=1000(phil) groups=1000(phil)\n" + PHIL_PROMPT,
+            PHIL_ID + PHIL_PROMPT,
         )
 
     def test_su_login_shell(self) -> None:
