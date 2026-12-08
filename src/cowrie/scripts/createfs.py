@@ -17,6 +17,7 @@ import fnmatch
 import getopt
 import os
 import pickle
+import posixpath
 import sys
 from stat import (
     S_ISBLK,
@@ -105,7 +106,7 @@ def recurse(localroot, root, tree, maxdepth=100):
         return
 
     for name in os.listdir(localpath):
-        fspath = os.path.join(root, name)
+        fspath = posixpath.join(root, name)
         if checkblacklist(fspath):
             continue
 
