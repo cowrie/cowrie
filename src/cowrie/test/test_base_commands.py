@@ -175,7 +175,7 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
         self.proto.lineReceived(b"set\n")
         self.assertEqual(
             self.tr.value(),
-            b"COLUMNS=80\nHOME=/root\nLINES=25\nLOGNAME=root\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nTMOUT=1800\nUSER=root\n"
+            b"COLUMNS=80\nHOME=/root\nLINES=25\nLOGNAME=root\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nPWD=/root\nTMOUT=1800\nUSER=root\n"
             + PROMPT,
         )
 
@@ -190,6 +190,7 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
             b'declare -x HOME="/root"\n'
             b'declare -x LOGNAME="root"\n'
             b'declare -x PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\n'
+            b'declare -x PWD="/root"\n'
             b'declare -x TMOUT="1800"\n'
             b'declare -x USER="root"\n' + PROMPT,
         )

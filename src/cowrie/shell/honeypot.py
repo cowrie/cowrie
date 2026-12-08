@@ -162,6 +162,9 @@ class HoneyPotShell:
                 self.cwd = protocol.user.avatar.home
             else:
                 self.cwd = "/"
+            # bash sets PWD to the directory it starts in and exports it.
+            self.environ["PWD"] = self.cwd
+            self.exported.add("PWD")
         if hasattr(protocol.user, "windowSize"):
             self.environ["COLUMNS"] = str(protocol.user.windowSize[1])
             self.environ["LINES"] = str(protocol.user.windowSize[0])
