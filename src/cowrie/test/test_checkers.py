@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 # ABOUTME: Tests for the SSH password credential checker.
-# ABOUTME: Covers the fallback when auth_class is misconfigured.
+# ABOUTME: Covers the fallback when auth_class is misconfigured and
+# ABOUTME: auth classes selected by a dotted name.
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from typing import Any
 from unittest.mock import patch
 
 from twisted.cred.error import UnauthorizedLogin
+from twisted.python.reflect import ObjectNotFound
 
 from cowrie.core import auth
 from cowrie.core.checkers import HoneypotNoneChecker, HoneypotPasswordChecker
@@ -29,6 +31,13 @@ def login_events(dispatched: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for e in dispatched
         if e.get("eventid") in ("cowrie.login.success", "cowrie.login.failed")
     ]
+
+
+class AcceptEverything:
+    """Auth class outside cowrie.core.auth, selected by its dotted name."""
+
+    def checklogin(self, thelogin: bytes, thepasswd: bytes, src_ip: str) -> bool:
+        return True
 
 
 class TestHoneypotPasswordChecker(unittest.TestCase):
@@ -55,6 +64,22 @@ class TestHoneypotPasswordChecker(unittest.TestCase):
             result = checker.checkUserPass(b"root", b"toor", "1.2.3.4", self.events)
         self.assertFalse(result)
         mock_userdb.assert_called_once()
+
+    def test_dotted_auth_class_is_imported(self) -> None:
+        CowrieConfig.set(
+            "honeypot", "auth_class", f"{__name__}.{AcceptEverything.__name__}"
+        )
+        checker = HoneypotPasswordChecker()
+        with patch.object(auth, "UserDB") as mock_userdb:
+            result = checker.checkUserPass(b"root", b"toor", "1.2.3.4", self.events)
+        self.assertTrue(result)
+        mock_userdb.assert_not_called()
+
+    def test_missing_dotted_auth_class_is_an_error(self) -> None:
+        CowrieConfig.set("honeypot", "auth_class", "no_such_module.NoSuchAuth")
+        checker = HoneypotPasswordChecker()
+        with self.assertRaises(ObjectNotFound):
+            checker.checkUserPass(b"root", b"toor", "1.2.3.4", self.events)
 
     def test_credentials_with_control_bytes_are_escaped(self) -> None:
         """Attacker-controlled username/password must not log raw control bytes."""
