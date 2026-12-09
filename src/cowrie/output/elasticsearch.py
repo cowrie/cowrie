@@ -21,15 +21,16 @@ class Output(cowrie.core.output.Output):
     """
 
     index: str
-    pipeline: str
+    pipeline: str | None
     es: Any
 
     def start(self):
         host = CowrieConfig.get("output_elasticsearch", "host")
         port = CowrieConfig.get("output_elasticsearch", "port")
         self.index = CowrieConfig.get("output_elasticsearch", "index")
-        self.type = CowrieConfig.get("output_elasticsearch", "type", fallback="_doc")
-        self.pipeline = CowrieConfig.get("output_elasticsearch", "pipeline")
+        self.pipeline = CowrieConfig.get(
+            "output_elasticsearch", "pipeline", fallback=None
+        )
         # new options (creds + https)
         username = CowrieConfig.get("output_elasticsearch", "username", fallback=None)
         password = CowrieConfig.get("output_elasticsearch", "password", fallback=None)
@@ -42,18 +43,18 @@ class Output(cowrie.core.output.Output):
         options: dict[str, Any] = {}
         # connect
         if (username is not None) and (password is not None):
-            options["http_auth"] = (username, password)
-        if use_ssl:
-            options["scheme"] = "https"
-            options["use_ssl"] = use_ssl
+            options["basic_auth"] = (username, password)
+
+        # the client needs a full URL; host may already include the scheme
+        if "://" not in host:
+            host = f"{'https' if use_ssl else 'http'}://{host}"
+        if host.startswith("https://"):
             options["ssl_show_warn"] = False
             options["verify_certs"] = verify_certs
-            if verify_certs:
+            if verify_certs and ca_certs:
                 options["ca_certs"] = ca_certs
 
-        # connect
         self.es = Elasticsearch(f"{host}:{port}", **options)
-        # self.es = Elasticsearch('{0}:{1}'.format(self.host, self.port))
 
         self.check_index()
 
@@ -84,11 +85,7 @@ class Output(cowrie.core.output.Output):
             # PUT requests will be ignored.
             self.es.indices.put_mapping(
                 index=self.index,
-                body={
-                    "properties": {
-                        "geo": {"properties": {"location": {"type": "geo_point"}}}
-                    }
-                },
+                properties={"geo": {"properties": {"location": {"type": "geo_point"}}}},
             )
 
     def check_geoip_pipeline(self):
@@ -102,9 +99,10 @@ class Output(cowrie.core.output.Output):
             self.es.ingest.get_pipeline(id=self.pipeline)
         except NotFoundError:
             # geoip pipeline
-            body = {
-                "description": "Add geoip info",
-                "processors": [
+            self.es.ingest.put_pipeline(
+                id=self.pipeline,
+                description="Add geoip info",
+                processors=[
                     {
                         "geoip": {
                             "field": "src_ip",  # input field of the pipeline (source address)
@@ -113,13 +111,10 @@ class Output(cowrie.core.output.Output):
                         }
                     }
                 ],
-            }
-            self.es.ingest.put_pipeline(id=self.pipeline, body=body)
+            )
 
     def stop(self):
         pass
 
     def write(self, event):
-        self.es.index(
-            index=self.index, doc_type=self.type, body=event, pipeline=self.pipeline
-        )
+        self.es.index(index=self.index, document=event, pipeline=self.pipeline)

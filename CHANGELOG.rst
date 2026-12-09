@@ -58,6 +58,9 @@ Unreleased
   or arrive before KEXINIT, are answered with SSH_MSG_UNIMPLEMENTED and
   logged as ``cowrie.client.kex_unexpected`` instead of crashing the
   connection.
+* The ``elasticsearch`` output works again with the current client
+  library. It failed to start with the default ``host`` and lost every
+  event otherwise. ``pipeline`` is now optional and ``type`` is ignored.
 
 **DEPENDENCIES:**
 
