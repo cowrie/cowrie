@@ -19,6 +19,7 @@ from twisted.cred.error import UnauthorizedLogin, UnhandledCredentials
 from twisted.internet import defer
 from twisted.logger import Logger
 from twisted.python import failure
+from twisted.python.reflect import namedAny
 from zope.interface import implementer
 
 from cowrie.core import auth
@@ -162,8 +163,11 @@ class HoneypotPasswordChecker:
         # Is the auth_class defined in the config file?
         authclass = CowrieConfig.get("honeypot", "auth_class", fallback="UserDB")
 
-        # Check if authclass exists in the auth module, fall back to UserDB
-        if hasattr(auth, authclass):
+        # A dotted name selects a class from any importable module; a plain
+        # name is looked up in the auth module, falling back to UserDB
+        if "." in authclass:
+            authname = namedAny(authclass)
+        elif hasattr(auth, authclass):
             authname = getattr(auth, authclass)
         else:
             self._log.info(
