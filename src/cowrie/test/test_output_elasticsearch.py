@@ -66,6 +66,17 @@ class OutputElasticsearchTests(unittest.TestCase):
         out = self._start(host="http://es.example")
         self.assertEqual(self._url(out), "http://es.example:9200")
 
+    def test_ssl_with_http_host_is_refused(self) -> None:
+        with self.assertRaisesRegex(ValueError, "ssl is enabled"):
+            self._start(host="http://es.example", ssl="true")
+
+    def test_https_host_applies_tls_options_in_any_case(self) -> None:
+        for host in ("https://es.example", "HTTPS://es.example"):
+            out = self._start(host=host, verify_certs="false")
+            node = next(iter(out.es.transport.node_pool.all()))
+            self.assertEqual(self._url(out), "https://es.example:9200")
+            self.assertFalse(node.config.verify_certs)
+
     def test_write_indexes_the_event(self) -> None:
         out = self._start(pipeline="geoip")
         with patch.object(out.es, "perform_request") as request:

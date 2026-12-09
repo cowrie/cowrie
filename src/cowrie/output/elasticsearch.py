@@ -48,7 +48,12 @@ class Output(cowrie.core.output.Output):
         # the client needs a full URL; host may already include the scheme
         if "://" not in host:
             host = f"{'https' if use_ssl else 'http'}://{host}"
-        if host.startswith("https://"):
+        is_https = host.lower().startswith("https://")
+        if use_ssl and not is_https:
+            # do not send events and credentials unencrypted
+            msg = "output_elasticsearch: ssl is enabled, but host starts with http://"
+            raise ValueError(msg)
+        if is_https:
             options["ssl_show_warn"] = False
             options["verify_certs"] = verify_certs
             if verify_certs and ca_certs:
