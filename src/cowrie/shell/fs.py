@@ -399,6 +399,8 @@ class HoneyPotFilesystem:
 
         self._ensure_private_fs()
         _dir = self.get_path(_path)
+        if not self.isdir(_path):
+            raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
         outfile: str = posixpath.basename(path)
         if outfile in [x[A_NAME] for x in _dir]:
             _dir.remove(next(x for x in _dir if x[A_NAME] == outfile))
@@ -422,10 +424,13 @@ class HoneyPotFilesystem:
         if not path.strip("/"):
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path)
         self._ensure_private_fs()
+        parent = posixpath.dirname(path.strip("/"))
         try:
-            directory = self.get_path(posixpath.dirname(path.strip("/")))
+            directory = self.get_path(parent)
         except (IndexError, FileNotFound):
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path) from None
+        if not self.isdir(parent):
+            raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
         directory.append(
             [
                 posixpath.basename(path),

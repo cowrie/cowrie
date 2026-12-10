@@ -137,6 +137,10 @@ class Command_cp(HoneyPotCommand):
                 )
                 self.exit_code = 1
                 return
+            if not self.fs.isdir(parent):
+                self.errorWrite(f"cp: cannot stat '{dest}': Not a directory\n")
+                self.exit_code = 1
+                return
 
         for src in sources:
             if not self.fs.exists(resolv(src)):
@@ -285,7 +289,11 @@ class Command_touch(HoneyPotCommand):
                 self.exit_code = 1
                 continue
 
-            self.fs.mkfile(pname, self.user["uid"], self.user["gid"], 0, 33188)
+            try:
+                self.fs.mkfile(pname, self.user["uid"], self.user["gid"], 0, 33188)
+            except OSError as e:
+                self.errorWrite(f"touch: cannot touch '{f}': {e.strerror}\n")
+                self.exit_code = 1
 
 
 commands["/bin/touch"] = Command_touch

@@ -283,6 +283,11 @@ class PipeProtocol:
                 f"{self.error_prefix}{outfile}: Permission denied\n"
             )
             return None
+        except OSError as e:
+            self._emit_redirection_error(
+                f"{self.error_prefix}{outfile}: {e.strerror}\n"
+            )
+            return None
 
         with open(safeoutfile, "ab"):
             self.protocol.fs.update_realfile(

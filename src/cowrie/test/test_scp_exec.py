@@ -151,6 +151,17 @@ class ScpExecPushTests(unittest.TestCase):
 
         self.assertEqual(saved, [])
 
+    def test_exec_scp_push_under_a_file_does_not_crash(self) -> None:
+        body = b"x"
+        framed = b"C0644 %d evil\n" % len(body) + body + b"\x00"
+
+        saved, events = run_exec_scp_push(framed, command=b"scp -t /bin/ls/x")
+
+        self.assertEqual(saved, [])
+        self.assertNotIn(
+            "cowrie.session.file_upload", [e.get("eventid") for e in events]
+        )
+
     def test_exec_scp_push_over_fs_quota_does_not_crash(self) -> None:
         """When the virtual filesystem is at its new-file quota, mkfile cannot
         create the honeyfs entry. The upload content must still be captured and
