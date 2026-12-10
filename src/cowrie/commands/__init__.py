@@ -11,6 +11,7 @@ command_modules = [
     "awk",
     "base",
     "base64",
+    "basename",
     "bash",
     "busybox",
     "cat",
