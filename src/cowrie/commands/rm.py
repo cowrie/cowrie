@@ -71,6 +71,7 @@ or available locally via: info '(coreutils) rm invocation'\n"""
         recursive = False
         force = False
         verbose = False
+        preserve_root = True
         if not self.args:
             self.errorWrite("rm: missing operand\n")
             self.paramError()
@@ -78,7 +79,16 @@ or available locally via: info '(coreutils) rm invocation'\n"""
 
         try:
             optlist, args = getopt.gnu_getopt(
-                self.args, "rTfvh", ["help", "recursive", "force", "verbose"]
+                self.args,
+                "rTfvh",
+                [
+                    "help",
+                    "recursive",
+                    "force",
+                    "verbose",
+                    "preserve-root",
+                    "no-preserve-root",
+                ],
             )
         except getopt.GetoptError as err:
             self.errorWrite(f"rm: invalid option -- '{err.opt}'\n")
@@ -93,6 +103,10 @@ or available locally via: info '(coreutils) rm invocation'\n"""
                 force = True
             elif o in ("--verbose", "-v"):
                 verbose = True
+            elif o == "--preserve-root":
+                preserve_root = True
+            elif o == "--no-preserve-root":
+                preserve_root = False
             elif o in ("--help", "-h"):
                 self.help()
                 return
@@ -110,6 +124,24 @@ or available locally via: info '(coreutils) rm invocation'\n"""
             if node[fs.A_TYPE] == fs.T_DIR and not recursive:
                 self.errorWrite(f"rm: cannot remove '{f}': Is a directory\n")
                 self.exit_code = 1
+                continue
+            if f.rstrip("/").rsplit("/", 1)[-1] in (".", ".."):
+                self.errorWrite(
+                    f"rm: refusing to remove '.' or '..' directory: skipping '{f}'\n"
+                )
+                self.exit_code = 1
+                continue
+            if pname == "/":
+                if preserve_root:
+                    same = "" if f == "/" else " (same as '/')"
+                    self.errorWrite(
+                        f"rm: it is dangerous to operate recursively on '{f}'{same}\n"
+                        "rm: use --no-preserve-root to override this failsafe\n"
+                    )
+                    self.exit_code = 1
+                else:
+                    for name in self.fs.listdir("/"):
+                        self.fs.remove(f"/{name}")
                 continue
             self.fs.remove(pname)
             if verbose:
