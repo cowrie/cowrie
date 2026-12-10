@@ -234,9 +234,22 @@ class Command_mv(HoneyPotCommand):
                 self.exit_code = 1
                 continue
             if isdir:
-                destpath = posixpath.join(resolv(dest), posixpath.basename(src))
+                name = posixpath.basename(src.rstrip("/"))
+                destpath = posixpath.join(resolv(dest), name)
+                shown = posixpath.join(dest, name)
             else:
                 destpath = resolv(dest)
+                shown = dest
+                if not self.fs.isdir(posixpath.dirname(destpath)):
+                    self.errorWrite(f"mv: cannot stat '{dest}': Not a directory\n")
+                    self.exit_code = 1
+                    continue
+            if destpath.startswith(srcpath.rstrip("/") + "/"):
+                self.errorWrite(
+                    f"mv: cannot move '{src}' to a subdirectory of itself, '{shown}'\n"
+                )
+                self.exit_code = 1
+                continue
             self.fs.rename(srcpath, destpath)
 
 
