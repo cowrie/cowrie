@@ -52,3 +52,87 @@ class ShellUniqCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"test\n")
         self.proto.handle_CTRL_D()
         self.assertEqual(self.tr.value(), b"test\n\n" + PROMPT)
+
+
+class ShellUniqArgumentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+        self.tr = FakeTransport("", "31337")
+        self.proto.makeConnection(self.tr)
+        self._run(b"printf 'b\\na\\na\\nA\\nc\\n' > /tmp/t")
+
+    def tearDown(self) -> None:
+        self.proto.connectionLost()
+
+    def _run(self, line: bytes) -> bytes:
+        self.tr.clear()
+        self.proto.lineReceived(line)
+        output: bytes = self.tr.value()
+        return output
+
+    def test_reads_the_input_file(self) -> None:
+        self.assertEqual(self._run(b"uniq /tmp/t"), b"b\na\nA\nc\n" + PROMPT)
+
+    def test_input_file_wins_over_piped_stdin(self) -> None:
+        self.assertEqual(self._run(b"echo x | uniq /tmp/t"), b"b\na\nA\nc\n" + PROMPT)
+
+    def test_dash_reads_stdin(self) -> None:
+        self.assertEqual(self._run(b"uniq - < /tmp/t"), b"b\na\nA\nc\n" + PROMPT)
+
+    def test_options(self) -> None:
+        for line, expected in (
+            (b"uniq -c /tmp/t", b"      1 b\n      2 a\n      1 A\n      1 c\n"),
+            (b"uniq -d /tmp/t", b"a\n"),
+            (b"uniq -u /tmp/t", b"b\nA\nc\n"),
+            (b"uniq -i /tmp/t", b"b\na\nc\n"),
+            (b"uniq -ic /tmp/t", b"      1 b\n      3 a\n      1 c\n"),
+            (b"uniq --count --repeated /tmp/t", b"      2 a\n"),
+            (b"uniq -du /tmp/t", b""),
+            (b"cat /tmp/t | uniq -c", b"      1 b\n      2 a\n      1 A\n      1 c\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self._run(line), expected + PROMPT)
+
+    def test_options_on_typed_input(self) -> None:
+        self.tr.clear()
+        for line in (b"uniq -c", b"x", b"x", b"y"):
+            self.proto.lineReceived(line)
+        self.proto.handle_CTRL_D()
+        self.assertTrue(
+            self.tr.value().endswith(b"      2 x\n      1 y\n" + PROMPT),
+            self.tr.value(),
+        )
+
+    def test_version(self) -> None:
+        self.assertTrue(
+            self._run(b"uniq --version").startswith(b"uniq (GNU coreutils) 9.1\n")
+        )
+        self.assertEqual(self._run(b"echo $?"), b"0\n" + PROMPT)
+
+    def test_errors(self) -> None:
+        for line, expected in (
+            (b"uniq /nonexistent", b"uniq: /nonexistent: No such file or directory\n"),
+            (b"uniq /tmp", b"uniq: error reading '/tmp': Is a directory\n"),
+            (
+                b"uniq -x /tmp/t",
+                b"uniq: invalid option -- 'x'\n"
+                b"Try 'uniq --help' for more information.\n",
+            ),
+            (
+                b"uniq --foo /tmp/t",
+                b"uniq: unrecognized option '--foo'\n"
+                b"Try 'uniq --help' for more information.\n",
+            ),
+            (
+                b"uniq --count=3 /tmp/t",
+                b"uniq: option '--count' doesn't allow an argument\n"
+                b"Try 'uniq --help' for more information.\n",
+            ),
+            (
+                b"uniq /tmp/t a b",
+                b"uniq: extra operand 'b'\nTry 'uniq --help' for more information.\n",
+            ),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self._run(line), expected + PROMPT)
+                self.assertEqual(self._run(b"echo $?"), b"1\n" + PROMPT)
