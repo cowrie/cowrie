@@ -115,6 +115,26 @@ class ShellCutCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"printf 'abc\\nd\\n' | cut -c2-\n")
         self.assertEqual(self.tr.value(), b"bc\n\n" + PROMPT)
 
+    def test_cut_characters_come_out_in_input_order(self) -> None:
+        """The order of the LIST does not reorder the output."""
+        self.proto.lineReceived(b"echo abcdef | cut -c5,3,1\n")
+        self.assertEqual(self.tr.value(), b"ace\n" + PROMPT)
+
+    def test_cut_overlapping_character_ranges_select_once(self) -> None:
+        """A character named by two ranges is written once."""
+        self.proto.lineReceived(b"echo abcdef | cut -c1-3,2-5\n")
+        self.assertEqual(self.tr.value(), b"abcde\n" + PROMPT)
+
+    def test_cut_repeated_open_range_selects_once(self) -> None:
+        """Repeating a range does not repeat the line."""
+        self.proto.lineReceived(b"echo abcdef | cut -c2-,1-,1-,1\n")
+        self.assertEqual(self.tr.value(), b"abcdef\n" + PROMPT)
+
+    def test_cut_fields_come_out_in_input_order(self) -> None:
+        """Fields are written once each, in the order of the line."""
+        self.proto.lineReceived(b"echo a,b,c,d | cut -d, -f4,1-2,2\n")
+        self.assertEqual(self.tr.value(), b"a,b,d\n" + PROMPT)
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")
