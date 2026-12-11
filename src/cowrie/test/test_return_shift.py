@@ -95,6 +95,24 @@ class ReturnShiftTests(ShellSessionTestCase):
             with self.subTest(line=line):
                 self.assertEqual(self._run(line), expected)
 
+    def test_return_takes_only_a_decimal_number_of_64_bits(self) -> None:
+        for arg, expected in (
+            ("1_0", None),
+            ("9223372036854775808", None),
+            ("-9223372036854775809", None),
+            ("9223372036854775807", b"255\n"),
+            ("-9223372036854775808", b"0\n"),
+            ("' +7 '", b"7\n"),
+        ):
+            with self.subTest(arg=arg):
+                if expected is None:
+                    expected = (
+                        f"-bash: return: {arg}: numeric argument required\n2\n"
+                    ).encode()
+                self.assertEqual(
+                    self._run(f"f() {{ return {arg}; }}; f; echo $?"), expected
+                )
+
     # -- shift ---------------------------------------------------------------
 
     def test_shift_drops_the_first_parameters(self) -> None:
@@ -139,6 +157,17 @@ class ReturnShiftTests(ShellSessionTestCase):
         ):
             with self.subTest(line=line):
                 self.assertEqual(self._run(line), expected)
+
+    def test_shift_takes_only_a_decimal_number_of_64_bits(self) -> None:
+        for arg in ("1_0", "9223372036854775808"):
+            with self.subTest(arg=arg):
+                self.assertEqual(
+                    self._run(f"f() {{ shift {arg}; echo rc=$? $#; }}; f a b"),
+                    f"-bash: shift: {arg}: numeric argument required\nrc=1 2\n".encode(),
+                )
+        self.assertEqual(
+            self._run("f() { shift ' +1 '; echo rc=$? $#; }; f a b"), b"rc=0 1\n"
+        )
 
     def test_function_that_tries_a_tool_under_several_paths(self) -> None:
         # A script sent over SSH defines these two functions to check each
