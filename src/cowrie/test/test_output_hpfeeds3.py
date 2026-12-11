@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
+import types
 import unittest
 from typing import Any
 from unittest.mock import Mock, patch
@@ -17,9 +19,16 @@ from unittest.mock import Mock, patch
 from twisted.internet.task import Clock
 
 try:
-    from cowrie.output import hpfeeds3
-except ImportError:  # the hpfeeds package is an optional dependency
-    hpfeeds3 = None  # type: ignore[assignment]
+    import hpfeeds.twisted  # noqa: F401
+except ImportError:
+    # The hpfeeds client is an optional dependency; stub it so the plugin
+    # imports.
+    _twisted = types.ModuleType("hpfeeds.twisted")
+    _twisted.ClientSessionService = Mock  # type: ignore[attr-defined]
+    sys.modules["hpfeeds"] = types.ModuleType("hpfeeds")
+    sys.modules["hpfeeds.twisted"] = _twisted
+
+from cowrie.output import hpfeeds3
 
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
@@ -51,7 +60,6 @@ LOGIN = event("cowrie.login.success", username="root", password="hunter2")
 CLOSED = event("cowrie.session.closed", timestamp="2026-01-02T03:05:00.000000Z")
 
 
-@unittest.skipIf(hpfeeds3 is None, "hpfeeds is not installed")
 class HpfeedsOutputTests(unittest.TestCase):
     def setUp(self) -> None:
         with patch.object(hpfeeds3.Output, "start", lambda self: None):
