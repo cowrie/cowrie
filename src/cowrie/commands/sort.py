@@ -153,6 +153,7 @@ DECIMAL_NUMBER = re.compile(rb"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 DIGITS = re.compile(rb"(\d+)")
 POSITION = re.compile(r"(\d+)(?:\.(\d+))?([a-zA-Z]*)", re.ASCII)
 # The suffixes of -h in rising order; no suffix sorts before every one.
+# They are upper case, except that k stands for K.
 HUMAN_SUFFIXES = b"KMGTPEZY"
 
 
@@ -437,7 +438,8 @@ class Command_sort(HoneyPotCommand):
         value = cls.number(text)
         match = NUMBER.match(text)
         rest = text[match.end() :] if match else text
-        order = HUMAN_SUFFIXES.find(rest[:1].upper()) + 1 if rest[:1] else 0
+        suffix = rest[:1].replace(b"k", b"K")
+        order = HUMAN_SUFFIXES.find(suffix) + 1 if suffix else 0
         if value == 0:
             return (0, 0, value)
         sign = -1 if value < 0 else 1
