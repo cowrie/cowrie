@@ -485,7 +485,9 @@ Attributes:
     * `url`: the URL that failed
     * `error`: the failure reason (where available); `rate limit exceeded`,
       `address not allowed` or `name not resolved` for a download that was
-      not attempted
+      not attempted. Only `tftp` reports `name not resolved`; `wget`, `curl`
+      and `ftpget` report `address not allowed` for a name that did not
+      resolve as well
 
 cowrie.session.file_upload
 ==========================
