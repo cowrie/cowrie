@@ -173,6 +173,8 @@ class SortTests(unittest.TestCase):
                 "printf 'b\\na\\n' | sort -c; echo rc=$?",
                 b"sort: -:2: disorder: a\nrc=1\n",
             ),
+            ("printf 'b\\na\\n' | sort -C; echo rc=$?", b"rc=1\n"),
+            ("printf 'a\\nb\\n' | sort -C; echo rc=$?", b"rc=0\n"),
         ):
             with self.subTest(line=line):
                 self.assertEqual(self._run(line), expected)
