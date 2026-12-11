@@ -231,6 +231,20 @@ class ShellCutCommandTests(unittest.TestCase):
             b"Try 'cut --help' for more information.\n1\n" + PROMPT,
         )
 
+    def test_cut_empty_delimiter(self) -> None:
+        """An empty delimiter is the NUL byte: this line has none, so it is kept."""
+        self.proto.lineReceived(b"echo a,b,c | cut -d '' -f1; echo $?\n")
+        self.assertEqual(self.tr.value(), b"a,b,c\n0\n" + PROMPT)
+
+    def test_cut_delimiter_of_two_characters_is_refused(self) -> None:
+        """The delimiter is one character."""
+        self.proto.lineReceived(b"echo a,b,c | cut -d,, -f1; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"cut: the delimiter must be a single character\n"
+            b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+        )
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")
