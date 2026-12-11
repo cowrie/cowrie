@@ -109,6 +109,15 @@ class SortTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self._run(line), expected)
 
+    def test_a_key_with_only_b_does_not_take_the_global_ordering(self) -> None:
+        for line, expected in (
+            ("printf 'x 10\\ny 9\\nz 2\\n' | sort -n -k2b", b"x 10\nz 2\ny 9\n"),
+            ("printf 'x 10\\ny 9\\nz 2\\n' | sort -n -k2,2b", b"x 10\nz 2\ny 9\n"),
+            ("printf 'x 10\\ny 9\\nz 2\\n' | sort -r -k2b", b"x 10\nz 2\ny 9\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self._run(line), expected)
+
     def test_unique_and_stable(self) -> None:
         """-u keeps the first line of each run of equal keys."""
         for line, expected in (
