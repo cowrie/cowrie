@@ -319,6 +319,11 @@ class CommandTests(unittest.TestCase):
         )
         self.assertEqual(failed, [(self.BLOCKED, NOT_ALLOWED)])
 
+    def test_wget_background_without_url_gives_no_notice(self) -> None:
+        out, failed = self.run_line("wget -b")
+        self.assertTrue(out.startswith(b"wget: missing URL\n"), out)
+        self.assertEqual(failed, [])
+
 
 if __name__ == "__main__":
     unittest.main()

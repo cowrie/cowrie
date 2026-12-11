@@ -182,8 +182,6 @@ class Command_wget(HoneyPotCommand):
             self.errorWrite(download_options.message("wget", err))
             self.exit(2)
             return
-        if parsed.notice:
-            self.write(parsed.notice.format(pid=self.pid))
         self.args = parsed.args
         for unfetched in parsed.more_urls:
             report_download_refused(
@@ -223,6 +221,9 @@ class Command_wget(HoneyPotCommand):
             self.print_usage_error("missing URL")
             self.exit()
             return
+
+        if parsed.notice:
+            self.write(parsed.notice.format(pid=self.pid))
 
         self.outfile = None
         self.quiet = False
