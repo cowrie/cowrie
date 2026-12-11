@@ -202,6 +202,23 @@ class PsTerminalTests(PsTests):
             lines = self.run_line(f"{line}; echo $?")
             self.assertEqual([lines[0], lines[-1]], [f"error: {error}", "1"])
 
+    def test_numbers_int_does_not_take(self) -> None:
+        """A digit outside ASCII and a number of 5000 digits are no process
+        ID and no width; ps complains and the shell goes on."""
+        for number in ("²", "1" * 5000):
+            for line, error in (
+                (f"ps -p {number}", "process ID list syntax error"),
+                (f"ps --cols {number}", "number of columns must be positive integer"),
+            ):
+                lines = self.run_line(f"{line}; echo $?")
+                self.assertEqual([lines[0], lines[-1]], [f"error: {error}", "1"])
+        lines = self.run_line("ps ²; echo $?")
+        self.assertEqual([lines[2], lines[-1]], ["Usage:", "1"])
+        lines = self.run_line(f"ps {'1' * 5000}; echo $?")
+        self.assertEqual(
+            [lines[0], lines[-1]], ["error: process ID list syntax error", "1"]
+        )
+
     def test_long_options(self) -> None:
         self.assertEqual(self.run_line("ps --help")[1:3], ["Usage:", " ps [options]"])
         self.assertEqual(

@@ -113,6 +113,12 @@ def next_word(args: list[str]) -> str:
     return args.pop(0) if args else ""
 
 
+def is_number(text: str) -> bool:
+    """Whether a word is a number as the tools read one: ASCII digits, few
+    enough to fit the C long they keep it in."""
+    return text.isascii() and text.isdigit() and len(text) <= 18
+
+
 def split_list(text: str) -> list[str]:
     return [item for item in text.replace(",", " ").split() if item]
 
@@ -242,7 +248,7 @@ class Command_ps(HoneyPotCommand):
                     self.bsd_options(arg[1:], args)
                 else:
                     self.dash_options(arg[1:], args)
-            elif arg.replace(",", "").isdigit():
+            elif is_number(arg[:1]):
                 self.bsd = True
                 self.add_pids(arg)
             else:
@@ -271,7 +277,7 @@ class Command_ps(HoneyPotCommand):
         return False
 
     def set_columns(self, value: str) -> None:
-        if not value.isdigit():
+        if not is_number(value):
             raise UsageError(BAD_COLUMNS)
         self.columns_given = int(value)
 
@@ -359,7 +365,7 @@ class Command_ps(HoneyPotCommand):
 
     def add_pids(self, text: str) -> None:
         items = split_list(text)
-        if not items or not all(item.isdigit() for item in items):
+        if not items or not all(is_number(item) for item in items):
             raise UsageError(BAD_PIDS)
         self.pids = [*(self.pids or []), *(int(item) for item in items)]
 

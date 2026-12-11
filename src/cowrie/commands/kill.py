@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from cowrie.commands.ps import comm_of, machine_processes, next_word
+from cowrie.commands.ps import comm_of, is_number, machine_processes, next_word
 from cowrie.shell import matching
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.fs import FileNotFound
@@ -211,7 +211,7 @@ def signal_number(text: str) -> int | None:
     """The number of a signal given as a number or as a name, with or without
     SIG, in either case. None for anything else."""
     if text.isdigit():
-        return int(text) if int(text) <= 64 else None
+        return int(text) if is_number(text) and int(text) <= 64 else None
     name = text.upper().removeprefix("SIG")
     if name in SIGNALS:
         return SIGNALS.index(name) + 1
@@ -239,7 +239,7 @@ def bash_list_entry(arg: str) -> str | None:
     """What the builtin prints for an argument of kill -l: the name of a
     signal number, or of the signal that ended a process with this exit
     status, and the number of a signal name. None for anything else."""
-    if arg.isdigit():
+    if is_number(arg):
         number = int(arg) - 128 if int(arg) > 128 else int(arg)
         return signal_name(number)
     found = signal_number(arg)
@@ -249,7 +249,7 @@ def bash_list_entry(arg: str) -> str | None:
 def is_pid_argument(arg: str) -> bool:
     """Whether an argument is a process ID, or a negative one for a process
     group."""
-    return arg.lstrip("-").isdigit() and arg.count("-") <= 1
+    return is_number(arg.lstrip("-")) and arg.count("-") <= 1
 
 
 def pattern_hit(
@@ -500,7 +500,7 @@ class Command_kill(ProcessCommand):
 
     def program_signal(self, name: str, arg: str) -> int | None:
         """The signal of -9 or -KILL. None after a complaint."""
-        if arg[1:].isdigit():
+        if is_number(arg[1:]):
             return int(arg[1:])
         found = signal_number(arg[1:])
         if found is None:
@@ -512,7 +512,7 @@ class Command_kill(ProcessCommand):
         if not value:
             self.write(KILL_NAMES)
             return
-        if value.isdigit():
+        if is_number(value):
             found_name = signal_name(int(value) & 127)
             if found_name is not None:
                 self.write(f"{'POLL' if found_name == 'IO' else found_name}\n")
@@ -682,7 +682,7 @@ class Command_pgrep(ProcessCommand):
             for user in values.get(letter, "").replace(",", " ").split()
         }
         parents = {
-            int(pid) for pid in values.get("P", "").replace(",", " ").split() if pid.isdigit()
+            int(pid) for pid in values.get("P", "").replace(",", " ").split() if is_number(pid)
         }  # fmt: skip
         chosen = [
             row
