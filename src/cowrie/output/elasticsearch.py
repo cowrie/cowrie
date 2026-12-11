@@ -8,11 +8,32 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 from elasticsearch import Elasticsearch, NotFoundError
 
 import cowrie.core.output
 from cowrie.core.config import CowrieConfig
+
+
+def node_url(host: str, port: str, use_ssl: bool) -> str:
+    """
+    The URL of the Elasticsearch node. ``host`` is a bare name or address, or
+    a full URL; a port it names wins over ``port``.
+    """
+    if "://" not in host:
+        if host.count(":") > 1 and not host.startswith("["):
+            # an IPv6 address
+            host = f"[{host}]"
+        host = f"{'https' if use_ssl else 'http'}://{host}"
+    url = urlsplit(host)
+    if use_ssl and url.scheme != "https":
+        # do not send events and credentials unencrypted
+        msg = f"output_elasticsearch: ssl is enabled, but host uses {url.scheme}://"
+        raise ValueError(msg)
+    if url.port is None:
+        url = url._replace(netloc=f"{url.netloc}:{port}")
+    return url.geturl()
 
 
 class Output(cowrie.core.output.Output):
@@ -28,8 +49,8 @@ class Output(cowrie.core.output.Output):
         host = CowrieConfig.get("output_elasticsearch", "host")
         port = CowrieConfig.get("output_elasticsearch", "port")
         self.index = CowrieConfig.get("output_elasticsearch", "index")
-        self.pipeline = CowrieConfig.get(
-            "output_elasticsearch", "pipeline", fallback=None
+        self.pipeline = (
+            CowrieConfig.get("output_elasticsearch", "pipeline", fallback=None) or None
         )
         # new options (creds + https)
         username = CowrieConfig.get("output_elasticsearch", "username", fallback=None)
@@ -45,21 +66,14 @@ class Output(cowrie.core.output.Output):
         if (username is not None) and (password is not None):
             options["basic_auth"] = (username, password)
 
-        # the client needs a full URL; host may already include the scheme
-        if "://" not in host:
-            host = f"{'https' if use_ssl else 'http'}://{host}"
-        is_https = host.lower().startswith("https://")
-        if use_ssl and not is_https:
-            # do not send events and credentials unencrypted
-            msg = "output_elasticsearch: ssl is enabled, but host starts with http://"
-            raise ValueError(msg)
-        if is_https:
+        url = node_url(host, port, use_ssl)
+        if url.startswith("https://"):
             options["ssl_show_warn"] = False
             options["verify_certs"] = verify_certs
             if verify_certs and ca_certs:
                 options["ca_certs"] = ca_certs
 
-        self.es = Elasticsearch(f"{host}:{port}", **options)
+        self.es = Elasticsearch(url, **options)
 
         self.check_index()
 
@@ -83,15 +97,14 @@ class Output(cowrie.core.output.Output):
         This function ensures that the right mapping is set up
         to convert source ip (src_ip) into geo data.
         """
-        if self.es.indices.exists(index=self.index):
-            # Add mapping (to add geo field -> for geoip)
-            # The new feature is named 'geo'.
-            # You can put mappings several times, if it exists the
-            # PUT requests will be ignored.
-            self.es.indices.put_mapping(
-                index=self.index,
-                properties={"geo": {"properties": {"location": {"type": "geo_point"}}}},
-            )
+        # Add mapping (to add geo field -> for geoip)
+        # The new feature is named 'geo'.
+        # You can put mappings several times, if it exists the
+        # PUT requests will be ignored.
+        self.es.indices.put_mapping(
+            index=self.index,
+            properties={"geo": {"properties": {"location": {"type": "geo_point"}}}},
+        )
 
     def check_geoip_pipeline(self):
         """
