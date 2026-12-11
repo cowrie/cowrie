@@ -63,3 +63,54 @@ class GccTests(unittest.TestCase):
             self.tr.value(),
             b"gcc: fatal error: no input files\ncompilation terminated.\n" + PROMPT,
         )
+
+    def test_unwritable_output_file_fails_like_ld(self) -> None:
+        self.proto.lineReceived(b"echo f > /tmp/f")
+        for target, reason in (
+            (b"/nonexistent/x", b"No such file or directory"),
+            (b"/tmp/f/x", b"Not a directory"),
+            (b"/proc/x", b"Permission denied"),
+        ):
+            with self.subTest(target=target):
+                self.tr.clear()
+                self.proto.lineReceived(b"gcc /tmp/x.c -o " + target)
+                self.clock.advance(2)
+                self.assertEqual(
+                    self.tr.value(),
+                    b"/usr/bin/ld: cannot open output file "
+                    + target
+                    + b": "
+                    + reason
+                    + b"\ncollect2: error: ld returned 1 exit status\n"
+                    + PROMPT,
+                )
+                self.tr.clear()
+                self.proto.lineReceived(b"echo $?")
+                self.assertEqual(self.tr.value(), b"1\n" + PROMPT)
+        self.assertTrue(self.proto.fs.isfile("/tmp/f"))
+        self.assertFalse(self.proto.fs.exists("/nonexistent/x"))
+
+    def test_output_to_directory_keeps_directory(self) -> None:
+        self.proto.lineReceived(b"gcc /tmp/x.c -o /tmp")
+        self.clock.advance(2)
+        self.assertEqual(
+            self.tr.value(),
+            b"/usr/bin/ld: cannot open output file /tmp: Is a directory\n"
+            b"collect2: error: ld returned 1 exit status\n" + PROMPT,
+        )
+        self.tr.clear()
+        self.proto.lineReceived(b"echo $?")
+        self.assertEqual(self.tr.value(), b"1\n" + PROMPT)
+        self.assertTrue(self.proto.fs.isdir("/tmp"))
+        self.assertTrue(self.proto.fs.exists("/tmp/x.c"))
+
+    def test_relative_output_file(self) -> None:
+        self.proto.lineReceived(b"cd /tmp")
+        self.tr.clear()
+        self.proto.lineReceived(b"gcc x.c -o prog")
+        self.clock.advance(2)
+        self.proto.lineReceived(b"echo $?")
+        self.assertEqual(
+            self.tr.value(), b"root@unitTest:/tmp# 0\nroot@unitTest:/tmp# "
+        )
+        self.assertTrue(self.proto.fs.isfile("/tmp/prog"))
