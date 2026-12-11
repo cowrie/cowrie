@@ -55,3 +55,44 @@ class ShellBase64CommandTests(unittest.TestCase):
     def test_base64_empty_file(self) -> None:
         self.proto.lineReceived(b"base64 /dev/null")
         self.assertEqual(self.tr.value(), PROMPT)
+
+    def test_base64_wraps_at_76_columns(self) -> None:
+        self.proto.lineReceived(b"printf '%0100d' 0 | tr 0 a | base64")
+        self.assertEqual(
+            self.tr.value(),
+            b"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh\n"
+            b"YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYQ==\n" + PROMPT,
+        )
+
+    def test_base64_wrap_option(self) -> None:
+        for line, expected in (
+            (
+                b"echo cowrie | base64 -w 4",
+                b"Y293\ncmll\nCg==\n",
+            ),
+            (
+                b"echo cowrie | base64 --wrap=5",
+                b"Y293c\nmllCg\n==\n",
+            ),
+            (
+                b"echo cowrie | base64 -w0",
+                b"Y293cmllCg==",
+            ),
+        ):
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line)
+                self.assertEqual(self.tr.value(), expected + PROMPT)
+
+    def test_base64_invalid_wrap_size(self) -> None:
+        for size in (b"x", b"-1", b"1_0"):
+            with self.subTest(size=size):
+                self.tr.clear()
+                self.proto.lineReceived(b"echo cowrie | base64 -w " + size)
+                self.assertEqual(
+                    self.tr.value(),
+                    b"base64: invalid wrap size: '" + size + b"'\n" + PROMPT,
+                )
+                self.tr.clear()
+                self.proto.lineReceived(b"echo $?")
+                self.assertEqual(self.tr.value(), b"1\n" + PROMPT)

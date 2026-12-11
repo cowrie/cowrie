@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import binascii
 import getopt
+import re
 import sys
 
 from cowrie.shell.command import HoneyPotCommand
@@ -25,10 +26,12 @@ class Command_base64(HoneyPotCommand):
 
     mode: str
     ignore: bool
+    wrap: int
 
     def start(self) -> None:
         self.mode = "e"
         self.ignore = False
+        self.wrap = 76
 
         try:
             optlist, args = getopt.getopt(
@@ -90,8 +93,15 @@ Written by Simon Josefsson.
             elif opt[0] == "-i" or opt[0] == "--ignore-garbage":
                 self.ignore = True
 
-            elif opt[0] == "-w" or opt[0] == "wrap":
-                pass
+            elif opt[0] == "-w" or opt[0] == "--wrap":
+                if (
+                    not re.fullmatch(r"[ \t\n\v\f\r]*[+-]?[0-9]+", opt[1])
+                    or int(opt[1]) < 0
+                ):
+                    self.errorWrite(f"base64: invalid wrap size: '{opt[1]}'\n")
+                    self.exit(1)
+                    return
+                self.wrap = int(opt[1])
 
         if len(args) == 0:
             if self.input_data is not None:
@@ -134,7 +144,16 @@ Try 'base64 --help' for more information.
 
         if self.mode == "e":
             if s:
-                self.writeBytes(base64.b64encode(s) + b"\n")
+                encoded = base64.b64encode(s)
+                if self.wrap:
+                    encoded = (
+                        b"\n".join(
+                            encoded[i : i + self.wrap]
+                            for i in range(0, len(encoded), self.wrap)
+                        )
+                        + b"\n"
+                    )
+                self.writeBytes(encoded)
         else:
             # Like GNU base64 without -i, a byte outside the alphabet (other
             # than a line break) is an error, not something to skip.
