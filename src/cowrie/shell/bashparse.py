@@ -978,8 +978,9 @@ class BashParser:
             if node is None:
                 # The input ends after the "|": bash reads on for the stage.
                 return SyntaxError_(token="", incomplete=True)
-            if self._token_type(node) == "PIPE":
-                return SyntaxError_(token="|")
+            if isinstance(node, Token) and node.type in _STAGE_END:
+                # An operator where the stage should be: "a | | b", "a | ; b".
+                return SyntaxError_(token=str(node.value))
             stages.append(self._parse_command(line, cursor, None))
         if len(stages) == 1:
             return stages[0]
