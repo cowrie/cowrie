@@ -995,14 +995,14 @@ class BashParser:
         """``! pipeline``. Like the other reserved words, ``!`` is recognised
         only as an unquoted word of its own at the start of a statement, so
         ``echo !``, ``'!' cmd`` and ``!cmd`` are unchanged. A bare ``!``
-        before ``;``, a newline or the end of the input negates an empty
+        before ``;``, ``&``, a newline or the end of the input negates an empty
         command (status 1), as in bash; ``&&``, ``||`` or a closing reserved
         word straight after it is a syntax error.
         """
         cursor.next()  # "!"
         node = cursor.peek()
         token_type = self._token_type(node)
-        if node is None or token_type == "NEWLINE":
+        if node is None or token_type in ("NEWLINE", "AMP"):
             return Negation(statement=None, op=op)
         if token_type == "SEP":
             assert isinstance(node, Token)
