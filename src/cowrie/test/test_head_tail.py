@@ -18,6 +18,7 @@ os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_SHELL_FILESYSTEM"] = "src/cowrie/data/fs.pickle"
 
 PROMPT = b"root@unitTest:~# "
+TMP_PROMPT = b"root@unitTest:/tmp# "
 
 
 class HeadTailTests(unittest.TestCase):
@@ -97,6 +98,73 @@ class HeadTailTests(unittest.TestCase):
             self.run_line(b"tail /nonexist; echo rc=$?"),
             b"tail: cannot open '/nonexist' for reading: "
             b"No such file or directory\nrc=1\n",
+        )
+
+
+class HeadTailHeaderTests(unittest.TestCase):
+    """Headers as GNU coreutils 9.4 prints them for -q, -v and several inputs."""
+
+    def setUp(self) -> None:
+        self.proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+        self.tr = FakeTransport("", "31337")
+        self.proto.makeConnection(self.tr)
+        self.proto.lineReceived(b"cd /tmp")
+        self.proto.lineReceived(b"printf '1\\n2\\n' > a")
+        self.proto.lineReceived(b"printf 'x\\n' > b")
+
+    def tearDown(self) -> None:
+        self.proto.connectionLost()
+
+    def run_line(self, line: bytes) -> bytes:
+        self.tr.clear()
+        self.proto.lineReceived(line)
+        output: bytes = self.tr.value()
+        self.assertTrue(output.endswith(TMP_PROMPT), output)
+        return output[: -len(TMP_PROMPT)]
+
+    def test_quiet_and_verbose(self) -> None:
+        for line, expected in (
+            (b"head a b", b"==> a <==\n1\n2\n\n==> b <==\nx\n"),
+            (b"head -q a b", b"1\n2\nx\n"),
+            (b"head --silent -n1 a b", b"1\nx\n"),
+            (b"head -v a", b"==> a <==\n1\n2\n"),
+            (b"head --verbose -c1 a", b"==> a <==\n1"),
+            (b"head -q -v a", b"==> a <==\n1\n2\n"),
+            (b"head -v -q a b", b"1\n2\nx\n"),
+            (b"tail -q a b", b"1\n2\nx\n"),
+            (b"tail -v -n1 a", b"==> a <==\n2\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.run_line(line), expected)
+
+    def test_standard_input(self) -> None:
+        for line, expected in (
+            (b"cat b | head -v", b"==> standard input <==\nx\n"),
+            (
+                b"cat b | head - a",
+                b"==> standard input <==\nx\n\n==> a <==\n1\n2\n",
+            ),
+            (b"cat b | tail -q - a", b"x\n1\n2\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.run_line(line), expected)
+
+    def test_no_header_for_a_file_that_cannot_be_opened(self) -> None:
+        self.assertEqual(
+            self.run_line(b"head a nonexist b; echo rc=$?"),
+            b"==> a <==\n1\n2\n"
+            b"head: cannot open 'nonexist' for reading: No such file or directory\n"
+            b"\n==> b <==\nx\nrc=1\n",
+        )
+        self.assertEqual(
+            self.run_line(b"tail -v nonexist"),
+            b"tail: cannot open 'nonexist' for reading: No such file or directory\n",
+        )
+
+    def test_header_before_a_directory_error(self) -> None:
+        self.assertEqual(
+            self.run_line(b"head -v /tmp"),
+            b"==> /tmp <==\nhead: error reading '/tmp': Is a directory\n",
         )
 
 
