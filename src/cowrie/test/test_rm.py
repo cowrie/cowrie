@@ -89,6 +89,15 @@ class ShellRmRootTests(unittest.TestCase):
         self.assertEqual(self.proto.fs.listdir("/"), [])
         self.assertEqual(self._run(b"echo alive"), b"alive\n" + PROMPT)
 
+    def test_capital_r_is_recursive(self) -> None:
+        self._run(b"mkdir /tmp/dir")
+        self.assertEqual(self._run(b"rm -R /tmp/dir"), PROMPT)
+        self.assertFalse(self.proto.fs.exists("/tmp/dir"))
+        self.assertEqual(
+            self._run(b"rm -Rf /"),
+            b"rm: it is dangerous to operate recursively on '/'\n" + FAILSAFE + PROMPT,
+        )
+
     def test_empty_operand_is_a_missing_file(self) -> None:
         self._run(b"cd /tmp")
         self.assertEqual(

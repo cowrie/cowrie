@@ -80,7 +80,7 @@ or available locally via: info '(coreutils) rm invocation'\n"""
         try:
             optlist, args = getopt.gnu_getopt(
                 self.args,
-                "rTfvh",
+                "rRTfvh",
                 [
                     "help",
                     "recursive",
