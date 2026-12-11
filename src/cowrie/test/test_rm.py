@@ -89,6 +89,22 @@ class ShellRmRootTests(unittest.TestCase):
         self.assertEqual(self.proto.fs.listdir("/"), [])
         self.assertEqual(self._run(b"echo alive"), b"alive\n" + PROMPT)
 
+    def test_empty_operand_is_a_missing_file(self) -> None:
+        self._run(b"cd /tmp")
+        self.assertEqual(
+            self._run(b"rm -r ''"),
+            b"rm: cannot remove '': No such file or directory\n"
+            + b"root@unitTest:/tmp# ",
+        )
+        self.assertEqual(self._run(b"echo $?"), b"1\nroot@unitTest:/tmp# ")
+        self.assertTrue(self.proto.fs.isdir("/tmp"))
+
+    def test_empty_operand_is_ignored_with_force(self) -> None:
+        self._run(b"cd /tmp")
+        self.assertEqual(self._run(b"rm -rf ''"), b"root@unitTest:/tmp# ")
+        self.assertEqual(self._run(b"echo $?"), b"0\nroot@unitTest:/tmp# ")
+        self.assertTrue(self.proto.fs.isdir("/tmp"))
+
 
 if __name__ == "__main__":
     unittest.main()
