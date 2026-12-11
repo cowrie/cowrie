@@ -140,6 +140,12 @@ class BashParseVariableTests(unittest.TestCase):
             ],
         )
 
+    def test_tilde_prefix_ends_at_a_colon(self) -> None:
+        self.assertEqual(
+            self._tokens("echo ~: ~:/x ~root:x ~nosuch:x ~/a:~ a:~"),
+            ["echo", "/root:", "/root:/x", "/root:x", "~nosuch:x", "/root/a:~", "a:~"],
+        )
+
     def test_tilde_result_is_not_split(self) -> None:
         self.ctx.env["HOME"] = "/home/a b"
         self.assertEqual(self._tokens("echo ~/x"), ["echo", "/home/a b/x"])

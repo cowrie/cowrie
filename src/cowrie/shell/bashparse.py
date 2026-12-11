@@ -1467,18 +1467,16 @@ class BashParser:
         """Expand the tilde-prefixes in one unquoted literal of a word.
 
         A tilde-prefix is a ``~`` and the characters after it up to the
-        first ``/``. It starts a word; in a NAME=value word (an assignment,
-        or an argument that looks like one, as bash outside POSIX mode
-        allows) it may also start the value or follow a ``:``, and ends at
-        ``/`` or ``:`` (``PATH=~/bin:~/sbin``). A prefix that runs on into a
+        first ``/`` or ``:``. It starts a word; in a NAME=value word (an
+        assignment, or an argument that looks like one, as bash outside
+        POSIX mode allows) it may also start the value or follow a ``:``
+        (``PATH=~/bin:~/sbin``). A prefix that runs on into a
         quoted or expanded part of the word is not expanded (``~"/x"``,
         ``'~'``), and neither is one :meth:`ShellContext.expand_tilde` has no
         directory for (``~nosuchuser``). The result is not split.
         """
         starts: list[int] = []
-        stops = "/"
         if assignment:
-            stops = "/:"
             # The value starts after the first "=", in the word's first atom.
             value = text.index("=") + 1 if first else 0
             if first and text.startswith("~", value):
@@ -1492,7 +1490,7 @@ class BashParser:
             starts.append(0)
         for start in sorted(set(starts), reverse=True):
             end = next(
-                (i for i in range(start + 1, len(text)) if text[i] in stops), len(text)
+                (i for i in range(start + 1, len(text)) if text[i] in "/:"), len(text)
             )
             if end == len(text) and not last:
                 continue
