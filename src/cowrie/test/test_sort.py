@@ -123,6 +123,20 @@ class SortTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(self._run(line), expected)
 
+    def test_long_options_the_help_text_names(self) -> None:
+        for line, expected in (
+            ("printf 'a10\\na2\\n' | sort --version-sort", b"a2\na10\n"),
+            ("printf '1e1\\n9\\n' | sort --general-numeric-sort", b"9\n1e1\n"),
+            ("printf 'b\\na\\n' | sort --parallel=2 --buffer-size=1M", b"a\nb\n"),
+            ("printf 'b\\na\\n' | sort --temporary-directory=/tmp", b"a\nb\n"),
+            ("printf 'b\\na\\n' | sort --batch-size=4", b"a\nb\n"),
+            ("printf 'b\\na\\n' | sort --compress-program=gzip", b"a\nb\n"),
+            ("printf 'b\\na\\n' | sort --dictionary-order", b"a\nb\n"),
+            ("printf 'b\\na\\n' | sort --ignore-nonprinting", b"a\nb\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self._run(line), expected)
+
     def test_unique_and_stable(self) -> None:
         """-u keeps the first line of each run of equal keys."""
         for line, expected in (

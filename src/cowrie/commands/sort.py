@@ -113,23 +113,33 @@ Written by Mike Haertel and Paul Eggert.
 
 SHORT_OPTIONS = "bCcdfghik:Mmno:RrsS:T:t:uVy:z"
 LONG_OPTIONS = [
+    "batch-size=",
+    "buffer-size=",
     "check",
+    "compress-program=",
+    "dictionary-order",
     "field-separator=",
+    "general-numeric-sort",
     "help",
     "human-numeric-sort",
     "ignore-case",
     "ignore-leading-blanks",
+    "ignore-nonprinting",
     "key=",
     "numeric-sort",
     "output=",
+    "parallel=",
     "reverse",
     "stable",
+    "temporary-directory=",
     "unique",
     "version",
+    "version-sort",
 ]
 LONG_TO_SHORT = {
     "--check": "-c",
     "--field-separator": "-t",
+    "--general-numeric-sort": "-g",
     "--human-numeric-sort": "-h",
     "--ignore-case": "-f",
     "--ignore-leading-blanks": "-b",
@@ -139,6 +149,7 @@ LONG_TO_SHORT = {
     "--reverse": "-r",
     "--stable": "-s",
     "--unique": "-u",
+    "--version-sort": "-V",
 }
 # The texts --help and --version print.
 INFO_TEXTS = {"--help": SORT_HELP, "--version": SORT_VERSION}
