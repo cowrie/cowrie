@@ -46,7 +46,7 @@ class Command_cut(HoneyPotCommand):
             self.exit(1)
             return
 
-        delimiter = "\t"
+        delimiter = None
         field_spec = None
         suppress = False
         by_byte = False
@@ -72,15 +72,25 @@ class Command_cut(HoneyPotCommand):
                 field_spec = val
                 by_byte = True
 
+        usage_error = None
         if field_spec is None:
-            self.errorWrite(
-                "cut: you must specify a list of bytes, characters, or fields\n"
+            usage_error = "you must specify a list of bytes, characters, or fields"
+        elif by_byte and delimiter is not None:
+            usage_error = (
+                "an input delimiter may be specified only when operating on fields"
             )
+        elif by_byte and suppress:
+            usage_error = (
+                "suppressing non-delimited lines makes sense\n"
+                "\tonly when operating on fields"
+            )
+        if field_spec is None or usage_error is not None:
+            self.errorWrite(f"cut: {usage_error}\n")
             self.errorWrite("Try 'cut --help' for more information.\n")
             self.exit(1)
             return
 
-        self.delimiter = delimiter
+        self.delimiter = "\t" if delimiter is None else delimiter
         self.field_spec = field_spec
         self.suppress = suppress
         self.by_byte = by_byte
