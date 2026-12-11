@@ -107,6 +107,8 @@ class Command_cut(HoneyPotCommand):
 
         Returns a list of (start, end) tuples where indices are 0-based.
         end=None means 'to the end of the line'.
+        The ranges are in ascending order and do not overlap, so the output
+        follows the order of the line and is never longer than the line.
         """
         ranges: list[tuple[int, int | None]] = []
         for part in spec.split(","):
@@ -118,7 +120,20 @@ class Command_cut(HoneyPotCommand):
             else:
                 idx = int(part) - 1
                 ranges.append((idx, idx + 1))
-        return ranges
+        ranges.sort(key=lambda r: r[0])
+        merged: list[tuple[int, int | None]] = []
+        for start, end in ranges:
+            if not merged:
+                merged.append((start, end))
+                continue
+            last_start, last_end = merged[-1]
+            if last_end is None:
+                break
+            if start > last_end:
+                merged.append((start, end))
+            elif end is None or end > last_end:
+                merged[-1] = (last_start, end)
+        return merged
 
     def _select_fields(self, fields: list[str]) -> list[str]:
         """Select fields based on the parsed field specification."""
