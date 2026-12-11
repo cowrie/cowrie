@@ -440,6 +440,20 @@ class BashParseStatementTests(unittest.TestCase):
                 assert isinstance(node, SyntaxError_)
                 self.assertEqual(node.token, token)
 
+    def test_pipe_before_a_list_operator_is_syntax_error(self) -> None:
+        # The token bash 5.3 names for each line.
+        for line, token in (
+            ("echo a | ; cat", ";"),
+            ("echo a | && cat", "&&"),
+            ("echo a | || cat", "||"),
+            ("echo a | & cat", "&"),
+            ("echo a | &", "&"),
+        ):
+            with self.subTest(line=line):
+                node = self.parser.parse(line)[0]
+                assert isinstance(node, SyntaxError_)
+                self.assertEqual(node.token, token)
+
     def test_lone_dollar_in_double_quotes(self) -> None:
         # bash keeps a "$" that starts no expansion: echo "cost: 5$" prints it.
         for line, expected in (
