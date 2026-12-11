@@ -221,6 +221,19 @@ class SortTests(unittest.TestCase):
             with self.subTest(line=line[-30:]):
                 self.assertEqual(self._run(line), expected)
 
+    def test_general_numeric_takes_a_hexadecimal_number_of_any_size(self) -> None:
+        digits = "f" * 400
+        self.assertEqual(
+            self._run(
+                f"printf '0x{digits}\\n5\\n-0x{digits}\\n' | sort -g | head -c 9"
+            ),
+            b"-0xffffff",
+        )
+        self.assertEqual(
+            self._run(f"printf '0x{digits}\\n5\\n-0x{digits}\\n' | sort -g | tail -2"),
+            f"5\n0x{digits}\n".encode(),
+        )
+
     def test_a_tool_check_runs_it_without_input(self) -> None:
         # A script sent over SSH tests each tool it needs this way.
         self.assertEqual(self._run("sort </dev/null >/dev/null 2>&1; echo $?"), b"0\n")

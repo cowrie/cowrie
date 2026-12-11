@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import functools
 import getopt
+import math
 import posixpath
 import re
 from dataclasses import dataclass
@@ -450,7 +451,11 @@ class Command_sort(HoneyPotCommand):
             return (0, 0.0)
         digits = match.group(0).decode("ascii")
         if "x" in digits.lower():
-            return (1, float(int(digits, 16)))
+            try:
+                return (1, float(int(digits, 16)))
+            except OverflowError:
+                # Too large for a float: infinite, as a large decimal is.
+                return (1, -math.inf if digits.startswith("-") else math.inf)
         return (1, float(digits))
 
     @staticmethod
