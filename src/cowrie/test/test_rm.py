@@ -98,6 +98,25 @@ class ShellRmRootTests(unittest.TestCase):
             b"rm: it is dangerous to operate recursively on '/'\n" + FAILSAFE + PROMPT,
         )
 
+    def test_repeated_trailing_slashes_are_shown_as_one(self) -> None:
+        self.assertEqual(
+            self._run(b"rm -r ///"),
+            b"rm: it is dangerous to operate recursively on '/'\n" + FAILSAFE + PROMPT,
+        )
+        self.assertEqual(
+            self._run(b"rm /tmp///"),
+            b"rm: cannot remove '/tmp/': Is a directory\n" + PROMPT,
+        )
+        self.assertEqual(
+            self._run(b"rm -r /tmp/.///"),
+            b"rm: refusing to remove '.' or '..' directory: skipping '/tmp/./'\n"
+            + PROMPT,
+        )
+        self.assertEqual(
+            self._run(b"rm /nosuch//"),
+            b"rm: cannot remove '/nosuch/': No such file or directory\n" + PROMPT,
+        )
+
     def test_empty_operand_is_a_missing_file(self) -> None:
         self._run(b"cd /tmp")
         self.assertEqual(
