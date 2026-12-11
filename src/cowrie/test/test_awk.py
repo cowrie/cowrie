@@ -132,6 +132,56 @@ class ShellEchoCommandTests(unittest.TestCase):
             b"1\n",
         )
 
+    def test_comparison_patterns(self) -> None:
+        """A comparison selects the records, as in mawk 1.3.4 and GNU Awk
+        5.2.1 (Debian 12): two numbers compare as numbers, anything else as
+        strings; a field that does not exist is the empty string."""
+        self.run_line(b"echo 'Filesystem Size Used Avail Use% Mounted on' > /tmp/df")
+        self.run_line(b"echo 'udev 2.0G 0 2.0G 0% /dev' >> /tmp/df")
+        self.run_line(b"echo 'tmpfs 396M 512K 396M 1% /run' >> /tmp/df")
+        cases = {
+            b"FNR == 2 {print $2;}": b"2.0G\n",
+            b"NR==1": b"Filesystem Size Used Avail Use% Mounted on\n",
+            b"NR>1 {print $1}": b"udev\ntmpfs\n",
+            b"NR!=2{print NR, $1}": b"1 Filesystem\n3 tmpfs\n",
+            b"NF >= 7 {print NF}": b"7\n",
+            b'$1 == "udev" {print $2}': b"2.0G\n",
+            b'$1 != "udev" {print $1}': b"Filesystem\ntmpfs\n",
+            b"$3 > 100 {print $1}": b"Filesystem\ntmpfs\n",
+            b"$3 == 0 {print $1}": b"udev\n",
+            b"$9 == 0 {print $1}": b"",
+            b'$9 == "" {print $1}': b"Filesystem\nudev\ntmpfs\n",
+            b"$2 < 3 {print $1}": b"udev\n",
+            b'$NF == "/run" {print NR}': b"3\n",
+            b"NR < 2.5 {print NR}": b"1\n2\n",
+            b'NR == "2" {print $1}': b"udev\n",
+            b"NR==2;NR==3{print $1}": b"udev 2.0G 0 2.0G 0% /dev\ntmpfs\n",
+            b"NR >= 2 {print $1} NR == 3 {print $6}": b"udev\ntmpfs\n/run\n",
+            b'FNR==1{print "first"} {print FNR}': b"first\n1\n2\n3\n",
+        }
+        for program, expected in cases.items():
+            with self.subTest(program=program):
+                self.assertEqual(
+                    self.run_line(b"awk '" + program + b"' /tmp/df"), expected
+                )
+
+    def test_fnr_starts_again_with_each_file(self) -> None:
+        self.run_line(b"echo a > /tmp/one; echo b >> /tmp/one")
+        self.assertEqual(
+            self.run_line(b"awk 'FNR == 2 {print FNR, NR, $1}' /tmp/one /tmp/one"),
+            b"2 2 b\n2 4 b\n",
+        )
+
+    def test_comparison_on_a_pipe(self) -> None:
+        # Seen on a sensor: a client asks for the size of the disk this way.
+        self.assertEqual(
+            self.run_line(
+                b"printf 'Filesystem Size\\n/dev/vda1 40G\\n' | head -n 2 | "
+                b"awk 'FNR == 2 {print $2;}'"
+            ),
+            b"40G\n",
+        )
+
     def test_awk_command_005(self) -> None:
         self.proto.lineReceived(b"echo \"test test\" | awk '{ print $1$2 }'\n")
         self.assertEqual(self.tr.value(), b"testtest\n" + PROMPT)
