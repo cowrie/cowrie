@@ -12,7 +12,6 @@ import time
 
 from cowrie.shell import fs
 from cowrie.shell.command import HoneyPotCommand
-from cowrie.shell.pipe import FD_TERMINAL
 from cowrie.shell.pwd import Group, Passwd
 
 commands = {}
@@ -46,7 +45,7 @@ class Command_ls(HoneyPotCommand):
         self.showHumanReadable = False
         # Like GNU ls: columns on a terminal, one name per line into a pipe or
         # a file. `ls /sys/block | wc -l` and `for f in $(ls)` count on it.
-        self.onePerLine = not self.stdout_is_terminal()
+        self.onePerLine = not self.pp.isatty(1)
         func = self.do_ls_normal
 
         # Parse options or display no files
@@ -85,13 +84,6 @@ class Command_ls(HoneyPotCommand):
         else:
             for path, name in paths:
                 func(path, name)
-
-    def stdout_is_terminal(self) -> bool:
-        target = getattr(self.pp, "targets", {}).get(1)
-        if target is not None and target[0] != FD_TERMINAL:
-            return False
-        # Without a pty the channel itself is a pipe, as under `ssh host ls`.
-        return bool(getattr(self.protocol.terminal, "has_pty", True))
 
     def get_dir_files(self, path, name):
         try:
