@@ -171,14 +171,14 @@ class Key:
     skip_end_blanks: bool = False
 
     def set_ordering(self, letters: str, global_ordering: str) -> None:
-        """Take the ordering letters of the key itself, or else the global
-        ones; a global -b then skips the blanks at both ends."""
-        ordering = "".join(c for c in letters if c != "b")
-        if ordering:
-            self.ordering = ordering
+        """Take the ordering letters of the key itself, b among them, or
+        else the global ones; a global -b then skips the blanks at both
+        ends."""
+        if letters:
+            self.ordering = letters.replace("b", "")
             return
         self.ordering = global_ordering.replace("b", "")
-        if "b" in global_ordering and "b" not in letters:
+        if "b" in global_ordering:
             self.skip_start_blanks = self.skip_end_blanks = True
 
 
