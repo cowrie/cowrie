@@ -543,8 +543,8 @@ class Command_pgrep(ProcessCommand):
         "--pidfile": "F", "--lightweight": "w", "--logpidfile": "L",
         "--ignore-ancestors": "A",
     }  # fmt: skip
-    FLAGS = "fxlacivnoewLA"
-    VALUES = "uUPdtgGsOrF"
+    FLAG_LETTERS = "fxlacivnoewLA"
+    VALUE_LETTERS = "uUPdtgGsOrF"
 
     def fail(self, text: str, status: int = 2, *, usage: bool = False) -> None:
         self.errorWrite(f"{self.name}: {text}\n")
@@ -568,7 +568,7 @@ class Command_pgrep(ProcessCommand):
             self.errorWrite(f"{self.name}: regex error: Invalid regular expression\n")
             self.exit_code = 2
             return
-        self.act(chosen, self.flags, self.values, self.number)
+        self.act(chosen)
 
     def read_options(self, args: list[str]) -> bool:
         """Read the options and the pattern. False when the command has
@@ -620,7 +620,7 @@ class Command_pgrep(ProcessCommand):
         if letter is None:
             self.fail(f"unrecognized option '{name}'", usage=True)
             return False
-        if letter in self.VALUES:
+        if letter in self.VALUE_LETTERS:
             self.values[letter] = value or next_word(args)
         else:
             self.flags.add(letter)
@@ -628,11 +628,11 @@ class Command_pgrep(ProcessCommand):
 
     def short_options(self, letters: str, args: list[str]) -> bool:
         for index, letter in enumerate(letters):
-            if letter in self.VALUES:
+            if letter in self.VALUE_LETTERS:
                 rest = letters[index + 1 :]
                 self.values[letter] = rest or next_word(args)
                 return True
-            if letter not in self.FLAGS:
+            if letter not in self.FLAG_LETTERS:
                 self.fail(f"invalid option -- '{letter}'", usage=True)
                 return False
             self.flags.add(letter)
@@ -714,26 +714,21 @@ class Command_pgrep(ProcessCommand):
         child = not parents or int(row.get("PPID", 1)) in parents
         return named and owned and child
 
-    def act(
-        self,
-        chosen: list[dict[str, Any]],
-        flags: set[str],
-        values: dict[str, str],
-        number: int,
-    ) -> None:
-        if "c" in flags:
+    def act(self, chosen: list[dict[str, Any]]) -> None:
+        """Print or signal the chosen processes."""
+        if "c" in self.flags:
             self.write(f"{len(chosen)}\n")
         elif chosen:
             lines = []
             for row in chosen:
                 line = str(row.get("COMMAND", "")).strip()
-                if "a" in flags:
+                if "a" in self.flags:
                     lines.append(f"{row['PID']} {line}")
-                elif "l" in flags:
+                elif "l" in self.flags:
                     lines.append(f"{row['PID']} {comm_of(line)}")
                 else:
                     lines.append(str(row["PID"]))
-            self.write(values.get("d", "\n").join(lines) + "\n")
+            self.write(self.values.get("d", "\n").join(lines) + "\n")
         if not chosen:
             self.exit_code = 1
 
@@ -743,14 +738,9 @@ class Command_pkill(Command_pgrep):
     usage = PKILL_USAGE
     kills = True
 
-    def act(
-        self,
-        chosen: list[dict[str, Any]],
-        flags: set[str],
-        values: dict[str, str],
-        number: int,
-    ) -> None:
-        if "c" in flags:
+    def act(self, chosen: list[dict[str, Any]]) -> None:
+        """Print or signal the chosen processes."""
+        if "c" in self.flags:
             self.write(f"{len(chosen)}\n")
         for row in chosen:
             if not self.may_signal(row):
@@ -758,10 +748,10 @@ class Command_pkill(Command_pgrep):
                     f"pkill: killing pid {row['PID']} failed: Operation not permitted\n"
                 )
                 continue
-            if "e" in flags:
+            if "e" in self.flags:
                 name = comm_of(str(row.get("COMMAND", "")))
                 self.write(f"{name} killed (pid {row['PID']})\n")
-            self.signal(row, number)
+            self.signal(row, self.number)
         if not chosen:
             self.exit_code = 1
 
@@ -773,7 +763,7 @@ class Command_killall(ProcessCommand):
         "--verbose": "v", "--wait": "w", "--process-group": "g",
         "--interactive": "i",
     }  # fmt: skip
-    FLAGS = "eIgiqrvw"
+    FLAG_LETTERS = "eIgiqrvw"
 
     def call(self) -> None:
         self.flags: set[str] = set()
@@ -844,7 +834,7 @@ class Command_killall(ProcessCommand):
 
     def short_options(self, letters: str) -> bool:
         """Flags such as -qv, or a signal such as -9 or -KILL."""
-        if all(letter in self.FLAGS for letter in letters):
+        if all(letter in self.FLAG_LETTERS for letter in letters):
             self.flags.update(letters)
             return True
         return self.set_signal(letters)
