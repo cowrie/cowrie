@@ -207,6 +207,20 @@ class SortTests(unittest.TestCase):
             self._run("sort --version").startswith(b"sort (GNU coreutils) 9.1\n")
         )
 
+    def test_a_run_of_digits_of_any_length_is_a_number(self) -> None:
+        """Python refuses to convert a text of more than 4300 digits."""
+        digits = "9" * 5000
+        for line, expected in (
+            (f"printf '{digits}\\n10\\n9\\n' | sort -V | head -2", b"9\n10\n"),
+            (f"printf '9\\n{digits}\\n' | sort -cV; echo rc=$?", b"rc=0\n"),
+            (f"printf 'b a\\na b\\n' | sort -k {digits}", b"a b\nb a\n"),
+            (f"printf 'b a\\na b\\n' | sort -k 2.{digits}", b"a b\nb a\n"),
+            (f"printf 'b a\\na b\\n' | sort -k 2,{digits}", b"b a\na b\n"),
+            (f"printf 'b a\\na b\\n' | sort -k 2,2.{digits}", b"b a\na b\n"),
+        ):
+            with self.subTest(line=line[-30:]):
+                self.assertEqual(self._run(line), expected)
+
     def test_a_tool_check_runs_it_without_input(self) -> None:
         # A script sent over SSH tests each tool it needs this way.
         self.assertEqual(self._run("sort </dev/null >/dev/null 2>&1; echo $?"), b"0\n")
