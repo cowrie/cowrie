@@ -181,6 +181,12 @@ class Key:
             self.skip_start_blanks = self.skip_end_blanks = True
 
 
+def count(digits: str) -> int:
+    """A field or character count. Only the first 18 digits that matter are
+    read: such a count is already past the end of every line."""
+    return int(digits.lstrip("0")[:18] or "0")
+
+
 def parse_key(spec: str, global_ordering: str) -> Key | str:
     """Read ``F[.C][OPTS][,F[.C][OPTS]]``. A key without ordering letters of
     its own takes the global ones. For a specification sort rejects, the
@@ -190,20 +196,20 @@ def parse_key(spec: str, global_ordering: str) -> Key | str:
     match = POSITION.fullmatch(start)
     if match is None:
         return f"invalid number at field start: invalid count at start of '{spec}'"
-    if int(match.group(1)) == 0:
+    key.start_field = count(match.group(1))
+    if key.start_field == 0:
         return f"field number is zero: invalid field specification '{spec}'"
-    key.start_field = int(match.group(1))
-    key.start_char = int(match.group(2) or 1) or 1
+    key.start_char = count(match.group(2) or "1") or 1
     letters = match.group(3)
     key.skip_start_blanks = "b" in letters
     if end:
         match = POSITION.fullmatch(end)
         if match is None:
             return f"invalid number after ',': invalid count at start of '{end}'"
-        if int(match.group(1)) == 0:
+        key.end_field = count(match.group(1))
+        if key.end_field == 0:
             return f"field number is zero: invalid field specification '{spec}'"
-        key.end_field = int(match.group(1))
-        key.end_char = int(match.group(2) or 0)
+        key.end_char = count(match.group(2) or "0")
         key.skip_end_blanks = "b" in match.group(3)
         letters += match.group(3)
     key.set_ordering(letters, global_ordering)
@@ -449,9 +455,12 @@ class Command_sort(HoneyPotCommand):
 
     @staticmethod
     def version(text: bytes) -> list[tuple[int, int, bytes]]:
-        """The sort key of -V: runs of digits compare as numbers."""
+        """The sort key of -V: runs of digits compare as numbers, which
+        without its leading zeros means the longer run is the larger."""
         return [
-            (1, int(part), b"") if index % 2 else (0, 0, part)
+            (1, len(part.lstrip(b"0")), part.lstrip(b"0"))
+            if index % 2
+            else (0, 0, part)
             for index, part in enumerate(DIGITS.split(text))
         ]
 
