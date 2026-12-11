@@ -233,7 +233,10 @@ def parse_curl(args: list[str]) -> list[list[str]]:
     while i < len(args):
         arg = args[i]
         i += 1
-        if arg.startswith("--") and len(arg) > 2:
+        if arg == "--":
+            urls += args[i:]
+            break
+        if arg.startswith("--"):
             name = arg[2:]
             if name not in CURL_LONG:
                 raise OptionError("long", arg)

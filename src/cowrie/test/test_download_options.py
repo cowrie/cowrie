@@ -214,6 +214,11 @@ class CurlParseTests(ParseTests):
         self.check(f"curl -O {U} -O {V}", ["-O", U], [V])
         self.check(f"curl --remote-name-all {U} {V}", ["-O", U], [V])
 
+    def test_double_dash_ends_the_options(self) -> None:
+        self.check(f"curl -s -- {U}", ["-s", U])
+        self.check(f"curl -- {U} {V}", [U], [V])
+        self.check("curl --", [])
+
     def test_options_curl_does_not_have(self) -> None:
         # The wording of curl 7.81.
         more = "curl: try 'curl --help' or 'curl --manual' for more information\n"
