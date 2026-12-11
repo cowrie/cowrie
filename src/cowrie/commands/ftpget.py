@@ -19,7 +19,12 @@ from twisted.protocols.ftp import CommandFailed, FTPClient
 
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
-from cowrie.core.download import outbound_rate_limiter
+from cowrie.core.download import (
+    NOT_ALLOWED,
+    RATE_LIMITED,
+    outbound_rate_limiter,
+    report_download_refused,
+)
 from cowrie.core.network import outbound_bind_address, resolve_allowed
 from cowrie.shell.command import HoneyPotCommand
 
@@ -143,6 +148,17 @@ Download a file via FTP
         if not self.local_file:
             self.local_file = self.remote_file
 
+        self.url_log = "ftp://"
+        if self.username:
+            self.url_log = f"{self.url_log}{self.username}"
+            if self.password:
+                self.url_log = f"{self.url_log}:{self.password}"
+            self.url_log = f"{self.url_log}@"
+        self.url_log = f"{self.url_log}{self.host}"
+        if self.port != 21:
+            self.url_log = f"{self.url_log}:{self.port}"
+        self.url_log = f"{self.url_log}/{self.remote_path}"
+
         # Rate-limit outbound FTP connections per host (matching wget/curl).
         if not ftpget_rate_limiter.check(self.host):
             self._log.info(
@@ -150,6 +166,7 @@ Download a file via FTP
                 "Simulating connection timeout",
                 host=self.host,
             )
+            report_download_refused(self, self.url_log, RATE_LIMITED)
             self.errorWrite(
                 f"ftpget: can't connect to remote host ({self.host}): "
                 "Connection timed out\n"
@@ -171,19 +188,9 @@ Download a file via FTP
         # and the connection differently.
         self.resolved_host = yield resolve_allowed(self.host)
         if self.resolved_host is None:
+            report_download_refused(self, self.url_log, NOT_ALLOWED)
             self.exit(1)
             return
-
-        self.url_log = "ftp://"
-        if self.username:
-            self.url_log = f"{self.url_log}{self.username}"
-            if self.password:
-                self.url_log = f"{self.url_log}:{self.password}"
-            self.url_log = f"{self.url_log}@"
-        self.url_log = f"{self.url_log}{self.host}"
-        if self.port != 21:
-            self.url_log = f"{self.url_log}:{self.port}"
-        self.url_log = f"{self.url_log}/{self.remote_path}"
 
         self.artifactFile = Artifact(self.local_file)
         self.artifactFile.on_abort = self.abort_transfer
