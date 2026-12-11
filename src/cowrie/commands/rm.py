@@ -111,7 +111,11 @@ or available locally via: info '(coreutils) rm invocation'\n"""
                 self.help()
                 return
 
-        for f in args:
+        for operand in args:
+            # Messages show a run of trailing slashes as one, except in "//".
+            f = operand
+            if len(f) > 2 and f.endswith("/"):
+                f = f.rstrip("/") + "/"
             pname = self.fs.resolve_path(f, self.cwd)
             node = self.fs.getfile(pname, follow_symlinks=False)
             # An empty operand names no file, though it resolves to the
