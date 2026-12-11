@@ -197,6 +197,20 @@ class ShellCutCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"echo abcdef | cut -c '1 3'\n")
         self.assertEqual(self.tr.value(), b"ac\n" + PROMPT)
 
+    def test_cut_bytes_split_a_multibyte_character(self) -> None:
+        """-b and -c count bytes: a two-byte character can be cut in half."""
+        for opt in (b"-b", b"-c"):
+            self.tr.clear()
+            self.proto.lineReceived(
+                b"printf 'h\\xc3\\xa9llo\\n' | cut " + opt + b"3-\n"
+            )
+            self.assertEqual(self.tr.value(), b"\xa9llo\n" + PROMPT, opt)
+
+    def test_cut_bytes_keep_bytes_that_are_not_utf8(self) -> None:
+        """Bytes that are not valid UTF-8 pass through unchanged."""
+        self.proto.lineReceived(b"printf 'a\\xffb\\xfec\\n' | cut -c2-4\n")
+        self.assertEqual(self.tr.value(), b"\xffb\xfe\n" + PROMPT)
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")
