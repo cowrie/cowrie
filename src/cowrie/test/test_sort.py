@@ -72,6 +72,11 @@ class SortTests(unittest.TestCase):
             ("printf 'x 10\\ny 9\\nz 2\\n' | sort -rnk2", b"x 10\ny 9\nz 2\n"),
             ("printf 'b\\na\\n' | sort --reverse", b"b\na\n"),
             ("printf '1K\\n2M\\n3\\n' | sort -h", b"3\n1K\n2M\n"),
+            ("printf '1e2\\n2\\n10\\n' | sort -h", b"1e2\n2\n10\n"),
+            (
+                "printf '1K\\n2m\\n3\\n1k\\n1g\\n' | sort -h",
+                b"1g\n2m\n3\n1K\n1k\n",
+            ),
             ("printf 'a1\\na10\\na2\\n' | sort -V", b"a1\na2\na10\n"),
             ("printf 'B\\na\\nC\\n' | sort -d", b"B\nC\na\n"),
             ("printf '  b\\n a\\nc\\n' | sort -b", b" a\n  b\nc\n"),
