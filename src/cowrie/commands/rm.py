@@ -114,7 +114,9 @@ or available locally via: info '(coreutils) rm invocation'\n"""
         for f in args:
             pname = self.fs.resolve_path(f, self.cwd)
             node = self.fs.getfile(pname, follow_symlinks=False)
-            if node is None:
+            # An empty operand names no file, though it resolves to the
+            # current directory.
+            if node is None or not f:
                 if not force:
                     self.errorWrite(
                         f"rm: cannot remove '{f}': No such file or directory\n"
