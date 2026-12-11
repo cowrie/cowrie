@@ -166,6 +166,37 @@ class ShellCutCommandTests(unittest.TestCase):
                 b"Try 'cut --help' for more information.\n1\n" + PROMPT,
             )
 
+    def test_cut_malformed_list_errors(self) -> None:
+        """Each kind of bad LIST gets the message GNU cut prints for it."""
+        for cmd, message in (
+            (b"cut -cx", b"invalid byte/character position 'x'"),
+            (b"cut -b1-a", b"invalid byte/character position 'a'"),
+            (b"cut -c+2", b"invalid byte/character position '+2'"),
+            (b"cut -fx", b"invalid field value 'x'"),
+            (b"cut -f1.5", b"invalid field value '.5'"),
+            (b"cut -c1,,3", b"byte/character positions are numbered from 1"),
+            (b"cut -f ''", b"fields are numbered from 1"),
+            (b"cut -c1-2-3", b"invalid byte or character range"),
+            (b"cut -f--2", b"invalid field range"),
+            (b"cut -c-", b"invalid range with no endpoint: -"),
+            (b"cut -c' 2'", b"byte/character positions are numbered from 1"),
+        ):
+            self.tr.clear()
+            self.proto.lineReceived(b"echo abcdef | " + cmd + b"; echo $?\n")
+            self.assertEqual(
+                self.tr.value(),
+                b"cut: "
+                + message
+                + b"\nTry 'cut --help' for more information.\n1\n"
+                + PROMPT,
+                cmd,
+            )
+
+    def test_cut_blank_separates_list_items(self) -> None:
+        """A blank in the LIST separates items as a comma does."""
+        self.proto.lineReceived(b"echo abcdef | cut -c '1 3'\n")
+        self.assertEqual(self.tr.value(), b"ac\n" + PROMPT)
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")

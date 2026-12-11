@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import getopt
+import re
 
 from cowrie.shell.command import HoneyPotCommand
 
@@ -118,30 +119,46 @@ class Command_cut(HoneyPotCommand):
         end=None means 'to the end of the line'.
         The ranges are in ascending order and do not overlap, so the output
         follows the order of the line and is never longer than the line.
-        Raises InvalidList for position 0 and for a range that ends before
-        it starts.
+        Raises InvalidList for a LIST that GNU cut refuses.
         """
-        numbered_from_1 = InvalidList(
-            "byte/character positions are numbered from 1"
-            if self.by_character
-            else "fields are numbered from 1"
-        )
-        decreasing = InvalidList("invalid decreasing range")
+        if self.by_character:
+            bad_value = "invalid byte/character position"
+            bad_range = "invalid byte or character range"
+            from_1 = "byte/character positions are numbered from 1"
+        else:
+            bad_value = "invalid field value"
+            bad_range = "invalid field range"
+            from_1 = "fields are numbered from 1"
+        no_endpoint = "invalid range with no endpoint: -"
+        decreasing = "invalid decreasing range"
+
+        # The message quotes the LIST from its first wrong character on.
+        rest = spec.lstrip("0123456789-, \t")
+        if rest:
+            bad_value = f"{bad_value} '{rest}'"
+            raise InvalidList(bad_value)
+
         ranges: list[tuple[int, int | None]] = []
-        for part in spec.split(","):
+        # A blank separates items as a comma does.
+        for part in re.split("[, \t]", spec):
+            if part == "-":
+                raise InvalidList(no_endpoint)
             if "-" in part:
                 start_s, end_s = part.split("-", 1)
+                if "-" in end_s:
+                    raise InvalidList(bad_range)
                 start = int(start_s) - 1 if start_s else 0
                 end: int | None = int(end_s) if end_s else None
                 if start_s and start < 0:
-                    raise numbered_from_1
+                    raise InvalidList(from_1)
                 if end is not None and end <= start:
-                    raise decreasing
+                    raise InvalidList(decreasing)
                 ranges.append((start, end))
             else:
-                idx = int(part) - 1
+                # An empty item counts as 0.
+                idx = int(part or "0") - 1
                 if idx < 0:
-                    raise numbered_from_1
+                    raise InvalidList(from_1)
                 ranges.append((idx, idx + 1))
         ranges.sort(key=lambda r: r[0])
         merged: list[tuple[int, int | None]] = []
