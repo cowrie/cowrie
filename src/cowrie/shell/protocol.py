@@ -102,7 +102,8 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         # the channel before them stopped.
         server = self.user.server
         if getattr(server, "login_pid", None) is None:
-            server.login_pid = server.last_pid = random.randint(2000, 30000)
+            first = random.randint(2000, 30000)  # NOSONAR - a simulated PID
+            server.login_pid = server.last_pid = first
         self.login_pid: int = server.login_pid
         self.last_pid: int = server.last_pid
 
