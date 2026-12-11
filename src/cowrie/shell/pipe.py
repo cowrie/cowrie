@@ -112,6 +112,16 @@ class PipeProtocol:
         group these redirections apply to, writes through."""
         return {fd: target for fd, target in self.targets.items() if fd != 0}
 
+    def isatty(self, fd: int) -> bool:
+        """Whether ``fd`` is open on the client's terminal: not closed,
+        redirected, piped or captured, in a session that has a pty. Without a
+        pty the channel itself is a pipe, as under `ssh host cmd`."""
+        target = self.targets.get(fd)
+        if target is None or target[0] != FD_TERMINAL:
+            return False
+        terminal = getattr(self.protocol, "terminal", None)
+        return bool(getattr(terminal, "has_pty", True))
+
     def _out_of_range_fd(self, op: dict[str, Any]) -> int | None:
         """Return the first file descriptor in ``op`` that exceeds the open-file
         limit, which bash rejects with "Bad file descriptor", or None.
