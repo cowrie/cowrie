@@ -211,6 +211,26 @@ class ShellCutCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"printf 'a\\xffb\\xfec\\n' | cut -c2-4\n")
         self.assertEqual(self.tr.value(), b"\xffb\xfe\n" + PROMPT)
 
+    def test_cut_delimiter_with_characters_is_refused(self) -> None:
+        """-d only has a meaning with -f."""
+        self.proto.lineReceived(b"echo abcdef | cut -d, -c2; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"cut: an input delimiter may be specified only"
+            b" when operating on fields\n"
+            b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+        )
+
+    def test_cut_only_delimited_with_characters_is_refused(self) -> None:
+        """-s only has a meaning with -f."""
+        self.proto.lineReceived(b"echo abcdef | cut -b2 -s; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"cut: suppressing non-delimited lines makes sense\n"
+            b"\tonly when operating on fields\n"
+            b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+        )
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")
