@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import unittest
 
-from cowrie.shell.bashparse import BashParser, Statement, Subshell, SyntaxError_
+from cowrie.shell.bashparse import (
+    BashParser,
+    Negation,
+    Statement,
+    Subshell,
+    SyntaxError_,
+)
 from cowrie.test.shell_session import ShellSessionTestCase
 from cowrie.test.test_bashparse import FakeContext
 
@@ -33,6 +39,15 @@ class BackgroundParseTests(unittest.TestCase):
         self.assertEqual(job.op, ";")
         ops = [s.op for s in job.statements if not isinstance(s, SyntaxError_)]
         self.assertEqual(ops, [None, "&&", "||"])
+
+    def test_bare_bang_before_ampersand_is_an_empty_job(self) -> None:
+        for line in ("! &", "! & echo c"):
+            job = self._parse(line)[0]
+            assert isinstance(job, Subshell), line
+            self.assertTrue(job.background, line)
+            (negation,) = job.statements
+            assert isinstance(negation, Negation), line
+            self.assertIsNone(negation.statement, line)
 
     def test_quoted_and_escaped_ampersand_is_text(self) -> None:
         for line in ('echo "a & b"', "echo a \\& b", "echo a 2>&1", "echo a &>f"):
@@ -72,6 +87,9 @@ class BackgroundRunTests(ShellSessionTestCase):
 
     def test_starting_a_job_succeeds(self) -> None:
         self.assertRegex(self._run("false & echo $?"), rb"^\[1\] \d+\n0\n$")
+
+    def test_bare_bang_as_a_job(self) -> None:
+        self.assertRegex(self._run("! & echo $?"), rb"^\[1\] \d+\n0\n$")
 
     def test_and_or_list_runs_as_one_job(self) -> None:
         self.assertRegex(self._run("false && echo x & echo y"), rb"^\[1\] \d+\ny\n$")
