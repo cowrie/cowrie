@@ -57,6 +57,38 @@ class ShellLsCommandTests(unittest.TestCase):
                 self.proto.lineReceived(line)
                 self.assertEqual(self.tr.value(), expected + PROMPT)
 
+    def test_ls_into_a_pipe_writes_one_name_per_line(self) -> None:
+        """GNU ls writes columns only to a terminal."""
+        for line, expected in (
+            (b"ls / | wc -l\n", b"19\n"),
+            (b"ls / | head -n 2\n", b"bin\nboot\n"),
+            (b"ls / | grep bin\n", b"bin\nsbin\n"),
+            (b"echo $(ls / | grep bin)\n", b"bin sbin\n"),
+            (b"for d in $(ls /); do echo $d; done | tail -n 1\n", b"var\n"),
+        ):
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line)
+                self.assertEqual(self.tr.value(), expected + PROMPT)
+
+    def test_ls_into_a_file_writes_one_name_per_line(self) -> None:
+        self.proto.lineReceived(b"ls / > /tmp/names; head -n 3 /tmp/names\n")
+        self.assertEqual(self.tr.value(), b"bin\nboot\ndev\n" + PROMPT)
+
+    def test_ls_one_per_line_option(self) -> None:
+        """-1 gives one name per line on a terminal too; -C columns in a pipe."""
+        self.proto.lineReceived(b"ls -1 /usr\n")
+        first = self.tr.value()
+        self.assertNotIn(b"  ", first)
+        self.assertGreater(first.count(b"\n"), 2)
+        self.tr.clear()
+        self.proto.lineReceived(b"ls -C / | head -n 1\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"bin   boot  dev   etc   home  lib   lib64 media mnt   opt   proc  root  run\n"
+            + PROMPT,
+        )
+
     def test_ls_command_003(self) -> None:
         self.proto.lineReceived(b"ls -l /\n")
         output = self.tr.value()
