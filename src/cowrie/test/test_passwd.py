@@ -15,6 +15,7 @@ from twisted.internet.protocol import connectionDone
 
 from cowrie.insults import insults
 from cowrie.shell import protocol
+from cowrie.shell.session import SSHSessionForCowrieUser
 from cowrie.test.eventcapture import CaptureSink, make_exec_transport
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 
@@ -37,7 +38,7 @@ def drive(
     *chunks: bytes,
     eof: bool = False,
     pty: bool = False,
-    avatar: FakeAvatar | None = None,
+    avatar: FakeAvatar | SSHSessionForCowrieUser | None = None,
 ) -> tuple[bytes, int | None]:
     """Run `cmd` on an exec channel and send `chunks` as its stdin.
 
@@ -171,12 +172,15 @@ class PasswdUserTests(unittest.TestCase):
         self.avatar.uid = self.avatar.gid = 1000
         self.avatar.username = "alice"
         self.avatar.home = "/home/alice"
+        self.avatar.temporary = False  # type: ignore[attr-defined]
 
     def drive(
         self, cmd: bytes, *chunks: bytes, eof: bool = False, pty: bool = False
     ) -> tuple[bytes, int | None]:
-        """Each call is a new exec channel of the same login."""
-        return drive(cmd, *chunks, eof=eof, pty=pty, avatar=self.avatar)
+        """Each call is a new exec channel of the same login: the channel
+        gets a session object of its own, as in an SSH connection."""
+        channel = SSHSessionForCowrieUser(self.avatar)
+        return drive(cmd, *chunks, eof=eof, pty=pty, avatar=channel)
 
     def test_password_twice_updates_without_eof(self) -> None:
         self.assertEqual(

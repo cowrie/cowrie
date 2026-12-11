@@ -23,8 +23,13 @@ NEW_PASSWORD = "New password: "
 
 # The passwords set in a login session, by account. The honeypot does not
 # keep the password a session logged in with, so this is all passwd knows
-# when a user is asked for the current one.
+# when a user is asked for the current one. The key is the login, which
+# every channel of an SSH connection shares, not the channel.
 _changed: WeakKeyDictionary[Any, dict[str, str]] = WeakKeyDictionary()
+
+
+def _login(user: Any) -> Any:
+    return getattr(user, "avatar", user)
 
 
 class Command_passwd(HoneyPotCommand):
@@ -111,7 +116,7 @@ class Command_passwd(HoneyPotCommand):
             input=line,
         )
         if self.asks_current:
-            known = _changed.get(self.protocol.user, {}).get(self.login)
+            known = _changed.get(_login(self.protocol.user), {}).get(self.login)
             if not line or (known is not None and line != known):
                 self.errorWrite(UNCHANGED)
                 self.exit(10)
@@ -137,7 +142,7 @@ class Command_passwd(HoneyPotCommand):
             self.update(line)
 
     def update(self, password: str) -> None:
-        _changed.setdefault(self.protocol.user, {})[self.login] = password
+        _changed.setdefault(_login(self.protocol.user), {})[self.login] = password
         self.errorWrite("passwd: password updated successfully\n")
         self.exit(0)
 
