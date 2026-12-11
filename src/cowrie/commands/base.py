@@ -377,6 +377,21 @@ commands["break"] = Command_break
 commands["continue"] = Command_continue
 
 
+_NUMBER_RE = re.compile(r"\s*[+-]?[0-9]+\s*", re.ASCII)
+
+
+def _number(text: str) -> int:
+    """The value of a builtin's numeric argument as bash reads it: decimal
+    digits with an optional sign, that fit in 64 bits. Raises ValueError for
+    anything else ("1_0", "0x10", a number too large)."""
+    if not _NUMBER_RE.fullmatch(text):
+        raise ValueError(text)
+    value = int(text)
+    if not -(2**63) <= value < 2**63:
+        raise ValueError(text)
+    return value
+
+
 class Command_return(HoneyPotCommand):
     """``return [n]`` -- end the running shell function with status n, or
     with that of the last command when no n is given."""
@@ -389,7 +404,7 @@ class Command_return(HoneyPotCommand):
             code = 1
         elif self.args:
             try:
-                code = int(self.args[0]) % 256
+                code = _number(self.args[0]) % 256
             except ValueError:
                 self.errorWrite(f"{prefix}{self.args[0]}: numeric argument required\n")
                 code = 2
@@ -417,7 +432,7 @@ class Command_shift(HoneyPotCommand):
             return
         if self.args:
             try:
-                count = int(self.args[0])
+                count = _number(self.args[0])
             except ValueError:
                 self.errorWrite(f"{prefix}{self.args[0]}: numeric argument required\n")
                 self.exit_code = 1
