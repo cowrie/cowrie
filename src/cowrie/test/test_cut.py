@@ -135,6 +135,37 @@ class ShellCutCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"echo a,b,c,d | cut -d, -f4,1-2,2\n")
         self.assertEqual(self.tr.value(), b"a,b,d\n" + PROMPT)
 
+    def test_cut_character_zero_is_refused(self) -> None:
+        """Positions count from 1; 0 is an error, alone or opening a range."""
+        for cmd in (b"cut -c0", b"cut -b0-2"):
+            self.tr.clear()
+            self.proto.lineReceived(b"echo abcdef | " + cmd + b"; echo $?\n")
+            self.assertEqual(
+                self.tr.value(),
+                b"cut: byte/character positions are numbered from 1\n"
+                b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+            )
+
+    def test_cut_field_zero_is_refused(self) -> None:
+        """Fields count from 1; -f0- does not select from the end."""
+        self.proto.lineReceived(b"echo a,b,c | cut -d, -f0-; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"cut: fields are numbered from 1\n"
+            b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+        )
+
+    def test_cut_decreasing_range_is_refused(self) -> None:
+        """A range that ends before it starts is an error."""
+        for cmd in (b"cut -c4-2", b"cut -c-0", b"cut -d, -f3-1"):
+            self.tr.clear()
+            self.proto.lineReceived(b"echo abcdef | " + cmd + b"; echo $?\n")
+            self.assertEqual(
+                self.tr.value(),
+                b"cut: invalid decreasing range\n"
+                b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+            )
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")

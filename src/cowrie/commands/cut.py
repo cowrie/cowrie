@@ -14,6 +14,10 @@ from cowrie.shell.command import HoneyPotCommand
 commands = {}
 
 
+class InvalidList(Exception):
+    """A LIST that cut refuses. The text is the message cut prints."""
+
+
 class Command_cut(HoneyPotCommand):
     """
     cut command
@@ -81,6 +85,11 @@ class Command_cut(HoneyPotCommand):
         self.by_character = by_character
         try:
             self.field_indices = self._parse_field_spec(field_spec)
+        except InvalidList as err:
+            self.errorWrite(f"cut: {err}\n")
+            self.errorWrite("Try 'cut --help' for more information.\n")
+            self.exit(1)
+            return
         except ValueError:
             self.errorWrite(f"cut: invalid field value '{field_spec}'\n")
             self.errorWrite("Try 'cut --help' for more information.\n")
@@ -109,16 +118,30 @@ class Command_cut(HoneyPotCommand):
         end=None means 'to the end of the line'.
         The ranges are in ascending order and do not overlap, so the output
         follows the order of the line and is never longer than the line.
+        Raises InvalidList for position 0 and for a range that ends before
+        it starts.
         """
+        numbered_from_1 = InvalidList(
+            "byte/character positions are numbered from 1"
+            if self.by_character
+            else "fields are numbered from 1"
+        )
+        decreasing = InvalidList("invalid decreasing range")
         ranges: list[tuple[int, int | None]] = []
         for part in spec.split(","):
             if "-" in part:
                 start_s, end_s = part.split("-", 1)
                 start = int(start_s) - 1 if start_s else 0
                 end: int | None = int(end_s) if end_s else None
+                if start_s and start < 0:
+                    raise numbered_from_1
+                if end is not None and end <= start:
+                    raise decreasing
                 ranges.append((start, end))
             else:
                 idx = int(part) - 1
+                if idx < 0:
+                    raise numbered_from_1
                 ranges.append((idx, idx + 1))
         ranges.sort(key=lambda r: r[0])
         merged: list[tuple[int, int | None]] = []
