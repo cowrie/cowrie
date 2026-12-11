@@ -7,40 +7,13 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
 import unittest
 
-from cowrie.shell.protocol import HoneyPotInteractiveProtocol
-from cowrie.test.fake_server import FakeAvatar, FakeServer
-from cowrie.test.fake_transport import FakeTransport
-
-os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
-os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
-os.environ["COWRIE_SHELL_FILESYSTEM"] = "src/cowrie/data/fs.pickle"
-
-PROMPT = b"root@unitTest:~# "
+from cowrie.test.shell_session import ShellSessionTestCase
 
 
-class ReturnShiftTests(unittest.TestCase):
+class ReturnShiftTests(ShellSessionTestCase):
     """return and shift, run through the shell."""
-
-    def setUp(self) -> None:
-        self.proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
-        self.tr = FakeTransport("", "31337")
-        self.proto.makeConnection(self.tr)
-        self.tr.clear()
-
-    def tearDown(self) -> None:
-        self.proto.connectionLost()
-
-    def _run(self, line: str) -> bytes:
-        self.tr.clear()
-        self.proto.lineReceived(line.encode())
-        value = bytes(self.tr.value())
-        if value.endswith(PROMPT):
-            value = value[: -len(PROMPT)]
-        return value
 
     # -- return --------------------------------------------------------------
 

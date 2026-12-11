@@ -7,21 +7,11 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
 import unittest
 
 from cowrie.shell.bashparse import BashParser, Statement, Subshell, SyntaxError_
-from cowrie.shell.protocol import HoneyPotInteractiveProtocol
-from cowrie.test.fake_server import FakeAvatar, FakeServer
-from cowrie.test.fake_transport import FakeTransport
+from cowrie.test.shell_session import ShellSessionTestCase
 from cowrie.test.test_bashparse import FakeContext
-
-os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
-os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
-os.environ["COWRIE_SHELL_FILESYSTEM"] = "src/cowrie/data/fs.pickle"
-
-PROMPT = b"root@unitTest:~# "
 
 
 class BackgroundParseTests(unittest.TestCase):
@@ -66,25 +56,8 @@ class BackgroundParseTests(unittest.TestCase):
             self.assertEqual(last.token, token, line)
 
 
-class BackgroundRunTests(unittest.TestCase):
+class BackgroundRunTests(ShellSessionTestCase):
     """What a line with a "&" does in an interactive shell."""
-
-    def setUp(self) -> None:
-        self.proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
-        self.tr = FakeTransport("", "31337")
-        self.proto.makeConnection(self.tr)
-        self.tr.clear()
-
-    def tearDown(self) -> None:
-        self.proto.connectionLost()
-
-    def _run(self, line: str) -> bytes:
-        self.tr.clear()
-        self.proto.lineReceived(line.encode())
-        value = bytes(self.tr.value())
-        if value.endswith(PROMPT):
-            value = value[: -len(PROMPT)]
-        return value
 
     def test_job_notice_then_both_commands(self) -> None:
         self.assertRegex(self._run("echo a & echo c"), rb"^\[1\] \d+\na\nc\n$")
