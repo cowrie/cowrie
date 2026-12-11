@@ -164,6 +164,26 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
             self.tr.value(), b"-bash: ./nope: No such file or directory\n" + PROMPT
         )
 
+    def test_run_nonexistent_relative_path_command(self) -> None:
+        # A name with a slash in it is a path, wherever the slash is: bash
+        # does not search PATH for it, so it is a missing file, not a
+        # missing command. A dot alone does not make a name a path.
+        for line, expected in (
+            (b"nodir/nope\n", b"-bash: nodir/nope: No such file or directory\n"),
+            (b"tmp/../nope\n", b"-bash: tmp/../nope: No such file or directory\n"),
+            (b".nope\n", b"-bash: .nope: command not found\n"),
+        ):
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line)
+                self.assertEqual(self.tr.value(), expected + PROMPT)
+
+    def test_run_relative_directory_as_command(self) -> None:
+        self.proto.lineReceived(b"cd /; usr/bin\n")
+        self.assertEqual(
+            self.tr.value(), b"-bash: usr/bin: Is a directory\nroot@unitTest:/# "
+        )
+
     def test_chattr_command(self) -> None:
         self.proto.lineReceived(b"chattr\n")
         self.assertEqual(
