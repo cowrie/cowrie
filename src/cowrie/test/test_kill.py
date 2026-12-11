@@ -129,6 +129,29 @@ class KillTests(unittest.TestCase):
             ["-bash: kill: -s: option requires an argument", "1"],
         )
 
+    def test_numbers_int_does_not_take(self) -> None:
+        """A digit outside ASCII and a number of 5000 digits are no process
+        ID and no signal; the commands complain and the shell goes on."""
+        self.run_line("touch /usr/bin/killall; chmod +x /usr/bin/killall")
+        for number in ("²", "1" * 5000):
+            for line, answer, status in (
+                (f"kill {number}", f"-bash: kill: {number}: arguments must be process or job IDs", "1"),
+                (f"kill -{number} 1", f"-bash: kill: {number}: invalid signal specification", "1"),
+                (f"kill -s {number} 1", f"-bash: kill: {number}: invalid signal specification", "1"),
+                (f"kill -n {number} 1", f"-bash: kill: {number}: invalid signal specification", "1"),
+                (f"kill -l {number}", f"-bash: kill: {number}: invalid signal specification", "1"),
+                (f"/bin/kill {number}", f"/bin/kill: failed to parse argument: '{number}'", "1"),
+                (f"/bin/kill -{number} 1", f"/bin/kill: invalid argument {number[0]}", "1"),
+                (f"/bin/kill -l {number}", f"/bin/kill: unknown signal name {number}", "1"),
+                (f"pkill -{number} cron", f"pkill: invalid option -- '{number[0]}'", "2"),
+                (f"killall -{number} cron", f"{number}: unknown signal; killall -l lists signals.", "1"),
+            ):  # fmt: skip
+                lines = self.run_line(f"{line}; echo $?")
+                self.assertEqual([lines[0], lines[-1]], [answer, status])
+            status = self.run_line(f"pgrep -P {number} cron; echo $?")[-1]
+            self.assertIn(status, ("0", "1", "2"))
+        self.assertEqual(self.listed(), [row["PID"] for row in PROCESSES])
+
     def test_kill_lists_signals(self) -> None:
         lines = self.run_line("kill -l")
         self.assertEqual(
