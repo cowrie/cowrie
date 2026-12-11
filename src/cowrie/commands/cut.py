@@ -49,7 +49,7 @@ class Command_cut(HoneyPotCommand):
         delimiter = "\t"
         field_spec = None
         suppress = False
-        by_character = False
+        by_byte = False
 
         for opt, val in optlist:
             if opt == "--help":
@@ -67,10 +67,10 @@ class Command_cut(HoneyPotCommand):
             elif opt == "-s":
                 suppress = True
             elif opt in ("-b", "-c", "--bytes", "--characters"):
-                # Bytes are treated as characters: the difference only shows
-                # on multi-byte input.
+                # -c selects bytes, as -b does: GNU cut 9.1 does not know
+                # multi-byte characters.
                 field_spec = val
-                by_character = True
+                by_byte = True
 
         if field_spec is None:
             self.errorWrite(
@@ -83,7 +83,7 @@ class Command_cut(HoneyPotCommand):
         self.delimiter = delimiter
         self.field_spec = field_spec
         self.suppress = suppress
-        self.by_character = by_character
+        self.by_byte = by_byte
         try:
             self.field_indices = self._parse_field_spec(field_spec)
         except InvalidList as err:
@@ -121,7 +121,7 @@ class Command_cut(HoneyPotCommand):
         follows the order of the line and is never longer than the line.
         Raises InvalidList for a LIST that GNU cut refuses.
         """
-        if self.by_character:
+        if self.by_byte:
             bad_value = "invalid byte/character position"
             bad_range = "invalid byte or character range"
             from_1 = "byte/character positions are numbered from 1"
@@ -190,10 +190,13 @@ class Command_cut(HoneyPotCommand):
         if lines and lines[-1] == b"":
             lines.pop()
         for line in lines:
-            line_str = line.decode("utf-8", errors="replace")
-            if self.by_character:
-                self.write("".join(self._select_fields(list(line_str))) + "\n")
+            if self.by_byte:
+                self.writeBytes(
+                    b"".join(line[start:end] for start, end in self.field_indices)
+                    + b"\n"
+                )
                 continue
+            line_str = line.decode("utf-8", errors="replace")
             if self.delimiter not in line_str:
                 if not self.suppress:
                     self.write(line_str + "\n")
