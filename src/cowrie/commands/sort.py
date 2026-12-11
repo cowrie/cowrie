@@ -145,12 +145,12 @@ INFO_TEXTS = {"--help": SORT_HELP, "--version": SORT_VERSION}
 ORDERING_OPTIONS = ("-b", "-f", "-g", "-h", "-n", "-r", "-V")
 
 BLANKS = b" \t"
-NUMBER = re.compile(rb"-?[0-9]*(?:\.[0-9]*)?")
-GENERAL_NUMBER = re.compile(
-    rb"[+-]?(?:0[xX][0-9a-fA-F]+|(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)"
-)
-DIGITS = re.compile(rb"([0-9]+)")
-POSITION = re.compile(r"([0-9]+)(?:\.([0-9]+))?([a-zA-Z]*)")
+NUMBER = re.compile(rb"-?\d*(?:\.\d*)?")
+# The numbers of -g: hexadecimal, else decimal with an optional exponent.
+HEX_NUMBER = re.compile(rb"[+-]?0[xX][\da-fA-F]+")
+DECIMAL_NUMBER = re.compile(rb"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+DIGITS = re.compile(rb"(\d+)")
+POSITION = re.compile(r"(\d+)(?:\.(\d+))?([a-zA-Z]*)", re.ASCII)
 # The suffixes of -h in rising order; no suffix sorts before every one.
 HUMAN_SUFFIXES = b"KMGTPEZY"
 
@@ -438,7 +438,8 @@ class Command_sort(HoneyPotCommand):
     def general(text: bytes) -> tuple[int, float]:
         """The sort key of -g: a text that starts with no number sorts
         before every number."""
-        match = GENERAL_NUMBER.match(text.lstrip(BLANKS))
+        text = text.lstrip(BLANKS)
+        match = HEX_NUMBER.match(text) or DECIMAL_NUMBER.match(text)
         if match is None:
             return (0, 0.0)
         digits = match.group(0).decode("ascii")
