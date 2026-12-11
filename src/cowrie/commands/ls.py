@@ -88,7 +88,10 @@ class Command_ls(HoneyPotCommand):
 
     def stdout_is_terminal(self) -> bool:
         target = getattr(self.pp, "targets", {}).get(1)
-        return target is None or target[0] == FD_TERMINAL
+        if target is not None and target[0] != FD_TERMINAL:
+            return False
+        # Without a pty the channel itself is a pipe, as under `ssh host ls`.
+        return bool(getattr(self.protocol.terminal, "has_pty", True))
 
     def get_dir_files(self, path, name):
         try:
