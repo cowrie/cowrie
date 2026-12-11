@@ -85,6 +85,36 @@ class ShellCutCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"echo 'a,b' | cut -d, -f5\n")
         self.assertEqual(self.tr.value(), b"\n" + PROMPT)
 
+    def test_cut_character_range(self) -> None:
+        """cut -c selects characters, not delimiter-separated fields."""
+        self.proto.lineReceived(b"echo abcdef | cut -c2-4\n")
+        self.assertEqual(self.tr.value(), b"bcd\n" + PROMPT)
+
+    def test_cut_character_list_and_open_range(self) -> None:
+        """cut -c takes the same LIST syntax as -f."""
+        self.proto.lineReceived(b"echo abcdef | cut -c 1,3,5-\n")
+        self.assertEqual(self.tr.value(), b"acef\n" + PROMPT)
+
+    def test_cut_bytes(self) -> None:
+        """cut -b selects bytes; on ASCII input these are the characters."""
+        self.proto.lineReceived(b"echo abcdef | cut -b1,3\n")
+        self.assertEqual(self.tr.value(), b"ac\n" + PROMPT)
+
+    def test_cut_characters_ignore_the_delimiter(self) -> None:
+        """A tab in the line is one more character to cut -c."""
+        self.proto.lineReceived(b"echo 'ab\tcd' | cut -c1-3\n")
+        self.assertEqual(self.tr.value(), b"ab\t\n" + PROMPT)
+
+    def test_cut_characters_long_option(self) -> None:
+        """--characters=LIST is the long form of -c."""
+        self.proto.lineReceived(b"echo abcdef | cut --characters=-2\n")
+        self.assertEqual(self.tr.value(), b"ab\n" + PROMPT)
+
+    def test_cut_character_of_each_line(self) -> None:
+        """Lines shorter than the range yield what they have."""
+        self.proto.lineReceived(b"printf 'abc\\nd\\n' | cut -c2-\n")
+        self.assertEqual(self.tr.value(), b"bc\n\n" + PROMPT)
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")

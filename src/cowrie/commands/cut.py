@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 # ABOUTME: Emulates the GNU cut command for the honeypot shell.
-# ABOUTME: Supports field selection (-f), custom delimiters (-d), and suppress mode (-s).
+# ABOUTME: Supports fields (-f), characters (-c/-b), custom delimiters (-d) and -s.
 
 from __future__ import annotations
 
@@ -24,7 +24,16 @@ class Command_cut(HoneyPotCommand):
     def start(self) -> None:
         try:
             optlist, args = getopt.gnu_getopt(
-                self.args, "d:f:b:c:s", ["help", "version", "delimiter=", "fields="]
+                self.args,
+                "d:f:b:c:s",
+                [
+                    "help",
+                    "version",
+                    "delimiter=",
+                    "fields=",
+                    "bytes=",
+                    "characters=",
+                ],
             )
         except getopt.GetoptError as err:
             self.errorWrite(f"cut: invalid option -- '{err.opt}'\n")
@@ -35,6 +44,7 @@ class Command_cut(HoneyPotCommand):
         delimiter = "\t"
         field_spec = None
         suppress = False
+        by_character = False
 
         for opt, val in optlist:
             if opt == "--help":
@@ -51,9 +61,11 @@ class Command_cut(HoneyPotCommand):
                 field_spec = val
             elif opt == "-s":
                 suppress = True
-            elif opt in ("-b", "-c"):
-                # Accept but don't implement byte/character mode
+            elif opt in ("-b", "-c", "--bytes", "--characters"):
+                # Bytes are treated as characters: the difference only shows
+                # on multi-byte input.
                 field_spec = val
+                by_character = True
 
         if field_spec is None:
             self.errorWrite(
@@ -66,6 +78,7 @@ class Command_cut(HoneyPotCommand):
         self.delimiter = delimiter
         self.field_spec = field_spec
         self.suppress = suppress
+        self.by_character = by_character
         try:
             self.field_indices = self._parse_field_spec(field_spec)
         except ValueError:
@@ -123,6 +136,9 @@ class Command_cut(HoneyPotCommand):
             lines.pop()
         for line in lines:
             line_str = line.decode("utf-8", errors="replace")
+            if self.by_character:
+                self.write("".join(self._select_fields(list(line_str))) + "\n")
+                continue
             if self.delimiter not in line_str:
                 if not self.suppress:
                     self.write(line_str + "\n")
