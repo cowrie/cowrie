@@ -17,6 +17,7 @@ from twisted.conch.ssh.connection import (
     MSG_GLOBAL_REQUEST,
 )
 from twisted.conch.ssh.transport import MSG_IGNORE
+from twisted.conch.telnet import IAC, NAWS, NOP, SB, SE, WILL
 from twisted.internet.task import Clock
 
 from cowrie.ssh import transport as ssh_transport
@@ -85,6 +86,19 @@ class SSHInteractiveTimeoutTests(unittest.TestCase):
         self.clock.advance(20)
         self.assertTrue(self._closed())
 
+    def test_message_after_the_timeout_starts_no_timer(self) -> None:
+        self._log_in()
+        self.clock.advance(300)
+        self.assertTrue(self._closed())
+        self._receive(MSG_CHANNEL_DATA)
+        self.assertEqual(self.clock.getDelayedCalls(), [])
+
+    def test_losing_the_connection_cancels_the_timer(self) -> None:
+        self._log_in()
+        self._receive(MSG_CHANNEL_DATA)
+        self.t.connectionLost()
+        self.assertEqual(self.clock.getDelayedCalls(), [])
+
 
 class TelnetIdleTimeoutTests(unittest.TestCase):
     """The limit set at the login ends an idle connection, not a busy one."""
@@ -94,6 +108,8 @@ class TelnetIdleTimeoutTests(unittest.TestCase):
         self.t = telnet_transport.CowrieTelnetTransport()
         self.t.callLater = self.clock.callLater  # type: ignore[assignment,method-assign]
         self.t.transport = MagicMock()
+        self.t.factory = None
+        self.t.connectionMade()
         self.addCleanup(self.t.setTimeout, None)
 
     def _receive(self, data: bytes) -> None:
@@ -128,6 +144,23 @@ class TelnetIdleTimeoutTests(unittest.TestCase):
         self._receive(b"root\n")
         self.clock.advance(20)
         self.assertTrue(self._closed())
+
+    def test_option_negotiation_does_not_start_it_anew(self) -> None:
+        self.t.protocol = MagicMock()
+        self.t.setTimeout(180)
+        self.clock.advance(100)
+        self.t.dataReceived(IAC + WILL + NAWS)
+        self.t.dataReceived(IAC + SB + NAWS + b"\x00\x50\x00\x18" + IAC + SE)
+        self.t.dataReceived(IAC + NOP)
+        self.clock.advance(80)
+        self.assertTrue(self._closed())
+
+    def test_losing_the_connection_cancels_the_timer(self) -> None:
+        self.t.protocol = MagicMock()
+        self.t.setTimeout(180)
+        self._receive(b"uname -a\n")
+        self.t.connectionLost()
+        self.assertEqual(self.clock.getDelayedCalls(), [])
 
 
 if __name__ == "__main__":
