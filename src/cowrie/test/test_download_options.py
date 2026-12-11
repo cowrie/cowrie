@@ -158,7 +158,20 @@ class WgetParseTests(ParseTests):
             self.error(f"wget -Z {U}"), "wget: invalid option -- 'Z'\n" + usage
         )
         self.error(f"wget --no {U}")  # ambiguous
-        self.error("wget -O")  # argument missing
+
+    def test_wget_option_without_its_argument(self) -> None:
+        # The wording of GNU Wget 1.25.
+        usage = (
+            "Usage: wget [OPTION]... [URL]...\n\nTry `wget --help' for more options.\n"
+        )
+        for line, first in (
+            ("wget -O", "wget: option requires an argument -- 'O'\n"),
+            (f"wget {U} -qt", "wget: option requires an argument -- 't'\n"),
+            ("wget --tries", "wget: option '--tries' requires an argument\n"),
+            (f"wget {U} --tri", "wget: option '--tries' requires an argument\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.error(line), first + usage)
 
 
 class CurlParseTests(ParseTests):

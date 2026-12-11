@@ -109,7 +109,9 @@ CURL_SHORT: dict[str, str] = {
 
 
 class OptionError(Exception):
-    """An option the real tool does not have. kind: "short" or "long"."""
+    """An option the real tool refuses. kind: "short" or "long" for one it
+    does not have; "short-missing", "long-missing" (wget) or "missing" (curl)
+    for one given without its argument."""
 
     def __init__(self, kind: str, name: str) -> None:
         super().__init__(name)
@@ -144,7 +146,7 @@ def parse_wget(args: list[str]) -> tuple[list[list[str]], tuple[bool, bool]]:
             if WGET_LONG[name]:
                 if not eq:
                     if i >= len(args):
-                        raise OptionError("long", name)
+                        raise OptionError("long-missing", name)
                     value = args[i]
                     i += 1
                 seen.append((name, value))
@@ -167,7 +169,7 @@ def parse_wget(args: list[str]) -> tuple[list[list[str]], tuple[bool, bool]]:
                         value = args[i]
                         i += 1
                     else:
-                        raise OptionError("short", c)
+                        raise OptionError("short-missing", c)
                     seen.append((c, value))
                     break
                 else:
@@ -271,11 +273,12 @@ def parse_curl(args: list[str]) -> list[list[str]]:
 def message(tool: str, error: OptionError) -> str:
     """What the real tool prints for an option it does not have."""
     if tool == "wget":
-        what = (
-            f"invalid option -- '{error.name}'"
-            if error.kind == "short"
-            else f"unrecognized option '--{error.name}'"
-        )
+        what = {
+            "short": f"invalid option -- '{error.name}'",
+            "long": f"unrecognized option '--{error.name}'",
+            "short-missing": f"option requires an argument -- '{error.name}'",
+            "long-missing": f"option '--{error.name}' requires an argument",
+        }[error.kind]
         return f"wget: {what}\nUsage: wget [OPTION]... [URL]...\n\nTry `wget --help' for more options.\n"
     if error.kind == "missing":
         return f"curl: option {error.name}: requires parameter\ncurl: try 'curl --help' or 'curl --manual' for more information\n"
