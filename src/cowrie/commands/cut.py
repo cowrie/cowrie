@@ -73,7 +73,9 @@ class Command_cut(HoneyPotCommand):
                 by_byte = True
 
         usage_error = None
-        if field_spec is None:
+        if delimiter is not None and len(delimiter) > 1:
+            usage_error = "the delimiter must be a single character"
+        elif field_spec is None:
             usage_error = "you must specify a list of bytes, characters, or fields"
         elif by_byte and delimiter is not None:
             usage_error = (
@@ -90,7 +92,8 @@ class Command_cut(HoneyPotCommand):
             self.exit(1)
             return
 
-        self.delimiter = "\t" if delimiter is None else delimiter
+        # An empty delimiter is the NUL byte.
+        self.delimiter = "\t" if delimiter is None else delimiter or "\0"
         self.field_spec = field_spec
         self.suppress = suppress
         self.by_byte = by_byte
