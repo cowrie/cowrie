@@ -86,6 +86,15 @@ class ShellLsCommandTests(unittest.TestCase):
                 self.proto.lineReceived(b"ls -l " + arg + b"\n")
                 self.assertTrue(self.tr.value().endswith(shown + PROMPT))
 
+    def test_ls_names_a_quoted_tilde_as_typed(self) -> None:
+        """A quoted ~ reaches ls unexpanded, and ls reports it that way."""
+        self.proto.lineReceived(b"ls '~nosuch' \"~/nosuch\"\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"ls: cannot access '~nosuch': No such file or directory\n"
+            b"ls: cannot access '~/nosuch': No such file or directory\n" + PROMPT,
+        )
+
     def test_ls_names_a_file_as_typed(self) -> None:
         self.proto.lineReceived(b"ls .bashrc\n")
         self.assertTrue(self.tr.value().startswith(b".bashrc"))
