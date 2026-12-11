@@ -270,7 +270,7 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         path = None
         if cmd in self.commands:
             return self.commands[cmd]
-        if cmd[0] in (".", "/"):
+        if "/" in cmd:
             path = self.fs.resolve_path(cmd, cwd)
             if not self.fs.exists(path):
                 return None

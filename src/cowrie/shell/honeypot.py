@@ -1353,9 +1353,10 @@ class HoneyPotShell:
         """
         Build the error a real shell prints when a command cannot be run.
         For a path-like command (one with a "/" in it, which bash does not
-        look up in PATH) match bash's errno-based messages: an existing directory yields "Is a directory"
-        (EISDIR) and a path that does not exist yields "No such file or
-        directory" (ENOENT). Anything else yields "command not found".
+        look up in PATH) match bash's errno-based messages: an existing
+        directory yields "Is a directory" (EISDIR) and a path that does not
+        exist yields "No such file or directory" (ENOENT). Anything else
+        yields "command not found".
         """
         if "/" in cmd:
             path = self.protocol.fs.resolve_path(cmd, self.cwd)

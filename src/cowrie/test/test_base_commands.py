@@ -178,6 +178,25 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
                 self.proto.lineReceived(line)
                 self.assertEqual(self.tr.value(), expected + PROMPT)
 
+    def test_run_existing_relative_path_command(self) -> None:
+        # A name with a slash in it is run from where it points, not looked
+        # up in PATH: bash runs bin/id from /usr, and refuses a file that is
+        # not executable.
+        ROOT_ID = b"uid=0(root) gid=0(root) groups=0(root)\n"
+        for line, expected, prompt in (
+            (b"cd /usr; bin/id\n", ROOT_ID, b"root@unitTest:/usr# "),
+            (b"cd /; usr/bin/id\n", ROOT_ID, b"root@unitTest:/# "),
+            (
+                b"cd /; etc/passwd; echo $?\n",
+                b"-bash: etc/passwd: Permission denied\n126\n",
+                b"root@unitTest:/# ",
+            ),
+        ):
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line)
+                self.assertEqual(self.tr.value(), expected + prompt)
+
     def test_run_relative_directory_as_command(self) -> None:
         self.proto.lineReceived(b"cd /; usr/bin\n")
         self.assertEqual(
