@@ -19,10 +19,12 @@ from twisted.protocols.ftp import CommandFailed, FTPClient
 from twisted.python import failure
 from twisted.web.iweb import UNKNOWN_LENGTH
 
+from cowrie.core import download_options
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
 from cowrie.core.download import (
     NOT_ALLOWED,
+    ONLY_FIRST_URL,
     RATE_LIMITED,
     BlockedAddress,
     UnreachableAddress,
@@ -173,6 +175,22 @@ class Command_wget(HoneyPotCommand):
     @inlineCallbacks
     def start(self):
         url: str
+        # Accept what the real wget accepts, keep what is implemented here.
+        try:
+            parsed = download_options.parse("wget", list(self.args))
+        except download_options.OptionError as err:
+            self.errorWrite(download_options.message("wget", err))
+            self.exit(2)
+            return
+        if parsed.notice:
+            self.write(parsed.notice.format(pid=self.pid))
+        self.args = parsed.args
+        for unfetched in parsed.more_urls:
+            report_download_refused(
+                self,
+                unfetched if "://" in unfetched else f"http://{unfetched}",
+                ONLY_FIRST_URL,
+            )
         try:
             optlist, args = getopt.getopt(
                 self.args,

@@ -39,6 +39,7 @@ _REDIRECT_CODES = (301, 302, 303, 307, 308)
 RATE_LIMITED = "rate limit exceeded"
 NOT_ALLOWED = "address not allowed"
 NOT_RESOLVED = "name not resolved"
+ONLY_FIRST_URL = "not attempted: only the first URL of a command is fetched"
 
 
 class BlockedAddress(Exception):

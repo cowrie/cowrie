@@ -16,10 +16,12 @@ from twisted.logger import Logger
 from twisted.python import failure
 from twisted.web.iweb import UNKNOWN_LENGTH
 
+from cowrie.core import download_options
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
 from cowrie.core.download import (
     NOT_ALLOWED,
+    ONLY_FIRST_URL,
     RATE_LIMITED,
     BlockedAddress,
     UnreachableAddress,
@@ -220,6 +222,20 @@ class Command_curl(HoneyPotCommand):
 
     @inlineCallbacks
     def start(self):
+        # Accept what the real curl accepts, keep what is implemented here.
+        try:
+            parsed = download_options.parse("curl", list(self.args))
+        except download_options.OptionError as err:
+            self.errorWrite(download_options.message("curl", err))
+            self.exit(2)
+            return
+        self.args = parsed.args
+        for unfetched in parsed.more_urls:
+            report_download_refused(
+                self,
+                unfetched if "://" in unfetched else f"http://{unfetched}",
+                ONLY_FIRST_URL,
+            )
         try:
             # curl accepts options anywhere on the line, e.g. `curl URL -o f`.
             optlist, args = getopt.gnu_getopt(
