@@ -261,6 +261,7 @@ legacy_tox_ini = """
         PIP_QUIET = 1
     deps =
         coverage
+        elasticsearch
         pika
         rethinkdb
         txmongo
