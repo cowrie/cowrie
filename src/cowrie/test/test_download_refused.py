@@ -13,7 +13,7 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
-from twisted.internet import defer
+from twisted.internet import defer, reactor
 
 from cowrie.commands import curl as curl_module
 from cowrie.commands import ftpget as ftpget_module
@@ -112,7 +112,7 @@ class RefusedDownloadTests(unittest.TestCase):
 
     def test_tftp_unresolved_name_is_reported(self) -> None:
         with patch.object(
-            tftp_module.reactor,
+            reactor,
             "resolve",
             lambda _name: defer.fail(Exception("no such name")),
         ):
