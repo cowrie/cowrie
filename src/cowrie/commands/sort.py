@@ -253,6 +253,7 @@ class Command_sort(HoneyPotCommand):
         self.unique = False
         self.stable = False
         self.check = False
+        self.report_disorder = True
         self.outfile: str | None = None
 
         try:
@@ -308,6 +309,7 @@ class Command_sort(HoneyPotCommand):
             self.stable = True
         elif option in ("-c", "-C"):
             self.check = True
+            self.report_disorder = option == "-c"
         elif option == "-o":
             self.outfile = value
         elif option == "-t":
@@ -534,15 +536,17 @@ class Command_sort(HoneyPotCommand):
         self.exit()
 
     def check_order(self) -> None:
-        """-c: report the first line that is out of order."""
+        """-c: report the first line that is out of order; -C only exits
+        with 1 for it."""
         name = self.files[0] if self.files else "-"
         for number, (before, line) in enumerate(
             zip(self.lines, self.lines[1:], strict=False), start=2
         ):
             result = self.compare(before, line)
             if result > 0 or (self.unique and result == 0):
-                shown = line.decode("utf-8", errors="replace")
-                self.errorWrite(f"sort: {name}:{number}: disorder: {shown}\n")
+                if self.report_disorder:
+                    shown = line.decode("utf-8", errors="replace")
+                    self.errorWrite(f"sort: {name}:{number}: disorder: {shown}\n")
                 self.exit(1)
                 return
         self.exit()
