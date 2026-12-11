@@ -12,6 +12,7 @@ import time
 
 from cowrie.shell import fs
 from cowrie.shell.command import HoneyPotCommand
+from cowrie.shell.pipe import FD_TERMINAL
 from cowrie.shell.pwd import Group, Passwd
 
 commands = {}
@@ -43,6 +44,9 @@ class Command_ls(HoneyPotCommand):
         self.showHidden = False
         self.showDirectories = False
         self.showHumanReadable = False
+        # Like GNU ls: columns on a terminal, one name per line into a pipe or
+        # a file. `ls /sys/block | wc -l` and `for f in $(ls)` count on it.
+        self.onePerLine = not self.stdout_is_terminal()
         func = self.do_ls_normal
 
         # Parse options or display no files
@@ -61,6 +65,10 @@ class Command_ls(HoneyPotCommand):
                 func = self.do_ls_l
             if x in ("-h"):
                 self.showHumanReadable = True
+            if x in ("-1"):
+                self.onePerLine = True
+            if x in ("-C", "-x"):
+                self.onePerLine = False
 
             if x in ("-a"):
                 self.showHidden = True
@@ -77,6 +85,10 @@ class Command_ls(HoneyPotCommand):
         else:
             for path, name in paths:
                 func(path, name)
+
+    def stdout_is_terminal(self) -> bool:
+        target = getattr(self.pp, "targets", {}).get(1)
+        return target is None or target[0] == FD_TERMINAL
 
     def get_dir_files(self, path, name):
         try:
@@ -111,6 +123,9 @@ class Command_ls(HoneyPotCommand):
 
         line = [x[fs.A_NAME] for x in files]
         if not line:
+            return
+        if self.onePerLine:
+            self.write("".join(f"{x}\n" for x in line))
             return
         maxlen = max(len(x) for x in line)
 
