@@ -153,9 +153,13 @@ class Command_top(HoneyPotCommand):
         elif opt == "-c":
             self.cmdline = True
         elif opt == "-n":
-            if not value.isdigit() or int(value) < 1:
+            try:
+                frames = int(value) if value.isdigit() else 0
+            except ValueError:
+                frames = 0
+            if frames < 1:
                 return f"bad iterations argument '{value}'"
-            self.frames = int(value)
+            self.frames = frames
             self.unlimited = False
         elif opt == "-d":
             try:

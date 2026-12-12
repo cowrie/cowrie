@@ -126,6 +126,15 @@ class TopTests(unittest.TestCase):
             "top: option requires an argument -- 'n'\n1\n",
         )
 
+    def test_iterations_that_are_no_number(self) -> None:
+        # "²" counts as a digit and a number of 5000 digits is too long to
+        # convert, yet neither is a number of frames.
+        for value in ("²", "9" * 5000):
+            self.assertEqual(
+                self.run_line(f"top -bn {value}; echo $?"),
+                f"top: bad iterations argument '{value}'\n1\n",
+            )
+
     def test_without_the_process_list(self) -> None:
         self.proto.user.server.process = None
         names = [
