@@ -68,6 +68,7 @@ command_modules = [
     "tee",
     "test",
     "tftp",
+    "top",
     "tr",
     "ulimit",
     "uname",
