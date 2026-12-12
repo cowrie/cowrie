@@ -19,6 +19,8 @@ from twisted.web.iweb import UNKNOWN_LENGTH
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
 from cowrie.core.download import (
+    NOT_ALLOWED,
+    RATE_LIMITED,
     BlockedAddress,
     UnreachableAddress,
     capture_download,
@@ -26,6 +28,7 @@ from cowrie.core.download import (
     fetch,
     outbound_rate_limiter,
     report_download_failure,
+    report_download_refused,
 )
 from cowrie.core.network import (
     DownloadLimitExceeded,
@@ -312,6 +315,7 @@ class Command_curl(HoneyPotCommand):
                 "curl: rate limit exceeded for host: {host}. Simulating connection timeout",
                 host=self.host,
             )
+            report_download_refused(self, url, RATE_LIMITED)
 
             # Simulate connection timeout
             self.errorWrite(
@@ -323,6 +327,7 @@ class Command_curl(HoneyPotCommand):
         allowed = yield communication_allowed(self.host)
         if not allowed:
             self._log.info("Attempt to access blocked network address")
+            report_download_refused(self, url, NOT_ALLOWED)
             self.errorWrite(f"curl: (6) Could not resolve host: {self.host}\n")
             self.exit(6)
             return None
