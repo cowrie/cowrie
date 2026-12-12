@@ -250,13 +250,13 @@ def self_comm(protocol: Any) -> bytes:
     return comm.encode("utf-8", "surrogateescape") + b"\n"
 
 
+# The options the kernel's own filesystems are mounted with.
+KERNEL_FS = "rw,nosuid,nodev,noexec,relatime"
+
 # The filesystems a Debian 12 virtual machine has mounted after boot, in boot
 # order: device, mount point, type, options. {dev}, {run} and {root} are filled
 # in from the emulated machine. Mounts below /proc/ (binfmt_misc) are left
 # out: bots treat a mount below /proc/ as a process hiding itself.
-# The options the kernel's own filesystems are mounted with.
-KERNEL_FS = "rw,nosuid,nodev,noexec,relatime"
-
 # Three lines name world-writable directories. They are text of the emulated
 # list, cowrie itself writes nothing there; hence their analysis markers.
 MOUNT_TABLE = [
