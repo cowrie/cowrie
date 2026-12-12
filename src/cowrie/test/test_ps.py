@@ -196,6 +196,19 @@ class PsTerminalTests(PsTests):
         self.assertEqual(self.run_line("ps -ef > /tmp/list; grep deserialize /tmp/list"), [full])  # fmt: skip
         self.assertEqual(self.run_line("ps -ef 2>/dev/null")[1], full[:80])
 
+    def test_long_options_with_a_value_in_the_next_word(self) -> None:
+        """--sort, --format, --rows and --lines take a value, in the same
+        word after = or in the next one."""
+        expected = self.run_line("ps -e")
+        for line in (
+            "ps -e --sort -rss",
+            "ps -e --sort=-rss",
+            "ps -e --rows 5",
+            "ps -e --lines 5",
+        ):
+            self.assertEqual(self.run_line(line)[:-1], expected[:-1])
+        self.assertEqual(self.run_line("ps -e --format pid; echo $?")[-1], "0")
+
     def test_unknown_option(self) -> None:
         lines = self.run_line("ps -z; echo $?")
         self.assertEqual(lines[0], "error: unsupported SysV option")
