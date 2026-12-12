@@ -89,6 +89,12 @@ class TopTests(unittest.TestCase):
             "      2 root       0 -20       0      0      0 S   0.0   0.0   0:00.00 kthreadd",
         )
 
+    def test_time_has_no_more_than_59_seconds(self) -> None:
+        # The shipped process list holds a TIME of 5.91 for mysqld.
+        self.proto.user.server.process = [{**PROCESSES[0], "TIME": 5.91}]
+        line = self.run_line("top -bn1 -p 1").split("\n")[7]
+        self.assertEqual(line.split()[-2], "5:59.00")
+
     def test_lists_this_session(self) -> None:
         names = [
             line.split()[-1] for line in self.run_line("top -bn1").split("\n")[7:-1]

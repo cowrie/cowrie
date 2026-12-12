@@ -296,7 +296,7 @@ class Command_top(HoneyPotCommand):
         # ps prints the list's TIME as minutes.seconds.
         spent = float(row.get("TIME", 0.0))
         minutes = int(spent)
-        seconds = round((spent - minutes) * 100)
+        seconds = min(59, round((spent - minutes) * 100))
         command = str(row.get("COMMAND", ""))
         name = command.strip() if self.cmdline else comm_of(command)
         user = str(row.get("USER", "root"))
