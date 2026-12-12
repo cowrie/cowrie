@@ -75,10 +75,24 @@ class ShellEventTests(unittest.TestCase):
             self.assertNotIn("\n", call.kwargs["input"])
             self.assertNotIn("\r", call.kwargs["input"])
 
+    def test_command_found_log_escapes_terminal_controls(self) -> None:
+        # ESC, BEL, a C1 control, and the Unicode line breaks NEL, LS and PS,
+        # each sent raw inside a quoted argument.
+        sent = 'echo "a\x1b[2J\x07\x9b\x85\u2028\u2029b"'
+        logger = MagicMock()
+        with patch.object(honeypot.HoneyPotShell, "_log", logger):
+            self.proto.lineReceived(sent.encode())
+        found = [
+            call.kwargs["input"]
+            for call in logger.info.call_args_list
+            if call.args[:1] == ("Command found: {input}",)
+        ]
+        self.assertEqual(found, [r"echo a\x1b[2J\x07\x9b\x85\u2028\u2029b"])
+
 
 class SingleLineCommandTests(unittest.TestCase):
-    def test_collapses_cr_lf_and_crlf(self) -> None:
-        self.assertEqual(honeypot._single_line("a\r\nb\rc\nd"), "a b c d")
+    def test_escapes_cr_lf_and_crlf(self) -> None:
+        self.assertEqual(honeypot._single_line("a\r\nb\rc\nd"), r"a\r\nb\rc\nd")
         self.assertEqual(honeypot._single_line("plain"), "plain")
 
 

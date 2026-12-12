@@ -46,7 +46,7 @@ def _sink_failure_line(message: str) -> None:
     _log.error("{log_message}", log_message=message)
 
 
-def _printable(message: str) -> str:
+def printable(message: str) -> str:
     """Show each character that does not print as a Python escape (\\n,
     \\x1b, \\u200b), so one event stays one line and attacker input cannot
     drive the terminal of an operator reading the log."""
@@ -267,4 +267,4 @@ class ConsoleRenderer:
             event.get("session", "-"),
             event.get("src_ip", "-"),
         )
-        self.logmsg(_printable(message), system=system)
+        self.logmsg(printable(message), system=system)

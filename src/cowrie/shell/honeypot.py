@@ -27,6 +27,7 @@ from twisted.logger import Logger
 from twisted.python.compat import iterbytes
 
 from cowrie.core.config import CowrieConfig
+from cowrie.core.events import printable
 from cowrie.shell import fs
 from cowrie.shell.arithmetic import ArithmeticExpansionError
 from cowrie.shell.bashparse import (
@@ -66,13 +67,14 @@ ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
 def _single_line(command: str) -> str:
-    """Collapse embedded line breaks so one command stays on one log line.
+    """Escape what does not print so one command stays on one log line.
 
-    An argument expanded from a command's multi-line output can carry CR and
-    LF. The Command found diagnostic writes this text straight to the log, so
-    one command must not split into several lines there.
+    An argument can carry line breaks and terminal control sequences, typed
+    inside quotes or expanded from a command's output. The Command found
+    diagnostic writes this text straight to the log, so it is escaped the
+    way the event lines around it are.
     """
-    return command.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return printable(command)
 
 
 class LoopSignal(enum.Enum):
