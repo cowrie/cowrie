@@ -96,3 +96,27 @@ class ShellBase64CommandTests(unittest.TestCase):
                 self.tr.clear()
                 self.proto.lineReceived(b"echo $?")
                 self.assertEqual(self.tr.value(), b"1\n" + PROMPT)
+
+    def test_base64_wrap_size_too_large_disables_wrapping(self) -> None:
+        for size in (b"9223372036854775808", b"9" * 5000):
+            with self.subTest(size=size[:20]):
+                self.tr.clear()
+                self.proto.lineReceived(
+                    b"printf '%0100d' 0 | tr 0 a | base64 -w " + size
+                )
+                self.assertEqual(self.tr.value(), b"YWFh" * 33 + b"YQ==" + PROMPT)
+
+    def test_base64_largest_wrap_size_still_wraps(self) -> None:
+        self.proto.lineReceived(b"echo cowrie | base64 -w 9223372036854775807")
+        self.assertEqual(self.tr.value(), b"Y293cmllCg==\n" + PROMPT)
+
+    def test_base64_wrap_size_with_sign_and_leading_zeros(self) -> None:
+        for size, expected in (
+            (b"-0", b"Y293cmllCg=="),
+            (b"+004", b"Y293\ncmll\nCg==\n"),
+            (b"000", b"Y293cmllCg=="),
+        ):
+            with self.subTest(size=size):
+                self.tr.clear()
+                self.proto.lineReceived(b"echo cowrie | base64 -w " + size)
+                self.assertEqual(self.tr.value(), expected + PROMPT)
