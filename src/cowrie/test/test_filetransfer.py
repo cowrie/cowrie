@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import os
 import tempfile
 import unittest
@@ -76,6 +77,40 @@ class SFTPPathJoinTests(unittest.TestCase):
 
     def test_abspath_of_absolute_path_is_unchanged(self) -> None:
         self.assertEqual(self.server._absPath("/etc/passwd"), "/etc/passwd")
+
+
+class UploadedFileContentsTests(unittest.TestCase):
+    """After an upload the file reads as what was sent, also when a file
+    with the same contents is already stored."""
+
+    def setUp(self) -> None:
+        self.server = SFTPServerForCowrieUser.__new__(SFTPServerForCowrieUser)
+        self.server.fs = fs.HoneyPotFilesystem("linux-x64-lsb", "/root")
+        self.server.avatar = SimpleNamespace(home="/root")
+        self.server.fs.events = MagicMock()
+        self.data = b"\x7fELF uploaded " + os.urandom(16).hex().encode()
+        self.stored = os.path.join(
+            tempfile.gettempdir(), hashlib.sha256(self.data).hexdigest()
+        )
+
+    def tearDown(self) -> None:
+        if os.path.exists(self.stored):
+            os.remove(self.stored)
+
+    def _upload(self, path: str) -> None:
+        handle = self.server.openFile(path, FXF_WRITE | FXF_CREAT, {})
+        handle.writeChunk(0, self.data)
+        handle.close()
+
+    def test_uploaded_file_reads_as_sent(self) -> None:
+        self._upload("/tmp/first")
+        self.assertEqual(self.server.fs.file_contents("/tmp/first"), self.data)
+
+    def test_second_upload_of_the_same_contents_reads_as_sent(self) -> None:
+        self._upload("/tmp/first")
+        self._upload("/tmp/second")
+        self.assertEqual(self.server.fs.file_contents("/tmp/second"), self.data)
+        self.assertEqual(self.server.fs.file_contents("/tmp/first"), self.data)
 
 
 class UploadSizeTests(unittest.TestCase):
