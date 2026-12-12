@@ -69,6 +69,11 @@ class _HeadTail(HoneyPotCommand):
     def select(self, data: bytes) -> bytes:
         raise NotImplementedError
 
+    def selects_nothing(self) -> bool:
+        """Whether the count rules out any output, so that no input is
+        opened and no header or error is printed."""
+        return False
+
     def start(self) -> None:
         args = list(self.args)
         # The obsolete "-NUM" form (and "+NUM" for tail) as the first argument.
@@ -107,6 +112,12 @@ class _HeadTail(HoneyPotCommand):
                     return
                 self.mode = mode
                 self.sign, self.count = parsed
+
+        # A tail that follows its files opens them whatever the count.
+        follows = any(opt in ("-f", "-F", "--follow") for opt, _ in optlist)
+        if self.selects_nothing() and not follows:
+            self.exit()
+            return
 
         if files:
             for name in files:
@@ -171,6 +182,10 @@ class Command_tail(_HeadTail):
     """
 
     name = "tail"
+
+    def selects_nothing(self) -> bool:
+        # GNU tail exits at once for the last 0 lines or bytes.
+        return self.count == 0 and self.sign != "+"
 
     def select(self, data: bytes) -> bytes:
         if self.mode == "bytes":
