@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from twisted.conch.telnet import IAC, WILL
+from twisted.internet.protocol import connectionDone
 from twisted.internet.testing import StringTransport
 from twisted.protocols.policies import ProtocolWrapper
 
@@ -147,7 +148,7 @@ class ProxySessionBytesTests(unittest.TestCase):
             patch.object(telnet_proxy_transport.FrontendTelnetTransport, "setTimeout"),
             patch("twisted.conch.telnet.TelnetTransport.connectionLost"),
         ):
-            t.connectionLost(None)
+            t.connectionLost(connectionDone)
         event = _closed(events)
         self.assertEqual((event["bytes_in"], event["bytes_out"]), (7, 11))
 
