@@ -138,7 +138,7 @@ Try 'base64 --help' for more information.
         self.exit()
 
     def dojob(self, s: bytes) -> None:
-        if self.ignore:
+        if self.ignore and self.mode == "d":
             s = b"".join(
                 [
                     i.to_bytes(1, sys.byteorder)
