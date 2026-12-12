@@ -163,9 +163,12 @@ class Command_top(HoneyPotCommand):
             self.unlimited = False
         elif opt == "-d":
             try:
-                self.delay = max(0.0, float(value))
+                self.delay = float(value)
             except ValueError:
                 return f"bad delay interval '{value}'"
+            # "nan" is a float too, and no delay a timer can take.
+            if not self.delay >= 0:
+                return "-d requires positive argument"
         elif opt == "-p":
             try:
                 self.only_pids = {int(pid) for pid in value.split(",")}

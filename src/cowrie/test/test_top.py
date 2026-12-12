@@ -132,6 +132,16 @@ class TopTests(unittest.TestCase):
             "top: option requires an argument -- 'n'\n1\n",
         )
 
+    def test_negative_delay(self) -> None:
+        self.assertEqual(
+            self.run_line("top -bn1 -d -1; echo $?"),
+            "top: -d requires positive argument\n1\n",
+        )
+        self.assertEqual(
+            self.run_line("top -bn2 -d nan; echo $?"),
+            "top: -d requires positive argument\n1\n",
+        )
+
     def test_iterations_that_are_no_number(self) -> None:
         # "²" counts as a digit and a number of 5000 digits is too long to
         # convert, yet neither is a number of frames.
