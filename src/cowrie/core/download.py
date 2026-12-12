@@ -35,6 +35,12 @@ if TYPE_CHECKING:
 # Redirect codes that send the client to a new location.
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 
+# Why a download was not attempted, as the "error" of the failed-download event.
+RATE_LIMITED = "rate limit exceeded"
+NOT_ALLOWED = "address not allowed"
+NOT_RESOLVED = "name not resolved"
+ONLY_FIRST_URL = "not attempted: only the first URL of a command is fetched"
+
 
 class BlockedAddress(Exception):
     """The requested host resolves to an address the honeypot must not reach."""
@@ -247,6 +253,19 @@ def capture_download(
         outfile=artifact.shasumFilename,
         shasum=artifact.shasum,
         duplicate=artifact.duplicate,
+    )
+
+
+def report_download_refused(command: Any, url: str, error: str) -> None:
+    """Record a download the honeypot itself declined to attempt: the
+    per-host rate limit, an address it will not contact, or a name that does
+    not resolve. The session asked for the URL all the same, so it is
+    reported like any other download that failed."""
+    command.protocol.events.dispatch(
+        "cowrie.session.file_download.failed",
+        "Attempt to download file(s) from URL (%(url)s) failed: %(error)s",
+        url=url,
+        error=error,
     )
 
 
