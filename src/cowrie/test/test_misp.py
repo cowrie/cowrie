@@ -39,6 +39,8 @@ class TestMispOutput(unittest.TestCase):
     def test_session_export_on_close_and_shutdown(self) -> None:
         cases: tuple[tuple[dict[str, str], str, dict[str, str], bool], ...] = (
             ({}, "cowrie.login.success", {"username": "test"}, True),
+            ({}, "cowrie.command.input", {"input": "pwd"}, True),
+            ({}, "cowrie.login.failed", {"username": "test"}, False),
             (
                 {"require_session_indicators": "true"},
                 "cowrie.login.success",
