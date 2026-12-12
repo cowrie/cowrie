@@ -312,6 +312,15 @@ class NcConnectionTests(unittest.TestCase):
         link = self._establish(conn.factory)
         link.transport.loseConnection.assert_called_once()
 
+    def test_ctrl_c_before_connect_silences_late_failure(self) -> None:
+        conn = self._connect(b"nc -v 8.8.8.8 4444\n")
+        conn.command.handle_CTRL_C()
+        self.tr.clear()
+        # The connection attempt fails after the command was interrupted:
+        # the shell is back at its prompt, so nc must print nothing more.
+        conn.factory.clientConnectionFailed(None, Failure(error.TimeoutError()))
+        self.assertEqual(self.tr.value(), b"")
+
 
 if __name__ == "__main__":
     unittest.main()

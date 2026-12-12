@@ -364,6 +364,10 @@ class Command_nc(HoneyPotCommand):
         self.exit()
 
     def connectionFailed(self, reason: failure.Failure) -> None:
+        if self.exited:
+            # The attempt failed after the command was already interrupted or
+            # the client disconnected: there is nothing left to report to.
+            return
         if self.verbose:
             if reason.check(error.TimeoutError):
                 self.errorWrite(
