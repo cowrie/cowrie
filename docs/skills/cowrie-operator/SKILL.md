@@ -57,12 +57,12 @@ cowrie start
 ssh -p 2222 root@localhost
 ```
 
-- Cowrie needs Python 3.10 or later. It refuses to start as root. Use a
+- Cowrie needs Python 3.11 or later. It refuses to start as root. Use a
   dedicated user without privileges.
 - `cowrie init` writes `etc/cowrie.cfg` and creates `var/`. It refuses to
   overwrite an existing config.
 - Commands: `cowrie init | start | stop | force-stop | restart | status`.
-  Arguments after `start` go to `twistd`. `cowrie start -n` stays in the
+  Arguments after `start --` go to `twistd`. `cowrie start -- -n` stays in the
   foreground, which is what supervisord and systemd need.
 - To try it without installing: `docker run -p 2222:2222 cowrie/cowrie`.
 - On Debian, a failed `pip install` usually means missing build packages:
@@ -133,7 +133,7 @@ copy its section into `etc/cowrie.cfg`, set `enabled = true`, and fill in its
 keys. Some plugins need an extra Python package. If one is missing, `cowrie.log`
 shows `Failed to load output engine` with a traceback that names the module.
 A plugin that loaded shows `Loaded output engine`. Setup guides for Datadog, ELK, Graylog,
-Prometheus, Sentinel, Splunk, SQL and VirusTotal are at
+OTX, Prometheus, Sentinel, Splunk, SQL and VirusTotal are at
 <https://docs.cowrie.org/>.
 
 ### What the attacker sees
@@ -188,8 +188,8 @@ jq -c 'select(.session=="<id>")' var/log/cowrie/cowrie.json
 jq -r 'select(.eventid=="cowrie.session.file_download") | [.shasum, .url] | @tsv' var/log/cowrie/cowrie.json
 ```
 
-Replay a recording: `playlog var/lib/cowrie/tty/<ttylog>`. The file name is in
-the `ttylog` field of `cowrie.log.closed`.
+Replay a recording: `playlog <ttylog>`. The `ttylog` field of
+`cowrie.log.closed` holds the path, for example `var/lib/cowrie/tty/<sha256>`.
 
 ## Troubleshoot
 
