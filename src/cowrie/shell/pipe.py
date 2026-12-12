@@ -447,6 +447,11 @@ class PipeProtocol:
         self._write_to_fd(2, f"{prefix}{name}: {message}\n".encode())
 
     def _write_to_file(self, file_info: dict[str, Any], data: bytes) -> None:
+        if self.protocol.fs is None:
+            # The connection already ended and its redirect files were stored
+            # at logout; a late write from an asynchronous command must not
+            # re-create the backing file or touch the torn-down filesystem.
+            return
         real_path = file_info["real"]
         try:
             with open(real_path, "ab") as f:

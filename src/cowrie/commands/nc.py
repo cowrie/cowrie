@@ -289,6 +289,10 @@ class Command_nc(HoneyPotCommand):
             return
 
         resolved_ip = yield resolve_allowed(host)
+        if self.exited:
+            # Interrupted (^C, EOF) or the client disconnected while the name
+            # was being resolved: there is nobody left to connect for.
+            return
         if resolved_ip is None:
             self._log.info(
                 "nc: blocked connection attempt to {host} (unresolvable or private/reserved address)",
@@ -347,11 +351,23 @@ class Command_nc(HoneyPotCommand):
             return
         self.writeBytes(data)
 
+    def connectionLost(self) -> None:
+        """The client is gone: drop the outbound connection too, the way ^C
+        and EOF do, so late remote data never reaches a dead session."""
+        self.exited = True
+        if self.nc_transport is not None:
+            self.nc_transport.loseConnection()
+        super().connectionLost()
+
     def remoteConnectionLost(self) -> None:
         self.nc_transport = None
         self.exit()
 
     def connectionFailed(self, reason: failure.Failure) -> None:
+        if self.exited:
+            # The attempt failed after the command was already interrupted or
+            # the client disconnected: there is nothing left to report to.
+            return
         if self.verbose:
             if reason.check(error.TimeoutError):
                 self.errorWrite(
