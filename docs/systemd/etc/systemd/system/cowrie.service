@@ -11,7 +11,7 @@ Environment="PATH=/home/cowrie/cowrie/cowrie-env/bin:/usr/local/sbin:/usr/local/
 ExecStart=/home/cowrie/cowrie/cowrie-env/bin/python3 /home/cowrie/cowrie/cowrie-env/bin/twistd \
     -n \
     --umask=0022 \
-    --pidfile=/home/cowrie/cowrie/var/run/cowrie.pid \
+    --pidfile= \
     --logger cowrie.python.logfile.logger \
     cowrie
 Restart=on-failure
