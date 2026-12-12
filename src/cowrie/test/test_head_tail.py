@@ -167,6 +167,27 @@ class HeadTailHeaderTests(unittest.TestCase):
             b"==> /tmp <==\nhead: error reading '/tmp': Is a directory\n",
         )
 
+    def test_tail_of_the_last_zero_opens_nothing(self) -> None:
+        """GNU tail exits before it opens any input when asked for the last
+        0 lines or bytes: no header, no error for a missing file."""
+        for line, expected in (
+            (b"tail -n0 a b; echo rc=$?", b"rc=0\n"),
+            (b"tail -c0 -v a; echo rc=$?", b"rc=0\n"),
+            (b"tail -n1 -n0 a b; echo rc=$?", b"rc=0\n"),
+            (b"tail -n0 nonexist a; echo rc=$?", b"rc=0\n"),
+            (b"tail -n 0 /tmp; echo rc=$?", b"rc=0\n"),
+            (b"cat b | tail -n0 -v - a; echo rc=$?", b"rc=0\n"),
+            (b"tail -n +0 a b", b"==> a <==\n1\n2\n\n==> b <==\nx\n"),
+            (b"tail -n0 -n1 a b", b"==> a <==\n2\n\n==> b <==\nx\n"),
+            (b"head -n0 a b", b"==> a <==\n\n==> b <==\n"),
+            (b"tail -f -n0 a b", b"==> a <==\n\n==> b <==\n"),
+            # With no input named and none piped in, it does not wait for
+            # the terminal either.
+            (b"tail -n0; echo rc=$?", b"rc=0\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.run_line(line), expected)
+
 
 if __name__ == "__main__":
     unittest.main()
