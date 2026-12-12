@@ -61,17 +61,23 @@ BSD_IGNORED_LISTS = "oOk"
 LONG_NO_HEADER = ("--no-headers", "--no-heading", "--noheader", "--noheading")
 LONG_COLUMNS = ("--cols", "--columns", "--width")
 LONG_LISTS = {"--pid": "p", "--user": "U", "--User": "U"}
-LONG_IGNORED_LISTS = ("--ppid", "--sid", "--tty", "--group", "--Group")
+LONG_IGNORED_LISTS = (
+    "--ppid",
+    "--sid",
+    "--tty",
+    "--group",
+    "--Group",
+    "--lines",
+    "--rows",
+    "--sort",
+    "--format",
+)
 LONG_IGNORED = (
     "--forest",
     "--headers",
     "--cumulative",
     "--deselect",
     "--context",
-    "--lines",
-    "--rows",
-    "--sort",
-    "--format",
 )
 
 # What ps says about an option it does not take.
