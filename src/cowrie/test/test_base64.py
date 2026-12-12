@@ -120,3 +120,7 @@ class ShellBase64CommandTests(unittest.TestCase):
                 self.tr.clear()
                 self.proto.lineReceived(b"echo cowrie | base64 -w " + size)
                 self.assertEqual(self.tr.value(), expected + PROMPT)
+
+    def test_base64_ignore_garbage_does_not_change_encoding(self) -> None:
+        self.proto.lineReceived(b"echo 'a b' | base64 -i")
+        self.assertEqual(self.tr.value(), b"YSBiCg==\n" + PROMPT)
