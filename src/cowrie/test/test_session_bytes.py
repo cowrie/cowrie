@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from twisted.conch.telnet import IAC, WILL
+from twisted.internet.defer import Deferred
 from twisted.internet.protocol import connectionDone
 from twisted.internet.testing import StringTransport
 from twisted.protocols.policies import ProtocolWrapper
@@ -151,6 +152,50 @@ class ProxySessionBytesTests(unittest.TestCase):
             t.connectionLost(connectionDone)
         event = _closed(events)
         self.assertEqual((event["bytes_in"], event["bytes_out"]), (7, 11))
+
+
+class ProxyCountingTests(unittest.TestCase):
+    """The proxy front-ends count the bytes that cross the client connection.
+    The connection to the backend is not opened."""
+
+    def _factory(self) -> Any:
+        # A backend pool that never answers the request for a backend.
+        factory = _factory(CaptureSink())
+        factory.pool_handler = SimpleNamespace(request_interface=Deferred)
+        return factory
+
+    def test_ssh_proxy_counts_wire_bytes(self) -> None:
+        t = ssh_proxy_transport.FrontendSSHTransport()
+        t.factory = self._factory()
+        wire = StringTransport()
+        wire.sessionno = 0  # type: ignore[attr-defined]
+        t.transport = wire
+        t.ourVersionString = b"SSH-2.0-OpenSSH_9.6"
+        with patch.object(
+            ssh_proxy_transport.FrontendSSHTransport, "connect_to_backend"
+        ):
+            t.connectionMade()
+        # A newline-less banner is buffered without a reply.
+        t.dataReceived(b"SSH-2.0-Client")
+        self.assertEqual(wire.value(), b"SSH-2.0-OpenSSH_9.6\r\n")
+        self.assertEqual((t.bytes_in, t.bytes_out), (14, len(wire.value())))
+
+    def test_telnet_proxy_counts_wire_bytes(self) -> None:
+        t = telnet_proxy_transport.FrontendTelnetTransport()
+        t.factory = self._factory()
+        wire = StringTransport()
+        wire.sessionno = 0  # type: ignore[attr-defined]
+        t.transport = wire
+        with patch.object(
+            telnet_proxy_transport.FrontendTelnetTransport, "connect_to_backend"
+        ):
+            t.connectionMade()
+        # Application output and Twisted's own option negotiation both count.
+        t.write(b"login: ")
+        t._write(IAC + WILL + b"\x01")
+        t.dataReceived(b"root\r\n")
+        self.assertEqual(wire.value(), b"login: " + IAC + WILL + b"\x01")
+        self.assertEqual((t.bytes_in, t.bytes_out), (6, 10))
 
 
 if __name__ == "__main__":
