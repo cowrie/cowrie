@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from threading import Lock
 from typing import Any
 from unittest import mock
 
@@ -190,6 +191,7 @@ class BackendServiceCreateGuestTests(unittest.TestCase):
     def test_pool_retries_failed_creation_on_next_iteration(self) -> None:
         pool = PoolService.__new__(PoolService)
         pool.guests = []
+        pool.guest_lock = Lock()
         pool.guest_id = 0
         pool.max_vm = 1
         domain: Any = mock.MagicMock()
