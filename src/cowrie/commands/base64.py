@@ -16,6 +16,8 @@ from cowrie.shell.fs import FileNotFound
 
 commands = {}
 
+WRAP_MAX = 2**63 - 1
+
 
 class Command_base64(HoneyPotCommand):
     """
@@ -94,14 +96,18 @@ Written by Simon Josefsson.
                 self.ignore = True
 
             elif opt[0] == "-w" or opt[0] == "--wrap":
-                if (
-                    not re.fullmatch(r"[ \t\n\v\f\r]*[+-]?[0-9]+", opt[1])
-                    or int(opt[1]) < 0
-                ):
+                size = re.fullmatch(r"[ \t\n\v\f\r]*([+-]?)([0-9]+)", opt[1])
+                digits = size[2].lstrip("0") if size else ""
+                if not size or (size[1] == "-" and digits):
                     self.errorWrite(f"base64: invalid wrap size: '{opt[1]}'\n")
                     self.exit(1)
                     return
-                self.wrap = int(opt[1])
+                # Like GNU base64, a size too large for a 64-bit signed
+                # integer turns wrapping off.
+                if len(digits) > 19 or int(digits or "0") > WRAP_MAX:
+                    self.wrap = 0
+                else:
+                    self.wrap = int(digits or "0")
 
         if len(args) == 0:
             if self.input_data is not None:
