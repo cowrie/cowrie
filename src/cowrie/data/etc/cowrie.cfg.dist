@@ -251,7 +251,9 @@ timezone = UTC
 
 # Class that implements the checklogin() method.
 #
-# Class must be defined in cowrie/core/auth.py
+# A plain name refers to a class defined in cowrie/core/auth.py.
+# A dotted name such as 'mymodule.MyAuth' imports the class from any
+# module on the Python path.
 # Default is the 'UserDB' class which uses the password database.
 #
 # Alternatively the 'AuthRandom' class can be used, which will let
