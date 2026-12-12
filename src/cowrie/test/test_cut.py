@@ -85,6 +85,166 @@ class ShellCutCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"echo 'a,b' | cut -d, -f5\n")
         self.assertEqual(self.tr.value(), b"\n" + PROMPT)
 
+    def test_cut_character_range(self) -> None:
+        """cut -c selects characters, not delimiter-separated fields."""
+        self.proto.lineReceived(b"echo abcdef | cut -c2-4\n")
+        self.assertEqual(self.tr.value(), b"bcd\n" + PROMPT)
+
+    def test_cut_character_list_and_open_range(self) -> None:
+        """cut -c takes the same LIST syntax as -f."""
+        self.proto.lineReceived(b"echo abcdef | cut -c 1,3,5-\n")
+        self.assertEqual(self.tr.value(), b"acef\n" + PROMPT)
+
+    def test_cut_bytes(self) -> None:
+        """cut -b selects bytes; on ASCII input these are the characters."""
+        self.proto.lineReceived(b"echo abcdef | cut -b1,3\n")
+        self.assertEqual(self.tr.value(), b"ac\n" + PROMPT)
+
+    def test_cut_characters_ignore_the_delimiter(self) -> None:
+        """A tab in the line is one more character to cut -c."""
+        self.proto.lineReceived(b"echo 'ab\tcd' | cut -c1-3\n")
+        self.assertEqual(self.tr.value(), b"ab\t\n" + PROMPT)
+
+    def test_cut_characters_long_option(self) -> None:
+        """--characters=LIST is the long form of -c."""
+        self.proto.lineReceived(b"echo abcdef | cut --characters=-2\n")
+        self.assertEqual(self.tr.value(), b"ab\n" + PROMPT)
+
+    def test_cut_character_of_each_line(self) -> None:
+        """Lines shorter than the range yield what they have."""
+        self.proto.lineReceived(b"printf 'abc\\nd\\n' | cut -c2-\n")
+        self.assertEqual(self.tr.value(), b"bc\n\n" + PROMPT)
+
+    def test_cut_characters_come_out_in_input_order(self) -> None:
+        """The order of the LIST does not reorder the output."""
+        self.proto.lineReceived(b"echo abcdef | cut -c5,3,1\n")
+        self.assertEqual(self.tr.value(), b"ace\n" + PROMPT)
+
+    def test_cut_overlapping_character_ranges_select_once(self) -> None:
+        """A character named by two ranges is written once."""
+        self.proto.lineReceived(b"echo abcdef | cut -c1-3,2-5\n")
+        self.assertEqual(self.tr.value(), b"abcde\n" + PROMPT)
+
+    def test_cut_repeated_open_range_selects_once(self) -> None:
+        """Repeating a range does not repeat the line."""
+        self.proto.lineReceived(b"echo abcdef | cut -c2-,1-,1-,1\n")
+        self.assertEqual(self.tr.value(), b"abcdef\n" + PROMPT)
+
+    def test_cut_fields_come_out_in_input_order(self) -> None:
+        """Fields are written once each, in the order of the line."""
+        self.proto.lineReceived(b"echo a,b,c,d | cut -d, -f4,1-2,2\n")
+        self.assertEqual(self.tr.value(), b"a,b,d\n" + PROMPT)
+
+    def test_cut_character_zero_is_refused(self) -> None:
+        """Positions count from 1; 0 is an error, alone or opening a range."""
+        for cmd in (b"cut -c0", b"cut -b0-2"):
+            self.tr.clear()
+            self.proto.lineReceived(b"echo abcdef | " + cmd + b"; echo $?\n")
+            self.assertEqual(
+                self.tr.value(),
+                b"cut: byte/character positions are numbered from 1\n"
+                b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+            )
+
+    def test_cut_field_zero_is_refused(self) -> None:
+        """Fields count from 1; -f0- does not select from the end."""
+        self.proto.lineReceived(b"echo a,b,c | cut -d, -f0-; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"cut: fields are numbered from 1\n"
+            b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+        )
+
+    def test_cut_decreasing_range_is_refused(self) -> None:
+        """A range that ends before it starts is an error."""
+        for cmd in (b"cut -c4-2", b"cut -c-0", b"cut -d, -f3-1"):
+            self.tr.clear()
+            self.proto.lineReceived(b"echo abcdef | " + cmd + b"; echo $?\n")
+            self.assertEqual(
+                self.tr.value(),
+                b"cut: invalid decreasing range\n"
+                b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+            )
+
+    def test_cut_malformed_list_errors(self) -> None:
+        """Each kind of bad LIST gets the message GNU cut prints for it."""
+        for cmd, message in (
+            (b"cut -cx", b"invalid byte/character position 'x'"),
+            (b"cut -b1-a", b"invalid byte/character position 'a'"),
+            (b"cut -c+2", b"invalid byte/character position '+2'"),
+            (b"cut -fx", b"invalid field value 'x'"),
+            (b"cut -f1.5", b"invalid field value '.5'"),
+            (b"cut -c1,,3", b"byte/character positions are numbered from 1"),
+            (b"cut -f ''", b"fields are numbered from 1"),
+            (b"cut -c1-2-3", b"invalid byte or character range"),
+            (b"cut -f--2", b"invalid field range"),
+            (b"cut -c-", b"invalid range with no endpoint: -"),
+            (b"cut -c' 2'", b"byte/character positions are numbered from 1"),
+        ):
+            self.tr.clear()
+            self.proto.lineReceived(b"echo abcdef | " + cmd + b"; echo $?\n")
+            self.assertEqual(
+                self.tr.value(),
+                b"cut: "
+                + message
+                + b"\nTry 'cut --help' for more information.\n1\n"
+                + PROMPT,
+                cmd,
+            )
+
+    def test_cut_blank_separates_list_items(self) -> None:
+        """A blank in the LIST separates items as a comma does."""
+        self.proto.lineReceived(b"echo abcdef | cut -c '1 3'\n")
+        self.assertEqual(self.tr.value(), b"ac\n" + PROMPT)
+
+    def test_cut_bytes_split_a_multibyte_character(self) -> None:
+        """-b and -c count bytes: a two-byte character can be cut in half."""
+        for opt in (b"-b", b"-c"):
+            self.tr.clear()
+            self.proto.lineReceived(
+                b"printf 'h\\xc3\\xa9llo\\n' | cut " + opt + b"3-\n"
+            )
+            self.assertEqual(self.tr.value(), b"\xa9llo\n" + PROMPT, opt)
+
+    def test_cut_bytes_keep_bytes_that_are_not_utf8(self) -> None:
+        """Bytes that are not valid UTF-8 pass through unchanged."""
+        self.proto.lineReceived(b"printf 'a\\xffb\\xfec\\n' | cut -c2-4\n")
+        self.assertEqual(self.tr.value(), b"\xffb\xfe\n" + PROMPT)
+
+    def test_cut_delimiter_with_characters_is_refused(self) -> None:
+        """-d only has a meaning with -f."""
+        self.proto.lineReceived(b"echo abcdef | cut -d, -c2; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"cut: an input delimiter may be specified only"
+            b" when operating on fields\n"
+            b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+        )
+
+    def test_cut_only_delimited_with_characters_is_refused(self) -> None:
+        """-s only has a meaning with -f."""
+        self.proto.lineReceived(b"echo abcdef | cut -b2 -s; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"cut: suppressing non-delimited lines makes sense\n"
+            b"\tonly when operating on fields\n"
+            b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+        )
+
+    def test_cut_empty_delimiter(self) -> None:
+        """An empty delimiter is the NUL byte: this line has none, so it is kept."""
+        self.proto.lineReceived(b"echo a,b,c | cut -d '' -f1; echo $?\n")
+        self.assertEqual(self.tr.value(), b"a,b,c\n0\n" + PROMPT)
+
+    def test_cut_delimiter_of_two_characters_is_refused(self) -> None:
+        """The delimiter is one character."""
+        self.proto.lineReceived(b"echo a,b,c | cut -d,, -f1; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"cut: the delimiter must be a single character\n"
+            b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+        )
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")

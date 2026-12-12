@@ -3,15 +3,20 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 # ABOUTME: Emulates the GNU cut command for the honeypot shell.
-# ABOUTME: Supports field selection (-f), custom delimiters (-d), and suppress mode (-s).
+# ABOUTME: Supports fields (-f), characters (-c/-b), custom delimiters (-d) and -s.
 
 from __future__ import annotations
 
 import getopt
+import re
 
 from cowrie.shell.command import HoneyPotCommand
 
 commands = {}
+
+
+class InvalidList(Exception):
+    """A LIST that cut refuses. The text is the message cut prints."""
 
 
 class Command_cut(HoneyPotCommand):
@@ -24,7 +29,16 @@ class Command_cut(HoneyPotCommand):
     def start(self) -> None:
         try:
             optlist, args = getopt.gnu_getopt(
-                self.args, "d:f:b:c:s", ["help", "version", "delimiter=", "fields="]
+                self.args,
+                "d:f:b:c:s",
+                [
+                    "help",
+                    "version",
+                    "delimiter=",
+                    "fields=",
+                    "bytes=",
+                    "characters=",
+                ],
             )
         except getopt.GetoptError as err:
             self.errorWrite(f"cut: invalid option -- '{err.opt}'\n")
@@ -32,9 +46,10 @@ class Command_cut(HoneyPotCommand):
             self.exit(1)
             return
 
-        delimiter = "\t"
+        delimiter = None
         field_spec = None
         suppress = False
+        by_byte = False
 
         for opt, val in optlist:
             if opt == "--help":
@@ -51,23 +66,44 @@ class Command_cut(HoneyPotCommand):
                 field_spec = val
             elif opt == "-s":
                 suppress = True
-            elif opt in ("-b", "-c"):
-                # Accept but don't implement byte/character mode
+            elif opt in ("-b", "-c", "--bytes", "--characters"):
+                # -c selects bytes, as -b does: GNU cut 9.1 does not know
+                # multi-byte characters.
                 field_spec = val
+                by_byte = True
 
-        if field_spec is None:
-            self.errorWrite(
-                "cut: you must specify a list of bytes, characters, or fields\n"
+        usage_error = None
+        if delimiter is not None and len(delimiter) > 1:
+            usage_error = "the delimiter must be a single character"
+        elif field_spec is None:
+            usage_error = "you must specify a list of bytes, characters, or fields"
+        elif by_byte and delimiter is not None:
+            usage_error = (
+                "an input delimiter may be specified only when operating on fields"
             )
+        elif by_byte and suppress:
+            usage_error = (
+                "suppressing non-delimited lines makes sense\n"
+                "\tonly when operating on fields"
+            )
+        if field_spec is None or usage_error is not None:
+            self.errorWrite(f"cut: {usage_error}\n")
             self.errorWrite("Try 'cut --help' for more information.\n")
             self.exit(1)
             return
 
-        self.delimiter = delimiter
+        # An empty delimiter is the NUL byte.
+        self.delimiter = "\t" if delimiter is None else delimiter or "\0"
         self.field_spec = field_spec
         self.suppress = suppress
+        self.by_byte = by_byte
         try:
             self.field_indices = self._parse_field_spec(field_spec)
+        except InvalidList as err:
+            self.errorWrite(f"cut: {err}\n")
+            self.errorWrite("Try 'cut --help' for more information.\n")
+            self.exit(1)
+            return
         except ValueError:
             self.errorWrite(f"cut: invalid field value '{field_spec}'\n")
             self.errorWrite("Try 'cut --help' for more information.\n")
@@ -94,18 +130,63 @@ class Command_cut(HoneyPotCommand):
 
         Returns a list of (start, end) tuples where indices are 0-based.
         end=None means 'to the end of the line'.
+        The ranges are in ascending order and do not overlap, so the output
+        follows the order of the line and is never longer than the line.
+        Raises InvalidList for a LIST that GNU cut refuses.
         """
+        if self.by_byte:
+            bad_value = "invalid byte/character position"
+            bad_range = "invalid byte or character range"
+            from_1 = "byte/character positions are numbered from 1"
+        else:
+            bad_value = "invalid field value"
+            bad_range = "invalid field range"
+            from_1 = "fields are numbered from 1"
+        no_endpoint = "invalid range with no endpoint: -"
+        decreasing = "invalid decreasing range"
+
+        # The message quotes the LIST from its first wrong character on.
+        rest = spec.lstrip("0123456789-, \t")
+        if rest:
+            bad_value = f"{bad_value} '{rest}'"
+            raise InvalidList(bad_value)
+
         ranges: list[tuple[int, int | None]] = []
-        for part in spec.split(","):
+        # A blank separates items as a comma does.
+        for part in re.split("[, \t]", spec):
+            if part == "-":
+                raise InvalidList(no_endpoint)
             if "-" in part:
                 start_s, end_s = part.split("-", 1)
+                if "-" in end_s:
+                    raise InvalidList(bad_range)
                 start = int(start_s) - 1 if start_s else 0
                 end: int | None = int(end_s) if end_s else None
+                if start_s and start < 0:
+                    raise InvalidList(from_1)
+                if end is not None and end <= start:
+                    raise InvalidList(decreasing)
                 ranges.append((start, end))
             else:
-                idx = int(part) - 1
+                # An empty item counts as 0.
+                idx = int(part or "0") - 1
+                if idx < 0:
+                    raise InvalidList(from_1)
                 ranges.append((idx, idx + 1))
-        return ranges
+        ranges.sort(key=lambda r: r[0])
+        merged: list[tuple[int, int | None]] = []
+        for start, end in ranges:
+            if not merged:
+                merged.append((start, end))
+                continue
+            last_start, last_end = merged[-1]
+            if last_end is None:
+                break
+            if start > last_end:
+                merged.append((start, end))
+            elif end is None or end > last_end:
+                merged[-1] = (last_start, end)
+        return merged
 
     def _select_fields(self, fields: list[str]) -> list[str]:
         """Select fields based on the parsed field specification."""
@@ -122,6 +203,12 @@ class Command_cut(HoneyPotCommand):
         if lines and lines[-1] == b"":
             lines.pop()
         for line in lines:
+            if self.by_byte:
+                self.writeBytes(
+                    b"".join(line[start:end] for start, end in self.field_indices)
+                    + b"\n"
+                )
+                continue
             line_str = line.decode("utf-8", errors="replace")
             if self.delimiter not in line_str:
                 if not self.suppress:
