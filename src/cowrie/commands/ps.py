@@ -423,15 +423,19 @@ class Command_ps(HoneyPotCommand):
 
     def own_selected(self, row: dict[str, Any], user: str, tty: str) -> bool:
         """The selection without a, e or a list: the processes of ``user`` on
-        ``tty``, with x all of them."""
+        ``tty``; in the notation without a dash on any terminal, and with x
+        all of them."""
         mine = str(row.get("USER", "root")) == user
+        row_tty = str(row.get("TTY", "?"))
         if self.without_tty and not self.this_tty:
             return mine
+        if self.bsd and not self.this_tty:
+            return mine and row_tty != "?"
         if self.bsd and tty == "?":
-            # "ps u" asks for the processes of this terminal; a command
+            # "ps T" asks for the processes of this terminal; a command
             # without one has none. Plain "ps" lists the ones without.
             return False
-        return mine and str(row.get("TTY", "?")) == tty
+        return mine and row_tty == tty
 
     def listed(self, row: dict[str, Any]) -> bool:
         """Whether a process is one the lists of process IDs, users and

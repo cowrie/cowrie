@@ -147,6 +147,21 @@ class PsTerminalTests(PsTests):
         )
         self.assertRegex(lines[3], r" pts/0    R\+     0:00 ps a$")
 
+    def test_own_processes_on_every_terminal(self) -> None:
+        """The notation without a dash lists the user's processes on any
+        terminal, not only on this one."""
+        lines = self.run_line("ps u")
+        self.assertEqual(len(lines), 4)
+        self.assertEqual(
+            lines[1],
+            "root         442  0.0  0.3  14416  1668 tty1     Ss+  Jul22   0:00 "
+            "/sbin/agetty ",
+        )
+        self.assertRegex(lines[2], r" pts/0    Ss   \d\d:\d\d   0:00 -bash$")
+        self.assertRegex(lines[3], r" pts/0    R\+   \d\d:\d\d   0:00 ps u$")
+        self.assertEqual(len(self.run_line("ps w")), 4)
+        self.assertEqual(len(self.run_line("ps T")), 3)
+
     def test_own_processes_without_a_terminal(self) -> None:
         lines = self.run_line("ps x")
         commands = [line.split(None, 4)[4] for line in lines[1:]]
@@ -361,14 +376,22 @@ class PsWithoutTerminalTests(unittest.TestCase):
         self.assertIn(SSHD_NOTTY, commands)
         self.assertIn("bash -c ps -ef", commands)
 
-    def test_this_terminal_has_no_processes(self) -> None:
+    def test_own_processes_on_a_terminal(self) -> None:
+        """Without a terminal the notation without a dash still lists the
+        user's processes that have one; T, this terminal, lists none."""
         self.assertEqual(
             self.run_line("ps u; echo $?"),
             [
                 "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME "
                 "COMMAND",
-                "1",
+                "root         442  0.0  0.3  14416  1668 tty1     Ss+  Jul22   0:00 "
+                "/sbin/agetty --noclear tty1 linux",
+                "0",
             ],
+        )
+        self.assertEqual(
+            self.run_line("ps T; echo $?"),
+            ["    PID TTY      STAT   TIME COMMAND", "1"],
         )
 
 
