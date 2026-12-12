@@ -20,6 +20,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from cowrie.shell.command import HoneyPotCommand
+from cowrie.shell.pipe import FD_TERMINAL
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -425,13 +426,20 @@ class Command_ps(HoneyPotCommand):
 
     # -- output ---------------------------------------------------------------
 
+    def writes_to_terminal(self) -> bool:
+        """Whether the output goes to the terminal of the session, not into
+        a pipe, a file or a command substitution."""
+        targets = getattr(self.pp, "targets", None) or {}
+        kind = targets.get(1, (FD_TERMINAL,))[0]
+        return self.tty() != "?" and kind == FD_TERMINAL
+
     def width(self) -> int:
-        """The width lines are cut to, 0 for no limit. Without a terminal ps
-        does not cut; with one, w widens to 132 columns and ww lifts the
-        limit."""
+        """The width lines are cut to, 0 for no limit. Output that does not
+        go to a terminal is not cut; on one, w widens to 132 columns and ww
+        lifts the limit."""
         if self.columns_given is not None:
             return self.columns_given
-        if self.wide > 1 or self.tty() == "?":
+        if self.wide > 1 or not self.writes_to_terminal():
             return 0
         if self.wide == 1:
             return 132
