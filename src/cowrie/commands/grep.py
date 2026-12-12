@@ -771,7 +771,7 @@ class Command_grep(HoneyPotCommand):
                     self.after = int(value)
                 if option in "BC":
                     self.before = int(value)
-                self.context = self.after > 0 or self.before > 0
+                self.context = True
             elif option == "a":
                 self.binary_files = "text"
             elif option == "I":

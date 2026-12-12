@@ -333,6 +333,9 @@ class ShellGrepCommandTests(unittest.TestCase):
             b"grep -B1 M ctx": b"l2\nM\n--\nl6\nM\n--\nl11\nM\n",
             b"grep -nC1 M ctx": b"2-l2\n3:M\n4-l4\n--\n6-l6\n7:M\n8-l8\n--\n11-l11\n12:M\n",
             b"grep -2 -c M ctx": b"3\n",
+            # A context of zero lines still separates groups.
+            b"grep -A0 M ctx": b"M\n--\nM\n--\nM\n",
+            b"grep -C0 l ctx": b"l1\nl2\n--\nl4\nl5\nl6\n--\nl8\nl9\nl10\nl11\n",
         }.items():
             with self.subTest(line=line):
                 self.tr.clear()
