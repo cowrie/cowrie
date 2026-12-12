@@ -289,6 +289,10 @@ class Command_nc(HoneyPotCommand):
             return
 
         resolved_ip = yield resolve_allowed(host)
+        if self.exited:
+            # Interrupted (^C, EOF) or the client disconnected while the name
+            # was being resolved: there is nobody left to connect for.
+            return
         if resolved_ip is None:
             self._log.info(
                 "nc: blocked connection attempt to {host} (unresolvable or private/reserved address)",

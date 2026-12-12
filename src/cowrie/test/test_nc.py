@@ -276,6 +276,33 @@ class NcConnectionTests(unittest.TestCase):
         # redirect file (which logout already stored or removed).
         link.protocol.dataReceived(b"late data")
 
+    def test_client_disconnect_during_name_lookup_never_connects(self) -> None:
+        # The client disconnects while nc is still resolving the host name:
+        # the answer arriving afterwards must not start an outbound connection.
+        # Uses its own shell instance: the shared one must stay connected.
+        proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+        proto.makeConnection(FakeTransport("", "31337"))
+        answer: Deferred[Any] = Deferred()
+        with mock.patch(
+            "cowrie.core.network.client.lookupAddress", return_value=answer
+        ):
+            proto.lineReceived(b"nc dl.example.com 4444\n")
+            proto.connectionLost(Failure(error.ConnectionDone()))
+            answer.callback(([_a("8.8.4.4")], [], []))
+        self.reactor.connectTCP.assert_not_called()
+
+    def test_ctrl_c_during_name_lookup_never_connects(self) -> None:
+        answer: Deferred[Any] = Deferred()
+        with mock.patch(
+            "cowrie.core.network.client.lookupAddress", return_value=answer
+        ):
+            self.proto.lineReceived(b"nc dl.example.com 4444\n")
+            command = self.proto.cmdstack[-1]
+            self.assertIsInstance(command, Command_nc)
+            command.handle_CTRL_C()
+            answer.callback(([_a("8.8.4.4")], [], []))
+        self.reactor.connectTCP.assert_not_called()
+
     def test_ctrl_c_before_connect_closes_late_connection(self) -> None:
         conn = self._connect(b"nc 8.8.8.8 4444\n")
         conn.command.handle_CTRL_C()
