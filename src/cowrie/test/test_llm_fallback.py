@@ -30,13 +30,17 @@ PROMPT = b"root@unitTest:~# "
 class FakeLLMClient:
     """Stands in for LLMClient: records the prompts, returns the given answers."""
 
-    def __init__(self, *answers: str | Exception) -> None:
+    def __init__(
+        self, *answers: str | Exception | defer.Deferred[str]
+    ) -> None:
         self.answers = list(answers)
         self.prompts: list[list[str]] = []
 
     def get_response(self, prompt: list[str]) -> defer.Deferred[str]:
         self.prompts.append(prompt)
         answer = self.answers.pop(0)
+        if isinstance(answer, defer.Deferred):
+            return answer
         if isinstance(answer, Exception):
             return defer.fail(answer)
         return defer.succeed(answer)
@@ -144,6 +148,25 @@ class LLMFallbackTests(unittest.TestCase):
             self.run_line(b"foobar"), b"-bash: foobar: command not found\n"
         )
         self.assertEqual(len(client.prompts), 1)
+
+    def test_an_answer_after_ctrl_c_is_not_shown(self) -> None:
+        answer: defer.Deferred[str] = defer.Deferred()
+        self.enable(FakeLLMClient(answer, "second"))
+        self.proto.lineReceived(b"foobar\n")
+        self.proto.handle_CTRL_C()
+        self.tr.clear()
+        answer.callback("late answer")
+        self.assertEqual(self.tr.value(), b"")
+        self.assertEqual(self.run_line(b"foobar"), b"second\n")
+
+    def test_an_empty_answer_after_ctrl_c_is_not_shown(self) -> None:
+        answer: defer.Deferred[str] = defer.Deferred()
+        self.enable(FakeLLMClient(answer))
+        self.proto.lineReceived(b"foobar\n")
+        self.proto.handle_CTRL_C()
+        self.tr.clear()
+        answer.callback("")
+        self.assertEqual(self.tr.value(), b"")
 
     def test_later_answers_see_the_earlier_ones(self) -> None:
         client = FakeLLMClient("answer one", "answer two")

@@ -120,6 +120,9 @@ class Command_llm_fallback(HoneyPotCommand):
     def answered(self, response: str) -> None:
         from cowrie.llm.protocol import strip_markdown
 
+        if self.exited:
+            # Ctrl-C ended the command while the API was still answering.
+            return
         answer = strip_markdown(response) if response else ""
         if not answer:
             self.not_found()
@@ -136,5 +139,7 @@ class Command_llm_fallback(HoneyPotCommand):
 
     def not_found(self) -> None:
         """Print what the shell prints for a command that does not exist."""
+        if self.exited:
+            return
         self.errorWrite(self.shell.command_not_found_message(self.name))
         self.exit(127)
