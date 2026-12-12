@@ -223,6 +223,40 @@ class FlowControlTests(unittest.TestCase):
         # status must not leak through.
         self.assertEqual(self._run("false; case x in x) ;; esac; echo $?"), b"0\n")
 
+    def test_case_quoted_part_before_glob(self) -> None:
+        # The quoted part is literal, the rest of the pattern is a glob.
+        line = "case '{}' in 'status':*) echo m;; *) echo n;; esac"
+        self.assertEqual(self._run(line.format("status:0")), b"m\n")
+        self.assertEqual(self._run(line.format("xstatus:0")), b"n\n")
+
+    def test_case_glob_before_quoted_part(self) -> None:
+        line = "case '{}' in *'status:0') echo m;; *) echo n;; esac"
+        self.assertEqual(self._run(line.format("top_status:0")), b"m\n")
+        self.assertEqual(self._run(line.format("top_status:1")), b"n\n")
+
+    def test_case_quoted_part_between_globs(self) -> None:
+        line = "case '{}' in *\"/proc/\"*|*'(deleted)'*) echo m;; *) echo n;; esac"
+        self.assertEqual(self._run(line.format("tmpfs /proc/fs tmpfs")), b"m\n")
+        self.assertEqual(self._run(line.format("/bin/x (deleted)")), b"m\n")
+        self.assertEqual(self._run(line.format("proc /proc proc")), b"n\n")
+
+    def test_case_quoted_metacharacters_are_literal(self) -> None:
+        for pattern in ("'a*'b", '"a*"b', "a\\*b"):
+            line = "case '{}' in " + pattern + ") echo m;; *) echo n;; esac"
+            self.assertEqual(self._run(line.format("a*b")), b"m\n", pattern)
+            self.assertEqual(self._run(line.format("axb")), b"n\n", pattern)
+        line = "case '{}' in 'x[1]') echo m;; *) echo n;; esac"
+        self.assertEqual(self._run(line.format("x[1]")), b"m\n")
+        self.assertEqual(self._run(line.format("x1")), b"n\n")
+
+    def test_case_adjacent_quoted_parts(self) -> None:
+        self.assertEqual(
+            self._run("case abcd in a'b'*\"d\") echo m;; *) echo n;; esac"), b"m\n"
+        )
+        self.assertEqual(
+            self._run('case \'a"b\' in "a\\"b") echo m;; *) echo n;; esac'), b"m\n"
+        )
+
     # -- brace group --------------------------------------------------------
 
     def test_brace_group(self) -> None:

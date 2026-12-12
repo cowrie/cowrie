@@ -27,6 +27,7 @@ from twisted.logger import Logger
 from twisted.python.compat import iterbytes
 
 from cowrie.core.config import CowrieConfig
+from cowrie.core.events import printable
 from cowrie.shell import fs
 from cowrie.shell.arithmetic import ArithmeticExpansionError
 from cowrie.shell.bashparse import (
@@ -38,6 +39,7 @@ from cowrie.shell.bashparse import (
     ForClause,
     FunctionDef,
     IfClause,
+    Negation,
     Pipeline,
     Statement,
     Subshell,
@@ -66,6 +68,17 @@ MAX_FOR_ITEMS = 10000
 ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
+def _single_line(command: str) -> str:
+    """Escape what does not print so one command stays on one log line.
+
+    An argument can carry line breaks and terminal control sequences, typed
+    inside quotes or expanded from a command's output. The Command found
+    diagnostic writes this text straight to the log, so it is escaped the
+    way the event lines around it are.
+    """
+    return printable(command)
+
+
 class LoopSignal(enum.Enum):
     """A pending ``break`` / ``continue`` for the innermost running loop.
 
@@ -85,12 +98,16 @@ class _Continuation:
     ``cmdpending`` so it can react to a condition's exit status or step a loop.
     ``is_loop_cont`` marks the continuation that closes one loop-body iteration,
     which is where a pending ``break`` / ``continue`` is consumed.
-    ``on_discard`` runs instead of ``fn`` when a ``break`` / ``continue``
-    drops this entry unreached, to undo state the entry would have restored.
+    ``is_function_end`` marks the one that closes a function call, which is
+    where a ``return`` stops dropping the rest of the body.
+    ``on_discard`` runs instead of ``fn`` when a ``break`` / ``continue`` /
+    ``return`` drops this entry unreached, to undo state the entry would have
+    restored.
     """
 
     fn: Callable[[], None]
     is_loop_cont: bool = False
+    is_function_end: bool = False
     op: str | None = None
     on_discard: Callable[[], None] | None = None
 
@@ -138,6 +155,8 @@ class HoneyPotShell:
         # that user's home. cwd and user are this shell's own from here on: a
         # cd or su inside a substitution or nested script shell never changes
         # the parent's.
+        # How many background jobs ("a &") this shell has started.
+        self.jobs: int = 0
         if protocol.cmdstack:
             parent = protocol.cmdstack[-1]
             self.environ: dict[str, str] = copy.copy(parent.environ)
@@ -149,10 +168,14 @@ class HoneyPotShell:
             self.functions: dict[str, list[Statement]] = dict(
                 getattr(parent, "functions", {})
             )
+            # A subshell or pipeline stage inside a function is still inside
+            # it: `return` there ends that child.
+            self._function_depth: int = getattr(parent, "_function_depth", 0)
         else:
             self.environ = copy.copy(protocol.environ)
             self.exported = set(protocol.environ.keys())
             self.functions = {}
+            self._function_depth = 0
             self.user = {
                 "uid": protocol.user.uid,
                 "gid": protocol.user.gid,
@@ -163,6 +186,9 @@ class HoneyPotShell:
                 self.cwd = protocol.user.avatar.home
             else:
                 self.cwd = "/"
+            # bash sets PWD to the directory it starts in and exports it.
+            self.environ["PWD"] = self.cwd
+            self.exported.add("PWD")
         if hasattr(protocol.user, "windowSize"):
             self.environ["COLUMNS"] = str(protocol.user.windowSize[1])
             self.environ["LINES"] = str(protocol.user.windowSize[0])
@@ -258,8 +284,37 @@ class HoneyPotShell:
     # -- bashparse.ShellContext interface -----------------------------------
 
     def get_variable(self, name: str) -> str | None:
-        """Look up a shell variable for the Lark word evaluator."""
-        return self.environ.get(name)
+        """Look up a shell variable for the Lark word evaluator. $0 is the
+        name the shell was invoked by, unless `bash -c CMD NAME` set one."""
+        value = self.environ.get(name)
+        if value is None and name == "0":
+            return self.name
+        return value
+
+    def expand_tilde(self, prefix: str) -> str | None:
+        """The directory a tilde-prefix names, for the word evaluator: $HOME
+        (the session user's home when HOME is unset) for ``~``, the working
+        directory for ``~+``, $OLDPWD for ``~-``, and a user's home from the
+        session's /etc/passwd for ``~user``. None leaves the word as written."""
+        if prefix == "":
+            home = self.environ.get("HOME")
+            return home if home is not None else str(self.user["home"])
+        if prefix == "+":
+            return str(self.cwd)
+        if prefix == "-":
+            return self.environ.get("OLDPWD")
+        try:
+            passwd: bytes = self.protocol.fs.file_contents("/etc/passwd")
+        except Exception:
+            passwd = b""
+        for line in passwd.decode("utf-8", errors="replace").splitlines():
+            fields = line.split(":")
+            if len(fields) >= 7 and fields[0] == prefix:
+                return fields[5]
+        if prefix == self.user["username"]:
+            # A session user Cowrie made up at login is not in /etc/passwd.
+            return str(self.user["home"])
+        return None
 
     @property
     def is_login_shell(self) -> bool:
@@ -411,7 +466,8 @@ class HoneyPotShell:
 
     def lineReceived(self, line: str) -> None:
         """Parse a command line with the Lark grammar and run the result."""
-        self._feed_line(line, run=True)
+        with self.protocol.user.server.cpu.charged():
+            self._feed_line(line, run=True)
 
     def queue_line(self, line: str) -> None:
         """Queue a line that arrived while a command holds the terminal.
@@ -419,7 +475,8 @@ class HoneyPotShell:
         The statements are parsed now but run only when this shell resumes
         after the command exits, like tty input read by the next reader.
         """
-        self._feed_line(line, run=False)
+        with self.protocol.user.server.cpu.charged():
+            self._feed_line(line, run=False)
 
     def _feed_line(self, line: str, *, run: bool) -> None:
         """Take one unit of input: a physical line for a shell fed line by
@@ -652,6 +709,8 @@ class HoneyPotShell:
                 inner = statement.statements
             elif isinstance(statement, Pipeline):
                 inner = statement.stages
+            elif isinstance(statement, Negation) and statement.statement is not None:
+                inner = [statement.statement]
             else:
                 continue
             error = self._find_syntax_error(inner)
@@ -785,26 +844,30 @@ class HoneyPotShell:
         and unwinds; the outermost call drives a flat loop. A command that
         instead pauses on a Deferred (e.g. wget) unwinds normally and its later
         ``resume`` starts a fresh drive.
+
+        The CPU time a drive uses is charged to the connection's allowance.
         """
         if self._advancing:
             self._advance_pending = True
             return
         self._advancing = True
         try:
-            running = True
-            while running:
-                self._advance_pending = False
-                if self.cmdpending:
-                    self.runCommand()
-                elif self._busy():
-                    # The queue is drained but something this shell started is
-                    # still running (an async download, or a pipeline stage
-                    # waiting on one). The statement is not over: whatever is
-                    # above resumes this shell when it finishes.
-                    return
-                else:
-                    self._finish()
-                running = self._advance_pending
+            with self.protocol.user.server.cpu.charged():
+                running = True
+                while running:
+                    self._advance_pending = False
+                    if self.cmdpending:
+                        self.runCommand()
+                    elif self._busy():
+                        # The queue is drained but something this shell
+                        # started is still running (an async download, or a
+                        # pipeline stage waiting on one). The statement is not
+                        # over: whatever is above resumes this shell when it
+                        # finishes.
+                        return
+                    else:
+                        self._finish()
+                    running = self._advance_pending
         finally:
             self._advancing = False
 
@@ -951,7 +1014,7 @@ class HoneyPotShell:
         word = " ".join(tokens)
         for patterns, body in node.items:
             for pattern in patterns:
-                if fnmatch.fnmatchcase(word, self._strip_quotes(pattern)):
+                if fnmatch.fnmatchcase(word, self._case_pattern(pattern)):
                     # A matched body's status is its last command, or 0 when the
                     # body is empty; the prior command's status must not leak.
                     if not body:
@@ -964,13 +1027,45 @@ class HoneyPotShell:
         self._advance()
 
     @staticmethod
-    def _strip_quotes(pattern: str) -> str:
-        """Drop a single pair of surrounding quotes from a case pattern so a
-        quoted literal like ``'x86_64'`` matches; glob metacharacters in an
-        unquoted pattern are left untouched for fnmatch."""
-        if len(pattern) >= 2 and pattern[0] == pattern[-1] and pattern[0] in "\"'":
-            return pattern[1:-1]
-        return pattern
+    def _case_pattern(pattern: str) -> str:
+        """The fnmatch pattern for a case pattern as it was written. Text in
+        single or double quotes or after a backslash matches literally, as in
+        ``'x86_64'``, ``'status':*`` or ``*"/proc/"*``; glob metacharacters
+        outside quotes are left untouched for fnmatch."""
+        out: list[str] = []
+        quote = ""
+        index = 0
+        while index < len(pattern):
+            text, quote, index = HoneyPotShell._case_pattern_step(pattern, index, quote)
+            out.append(text)
+        return "".join(out)
+
+    @staticmethod
+    def _case_pattern_step(
+        pattern: str, index: int, quote: str
+    ) -> tuple[str, str, int]:
+        """Read the character at ``index`` of a case pattern while ``quote``
+        is open: the fnmatch text it adds, the quote open after it and the
+        index of the next character to read."""
+        char = pattern[index]
+        if char == quote:
+            return "", "", index + 1
+        if quote == "'":
+            return HoneyPotShell._case_literal(char), quote, index + 1
+        following = pattern[index + 1 : index + 2]
+        # Inside double quotes a backslash only escapes " \ $ and `.
+        if char == "\\" and following and (not quote or following in '"\\$`'):
+            return HoneyPotShell._case_literal(following), quote, index + 2
+        if quote:
+            return HoneyPotShell._case_literal(char), quote, index + 1
+        if char in "'\"":
+            return "", char, index + 1
+        return char, quote, index + 1
+
+    @staticmethod
+    def _case_literal(char: str) -> str:
+        """``char`` as an fnmatch pattern that matches only itself."""
+        return f"[{char}]" if char in "*?[" else char
 
     def set_positional_params(self, args: list[str]) -> None:
         """Bind $1.. , $#, $@ and $* to ``args``."""
@@ -1004,16 +1099,45 @@ class HoneyPotShell:
         # The caller's loops are not the body's: break / continue in the
         # body only see loops the body itself runs.
         saved_loop_depth, self._loop_depth = self._loop_depth, 0
+        self._function_depth += 1
 
         def restore() -> None:
             for key in self._positional_params():
                 del self.environ[key]
             self.environ.update(saved)
             self._loop_depth = saved_loop_depth
+            self._function_depth -= 1
             self._advance()
 
-        self.cmdpending[0:0] = [*body, _Continuation(restore)]
+        self.cmdpending[0:0] = [*body, _Continuation(restore, is_function_end=True)]
         self._advance()
+
+    def return_from_function(self) -> bool:
+        """Drop what is left of the running function's body, for the
+        ``return`` builtin, so that the call ends with the statement after
+        it. In a subshell or pipeline stage inside the function that is the
+        rest of this child shell. Returns False outside a function."""
+        if not self._function_depth:
+            return False
+        while self.cmdpending:
+            node = self.cmdpending[0]
+            if isinstance(node, _Continuation) and node.is_function_end:
+                break
+            self.cmdpending.pop(0)
+            if isinstance(node, _Continuation) and node.on_discard is not None:
+                node.on_discard()
+        return True
+
+    def shift_positional_params(self, count: int) -> bool:
+        """Drop the first ``count`` positional parameters, for the ``shift``
+        builtin. Returns False, changing nothing, when there are fewer."""
+        total = int(self.environ.get("#", "0"))
+        if count > total:
+            return False
+        self.replace_positional_params(
+            [self.environ.get(str(i), "") for i in range(count + 1, total + 1)]
+        )
+        return True
 
     def _strip_exec(self, tokens: list[str]) -> tuple[bool, bool]:
         """Consume a leading ``exec`` and its options from ``tokens`` in place.
@@ -1023,9 +1147,8 @@ class HoneyPotShell:
         the shell terminates once the command finishes. exec's own options do
         not change what runs (``-a NAME`` supplies argv[0], ``-c`` cleans the
         environment, ``-l`` makes it a login shell), so they are dropped. A
-        backgrounded (``&``) command runs in a subshell, so ``exec`` there
-        never replaces this shell; a bare ``exec`` (possibly with only
-        redirections) runs no command and the shell survives it.
+        bare ``exec`` (possibly with only redirections) runs no command and
+        the shell survives it.
         """
         if not tokens or tokens[0] != "exec":
             return False, False
@@ -1036,8 +1159,7 @@ class HoneyPotShell:
                 break
             if "a" in opt and tokens:
                 tokens.pop(0)
-        replaces = bool(tokens) and tokens[-1] != "&"
-        return True, replaces
+        return True, bool(tokens)
 
     def runCommand(self):
         # A pending break / continue: drop the rest of the current loop body up
@@ -1111,6 +1233,8 @@ class HoneyPotShell:
             self._run_subshell(command)
         elif isinstance(command, Pipeline):
             self._run_pipeline(command)
+        elif isinstance(command, Negation):
+            self._run_negation(command)
         elif isinstance(command, BraceGroup):
             # A { ...; } group runs its statements in the current shell.
             self.cmdpending[0:0] = command.statements
@@ -1129,11 +1253,35 @@ class HoneyPotShell:
             self.last_exit_code = 0
             self._advance()
 
+    def _run_negation(self, node: Negation) -> None:
+        """``! pipeline``: run the statement, then invert its status (0
+        becomes 1, anything else 0). The statement is spliced to the front of
+        the queue with a continuation after it, so the inversion also waits
+        for a statement that pauses on a Deferred (wget, a pipeline stage)."""
+        if node.statement is None:
+            # A bare "!" negates an empty command, which succeeds.
+            self.last_exit_code = 1
+            self._advance()
+            return
+
+        def invert() -> None:
+            self.last_exit_code = 1 if self.last_exit_code == 0 else 0
+            self._advance()
+
+        self.cmdpending[0:0] = [node.statement, _Continuation(invert)]
+        self._advance()
+
     def _run_subshell(self, command: Subshell) -> None:
         """Run a "(...)" group in a child shell, so a cd, an assignment or an
         exit inside it does not reach this shell. It inherits this shell's fd
         table, so it writes where this shell writes (terminal, file, or the
         shared capture sink)."""
+        if command.background:
+            # An interactive bash names the job and its process ID.
+            self.jobs += 1
+            if self.interactive:
+                notice = f"[{self.jobs}] {self.protocol.next_pid()}\n"
+                self._write_shell_error(notice.encode())
         stdin, self.stdin = self.stdin, None
         self.run_child(
             command.statements,
@@ -1141,13 +1289,14 @@ class HoneyPotShell:
             capture_buf=self._capture,
             stdin=stdin,
             inherits_stdin=True,
-        ).addCallback(self._child_finished)
+        ).addCallback(self._child_finished, command.background)
 
-    def _child_finished(self, child: HoneyPotShell) -> None:
+    def _child_finished(self, child: HoneyPotShell, background: bool = False) -> None:
         """A "(...)" group's child shell is done: take its status and carry on.
         Its output went straight to this shell's fds (terminal, file or the
-        shared capture sink), so there is nothing to fold in here."""
-        self.last_exit_code = child.last_exit_code
+        shared capture sink), so there is nothing to fold in here. Starting a
+        background job ("a &") succeeds whatever the job does."""
+        self.last_exit_code = 0 if background else child.last_exit_code
         self._advance()
 
     def _run_redirected(self, command: Statement, redirections: Command) -> None:
@@ -1382,7 +1531,10 @@ class HoneyPotShell:
             self._advance()
             return
 
-        self._log.info("Command found: {input}", input=cmd + " " + " ".join(args))
+        self._log.info(
+            "Command found: {input}",
+            input=_single_line(cmd + " " + " ".join(args)),
+        )
         # The pipe buffer feeding this shell is offered to every command and
         # drained by the first one that consumes stdin, as a shared pipe is;
         # a stdin redirection on the command replaces it.
@@ -1410,12 +1562,13 @@ class HoneyPotShell:
     def command_not_found_message(self, cmd: str) -> str:
         """
         Build the error a real shell prints when a command cannot be run.
-        For a path-like command (one starting with "." or "/") match bash's
-        errno-based messages: an existing directory yields "Is a directory"
-        (EISDIR) and a path that does not exist yields "No such file or
-        directory" (ENOENT). Anything else yields "command not found".
+        For a path-like command (one with a "/" in it, which bash does not
+        look up in PATH) match bash's errno-based messages: an existing
+        directory yields "Is a directory" (EISDIR) and a path that does not
+        exist yields "No such file or directory" (ENOENT). Anything else
+        yields "command not found".
         """
-        if cmd[:1] in (".", "/"):
+        if "/" in cmd:
             path = self.protocol.fs.resolve_path(cmd, self.cwd)
             if self.protocol.fs.isdir(path):
                 return f"{self.error_prefix()}{cmd}: Is a directory\n"

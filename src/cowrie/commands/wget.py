@@ -263,9 +263,9 @@ class Command_wget(HoneyPotCommand):
             )
 
             # Simulate connection timeout
-            self.errorWrite(f"Connecting to {self.host}:{self.port}... ")
-            self.errorWrite("failed: Connection timed out.\n")
-            self.errorWrite("Retrying.\n\n")
+            self.report(f"Connecting to {self.host}:{self.port}... ")
+            self.report("failed: Connection timed out.\n")
+            self.report("Retrying.\n\n")
 
             self.exit(1)
             return
@@ -279,7 +279,7 @@ class Command_wget(HoneyPotCommand):
                 self.errorWrite(
                     f"Resolving {self.host} ({self.host})... failed: Temporary failure in name resolution.\n"
                 )
-            self.errorWrite(f"wget: unable to resolve host address ‘{self.host}’\n")
+            self.report(f"wget: unable to resolve host address ‘{self.host}’\n")
             self.exit(1)
             return None
 
@@ -668,6 +668,11 @@ class Command_wget(HoneyPotCommand):
         )
         self.exit()
 
+    def report(self, text: str) -> None:
+        """Write what wget says about a failed transfer; -q silences it."""
+        if not self.quiet:
+            self.errorWrite(text)
+
     def error(self, response):
         """
         handle errors
@@ -680,28 +685,28 @@ class Command_wget(HoneyPotCommand):
         report_download_failure(self, self.url.decode())
 
         if self.stalled or response.check(CancelledError) is not None:
-            self.errorWrite("failed: Operation timed out.\n")
+            self.report("failed: Operation timed out.\n")
             self.exit()
             return
 
         if response.check(BlockedAddress) is not None:
             # A redirect reached a host the honeypot must not contact.
-            self.errorWrite(
+            self.report(
                 f"wget: unable to resolve host address ‘{response.value.host}’\n"
             )
             self.exit()
             return
 
         if response.check(UnreachableAddress) is not None:
-            self.errorWrite("failed: Network is unreachable.\n")
+            self.report("failed: Network is unreachable.\n")
             self.exit()
             return
 
         if response.check(error.DNSLookupError) is not None:
-            self.errorWrite(
+            self.report(
                 f"Resolving no.such ({self.host})... failed: Temporary failure in name resolution.\n"
             )
-            self.errorWrite(f"wget: unable to resolve host address ‘{self.host}’\n")
+            self.report(f"wget: unable to resolve host address ‘{self.host}’\n")
             self.exit()
             return
 
@@ -710,27 +715,27 @@ class Command_wget(HoneyPotCommand):
             value = getattr(response, "value", None)
             if value and getattr(value, "args", None):
                 details = value.args[0]
-            self.errorWrite(f"wget: FTP error: {details}\n")
+            self.report(f"wget: FTP error: {details}\n")
             self.exit()
             return
 
         if response.check(error.ConnectingCancelledError) is not None:
-            self.errorWrite("cancel failed: Operation timed out.\n")
+            self.report("cancel failed: Operation timed out.\n")
             self.exit()
             return
 
         if response.check(error.ConnectionDone) is not None:
-            self.errorWrite("No data received.\n")
+            self.report("No data received.\n")
             self.exit()
             return
 
         if response.check(error.TCPTimedOutError) is not None:
-            self.errorWrite("failed: Connection timed out.\n")
+            self.report("failed: Connection timed out.\n")
             self.exit()
             return
 
         self._log.failure("Unhandled wget error", failure=response)
-        self.errorWrite("\n")
+        self.report("\n")
         self.exit()
 
 

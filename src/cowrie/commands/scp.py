@@ -200,6 +200,9 @@ class Command_scp(HoneyPotCommand):
                         # The outfile locates in a protected path (e.g. /proc).
                         self.errorWrite(f"-scp: {outfile}: Permission denied\n")
                         return b""
+                    except OSError as e:
+                        self.errorWrite(f"-scp: {outfile}: {e.strerror}\n")
+                        return b""
 
                     try:
                         self.save_file(d, outfile)

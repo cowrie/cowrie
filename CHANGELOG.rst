@@ -10,6 +10,24 @@ Unreleased
 
 **SECURITY AND HARDENING:**
 
+* A connection may use at most 10 seconds of CPU time running shell
+  commands, set by the new ``[honeypot] session_cpu_limit`` option.
+  The allowance refills at a tenth of a second per second, and waiting
+  in ``sleep`` or for input costs nothing. A connection that uses it up
+  is disconnected before its next command starts. Before, one line
+  with a long loop of slow commands could keep Cowrie busy for hours,
+  and no other session got served meanwhile. Set the option to 0 to
+  turn the limit off.
+* ``grep``, ``sed`` and ``awk`` spend at most a tenth of a second per
+  command matching regular expressions. Before, a short command such
+  as ``sed -E 's/(a|a)*$/X/'`` on a line of 40 characters kept Cowrie
+  busy for hours, and no other session got served while it ran. A
+  command that uses up its time sees no further matches, and Cowrie
+  logs the pattern. The limit is per command, so a line that chains
+  many such commands still holds Cowrie for a tenth of a second each.
+  Cowrie now needs the ``regex`` package, which ``requirements.txt``
+  installs. On PyPy, ``regex`` can match wrongly on text outside
+  ASCII in ``sed`` and ``awk``.
 * ``find`` lists symbolic links but no longer follows them, like GNU
   ``find`` by default. Before, ``find / -name x`` followed the links
   under ``/sys`` and never finished, and no other session got served
@@ -47,6 +65,9 @@ Unreleased
   are buffered until the delimiter arrives instead of parsing the whole
   buffer again for each one, which took minutes. Reported by Vesselin
   Bontchev (@vbontchev) in #40716.
+* The ``elasticsearch`` output works again with the current client
+  library. It failed to start with the default ``host`` and lost every
+  event otherwise. ``pipeline`` is now optional and ``type`` is ignored.
 
 **DEPENDENCIES:**
 

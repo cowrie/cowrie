@@ -79,6 +79,17 @@ etc_path = etc
 txtcmds_path = txtcmds
 
 
+# CPU time (in seconds) one connection may use running shell commands before
+# it is disconnected. Commands run one at a time for all sessions, so CPU time
+# one connection uses is time the others wait. The allowance refills at a
+# tenth of a second per second, so only a connection that keeps the CPU busy
+# reaches the limit; time spent waiting, in 'sleep' or for input, is free.
+# A value of 0 means no limit.
+#
+# (default: 10)
+#session_cpu_limit = 10
+
+
 # Maximum file size (in bytes) for downloaded files to be stored in 'download_path'.
 # A value of 0 means no limit. If the file size is known to be too big from the start,
 # the file will not be stored on disk at all.
@@ -120,6 +131,12 @@ ttylog_path = ${honeypot:state_path}/tty
 # terminated for being idle. In seconds.
 # (default: 180)
 idle_timeout = 180
+
+# Interactive timeout determines when an SSH connection of a logged in
+# client is closed because none of its channels has seen traffic. It also
+# ends connections that never open a shell. In seconds.
+# (default: 300)
+#interactive_timeout = 300
 
 # Authentication Timeout
 # The server disconnects after this time if the user has not successfully logged in.
@@ -932,11 +949,6 @@ enabled = false
 host = localhost
 port = 9200
 index = cowrie
-# type has been deprecated since ES 6.0.0
-# use _doc which is the default type. See
-# https://stackoverflow.com/a/53688626 for
-# more information
-#type = _doc
 # set pipeline = geoip to map src_ip to
 # geo location data. You can use a custom
 # pipeline but you must ensure it exists
@@ -1315,6 +1327,10 @@ api_key = secret_key
 verify_cert = true
 publish_event = true
 debug = false
+# Set to true to export session events only for sessions with a file
+# transfer or a command flagged by the MISP plugin. Exported events
+# still include the full session context.
+#require_session_indicators = false
 
 # Send message using Telegram bot
 # 1. Create a bot following https://core.telegram.org/bots#6-botfather to get token.

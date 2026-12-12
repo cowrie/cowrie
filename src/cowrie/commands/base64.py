@@ -8,12 +8,15 @@ from __future__ import annotations
 import base64
 import binascii
 import getopt
+import re
 import sys
 
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.fs import FileNotFound
 
 commands = {}
+
+WRAP_MAX = 2**63 - 1
 
 
 class Command_base64(HoneyPotCommand):
@@ -25,10 +28,12 @@ class Command_base64(HoneyPotCommand):
 
     mode: str
     ignore: bool
+    wrap: int
 
     def start(self) -> None:
         self.mode = "e"
         self.ignore = False
+        self.wrap = 76
 
         try:
             optlist, args = getopt.getopt(
@@ -90,8 +95,19 @@ Written by Simon Josefsson.
             elif opt[0] == "-i" or opt[0] == "--ignore-garbage":
                 self.ignore = True
 
-            elif opt[0] == "-w" or opt[0] == "wrap":
-                pass
+            elif opt[0] == "-w" or opt[0] == "--wrap":
+                size = re.fullmatch(r"[ \t\n\v\f\r]*([+-]?)([0-9]+)", opt[1])
+                digits = size[2].lstrip("0") if size else ""
+                if not size or (size[1] == "-" and digits):
+                    self.errorWrite(f"base64: invalid wrap size: '{opt[1]}'\n")
+                    self.exit(1)
+                    return
+                # Like GNU base64, a size too large for a 64-bit signed
+                # integer turns wrapping off.
+                if len(digits) > 19 or int(digits or "0") > WRAP_MAX:
+                    self.wrap = 0
+                else:
+                    self.wrap = int(digits or "0")
 
         if len(args) == 0:
             if self.input_data is not None:
@@ -122,7 +138,7 @@ Try 'base64 --help' for more information.
         self.exit()
 
     def dojob(self, s: bytes) -> None:
-        if self.ignore:
+        if self.ignore and self.mode == "d":
             s = b"".join(
                 [
                     i.to_bytes(1, sys.byteorder)
@@ -134,7 +150,16 @@ Try 'base64 --help' for more information.
 
         if self.mode == "e":
             if s:
-                self.writeBytes(base64.b64encode(s) + b"\n")
+                encoded = base64.b64encode(s)
+                if self.wrap:
+                    encoded = (
+                        b"\n".join(
+                            encoded[i : i + self.wrap]
+                            for i in range(0, len(encoded), self.wrap)
+                        )
+                        + b"\n"
+                    )
+                self.writeBytes(encoded)
         else:
             # Like GNU base64 without -i, a byte outside the alphabet (other
             # than a line break) is an error, not something to skip.

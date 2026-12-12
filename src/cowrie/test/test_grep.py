@@ -6,7 +6,9 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from unittest import mock
 
+from cowrie.shell.matching import MatchBudget
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
@@ -191,6 +193,14 @@ class ShellGrepCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"foo\n")
         self.proto.handle_CTRL_D()
         self.assertEqual(self.tr.value(), b"2\n" + PROMPT)
+
+    @mock.patch.object(MatchBudget, "seconds", 0.01)
+    def test_backtracking_pattern_stops_as_no_match(self) -> None:
+        """The line does match; grep reports no match because the search ran
+        out of time instead of blocking the reactor."""
+        subject = b"a" * 22 + b"b"
+        self.proto.lineReceived(b"echo " + subject + b" | grep '(a|a)*$'; echo $?\n")
+        self.assertEqual(self.tr.value(), b"1\n" + PROMPT)
 
 
 if __name__ == "__main__":

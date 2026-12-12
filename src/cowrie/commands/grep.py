@@ -7,9 +7,9 @@ from __future__ import annotations
 
 import getopt
 import os.path
-import re
 from typing import TYPE_CHECKING, Any
 
+from cowrie.shell import matching
 from cowrie.shell.command import HoneyPotCommand
 
 if TYPE_CHECKING:
@@ -60,12 +60,12 @@ class Command_grep(HoneyPotCommand):
         else:
             self.write(f"{count}\n")
 
-    def compile_match(self, match: str) -> re.Pattern[bytes]:
+    def compile_match(self, match: str) -> matching.Pattern[bytes]:
         bmatch = os.path.basename(match).replace('"', "").encode("utf8")
-        flags = re.NOFLAG
+        flags = 0
         if self.ignore_case:
-            flags = re.IGNORECASE
-        return re.compile(bmatch, flags)
+            flags = matching.IGNORECASE
+        return self.budget.compile(bmatch, flags)
 
     def grep_application(self, contents: bytes, match: str) -> int:
         """Print the lines of contents that match; return how many matched."""
@@ -99,6 +99,7 @@ class Command_grep(HoneyPotCommand):
         self.writeBytes(b"\t[--null] [pattern] [file ...]\n")
 
     def start(self) -> None:
+        self.budget = matching.MatchBudget()
         if not self.args:
             self.help()
             self.exit(2)
@@ -157,7 +158,7 @@ class Command_grep(HoneyPotCommand):
         # one is reported once rather than per file or per line of stdin.
         try:
             self.compile_match(self.match)
-        except re.error:
+        except matching.error:
             self.errorWrite("grep: Invalid regular expression\n")
             self.exit(2)
             return
