@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import time
 import unittest
 from typing import Any
 
@@ -102,6 +103,19 @@ class PsTerminalTests(PsTests):
         first = self.run_line("ps")[1].split()[0]
         self.assertEqual(self.run_line("ps")[1].split()[0], first)
         self.assertEqual(self.run_line("echo $$"), [first])
+
+    def test_the_session_started_at_login(self) -> None:
+        """The SSH server process and the shell show the time of the login,
+        however long the session lasts."""
+        self.proto.logintime -= 7260
+        login = time.strftime("%H:%M", time.localtime(self.proto.logintime))
+        started = {
+            fields[7]: fields[4]
+            for fields in (line.split(None, 7) for line in self.run_line("ps -efww"))
+        }
+        self.assertEqual(started["-bash"], login)
+        self.assertEqual(started["sshd: root@pts/0"], login)
+        self.assertNotEqual(started["ps -efww"], login)
 
     def test_user_columns(self) -> None:
         lines = self.run_line("ps aux")
