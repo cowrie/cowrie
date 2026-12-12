@@ -881,8 +881,9 @@ class Command_grep(HoneyPotCommand):
     def search_data(self, data: bytes, name: str, show_name: bool) -> None:
         search = Search(self, name, show_name)
         lines = data.split(self.newline)
-        if data.endswith(self.newline):
-            # The final newline ends the last line; it does not start a new one.
+        if not data or data.endswith(self.newline):
+            # The final newline ends the last line; it does not start a new
+            # one. Empty input has no lines at all.
             lines.pop()
         if b"\0" in data and self.binary_files != "text" and self.newline == b"\n":
             search.binary = True

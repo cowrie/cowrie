@@ -363,6 +363,21 @@ class ShellGrepCommandTests(unittest.TestCase):
                 self.proto.lineReceived(line + b"\n")
                 self.assertEqual(self.tr.value(), expected + PROMPT)
 
+    def test_grep_empty_input_has_no_lines(self) -> None:
+        self.proto.lineReceived(b"printf '' > empty\n")
+        for line, expected in {
+            b"grep -v zzz empty; echo $?": b"1\n",
+            b"grep -c '' empty; echo $?": b"0\n1\n",
+            b"printf '' | grep -v zzz; echo $?": b"1\n",
+            b"printf '' | grep -c ''; echo $?": b"0\n1\n",
+            # One empty line is still a line.
+            b"echo | grep -c ''; echo $?": b"1\n0\n",
+        }.items():
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line + b"\n")
+                self.assertEqual(self.tr.value(), expected + PROMPT)
+
     def test_grep_stdin_line_numbers_and_name(self) -> None:
         self.proto.lineReceived(b"grep -nH foo\n")
         self.proto.lineReceived(b"bar\n")
