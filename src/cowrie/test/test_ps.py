@@ -209,6 +209,22 @@ class PsTerminalTests(PsTests):
             self.assertEqual(self.run_line(line)[:-1], expected[:-1])
         self.assertEqual(self.run_line("ps -e --format pid; echo $?")[-1], "0")
 
+    def test_every_spelling_of_the_header_options(self) -> None:
+        for option in (
+            "--no-header",
+            "--no-headers",
+            "--no-heading",
+            "--no-headings",
+            "--noheader",
+            "--noheaders",
+            "--noheading",
+            "--noheadings",
+        ):
+            rows = self.run_line(f"ps {option} -p 1")
+            self.assertEqual([row.split()[3] for row in rows], ["systemd"])
+        for option in ("--header", "--headers", "--heading", "--headings"):
+            self.assertEqual(self.run_line(f"ps {option} -p 1")[0], TITLE)
+
     def test_unknown_option(self) -> None:
         lines = self.run_line("ps -z; echo $?")
         self.assertEqual(lines[0], "error: unsupported SysV option")

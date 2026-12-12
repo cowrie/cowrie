@@ -58,7 +58,16 @@ BSD_IGNORED_LISTS = "oOk"
 
 # Long options that switch the header off, set the width, take a list as
 # the option letter does, or take a list this ps ignores.
-LONG_NO_HEADER = ("--no-headers", "--no-heading", "--noheader", "--noheading")
+LONG_NO_HEADER = (
+    "--no-header",
+    "--no-headers",
+    "--no-heading",
+    "--no-headings",
+    "--noheader",
+    "--noheaders",
+    "--noheading",
+    "--noheadings",
+)
 LONG_COLUMNS = ("--cols", "--columns", "--width")
 LONG_LISTS = {"--pid": "p", "--user": "U", "--User": "U"}
 LONG_IGNORED_LISTS = (
@@ -74,7 +83,10 @@ LONG_IGNORED_LISTS = (
 )
 LONG_IGNORED = (
     "--forest",
+    "--header",
     "--headers",
+    "--heading",
+    "--headings",
     "--cumulative",
     "--deselect",
     "--context",
