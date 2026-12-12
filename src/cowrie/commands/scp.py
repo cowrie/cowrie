@@ -13,7 +13,11 @@ import os
 import posixpath
 import re
 
-from cowrie.core.artifact import temp_download_path
+from cowrie.core.artifact import (
+    report_upload_discarded,
+    reserve_quota,
+    temp_download_path,
+)
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import fs
 from cowrie.shell.command import HoneyPotCommand
@@ -110,12 +114,22 @@ class Command_scp(HoneyPotCommand):
             hash_path = os.path.join(self.download_path_uniq, shasum)
 
             # If we have content already, delete temp file
-            if not os.path.exists(hash_path):
+            if os.path.exists(hash_path):
+                os.remove(self.safeoutfile)
+                duplicate = True
+            elif reserve_quota(self.download_path_uniq, len(data)):
                 os.rename(self.safeoutfile, hash_path)
                 duplicate = False
             else:
                 os.remove(self.safeoutfile)
-                duplicate = True
+                report_upload_discarded(
+                    self.protocol.events,
+                    shasum,
+                    len(data),
+                    filename=posixpath.basename(fname),
+                    destfile=fname,
+                )
+                return
 
             self.protocol.events.dispatch(
                 "cowrie.session.file_upload",

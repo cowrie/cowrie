@@ -16,7 +16,12 @@ from twisted.logger import Logger
 from twisted.python.compat import iterbytes
 
 from cowrie.core import ttylog
-from cowrie.core.artifact import store_by_hash, temp_download_path
+from cowrie.core.artifact import (
+    QuotaExceededError,
+    report_download_discarded,
+    store_by_hash,
+    temp_download_path,
+)
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import protocol
 
@@ -294,6 +299,8 @@ class LoggingServerProtocol(insults.ServerProtocol):
                         shasum=shasum,
                         destfile="",
                     )
+            except QuotaExceededError as e:
+                report_download_discarded(self.events, e.shasum, e.size)
             except OSError as e:
                 self._log.error("Failed to save stdin contents: {error}", error=e)
             finally:

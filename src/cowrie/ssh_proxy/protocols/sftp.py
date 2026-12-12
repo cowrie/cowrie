@@ -12,6 +12,7 @@ import os
 from twisted.conch.ssh import filetransfer
 from twisted.logger import Logger
 
+from cowrie.core.artifact import report_upload_discarded, reserve_quota
 from cowrie.core.config import CowrieConfig
 from cowrie.core.utils import escape_nonprintable
 from cowrie.ssh_proxy.protocols import base_protocol
@@ -226,13 +227,24 @@ class SFTP(base_protocol.BaseProtocol):
                     # UTF-8.
                     fname = self.command.decode(errors="replace").split(" ")[-1]
                     duplicate = os.path.exists(outfile)
+                    stored = duplicate or reserve_quota(
+                        self.downloadPath, len(self.theFile)
+                    )
 
-                    if not duplicate:
+                    if stored and not duplicate:
                         f = open(outfile, "wb")
                         f.write(self.theFile)
                         f.close()
 
-                    if self.events:
+                    if self.events and not stored:
+                        report_upload_discarded(
+                            self.events,
+                            shasum,
+                            len(self.theFile),
+                            filename=fname,
+                            destfile=fname,
+                        )
+                    elif self.events:
                         self.events.dispatch(
                             "cowrie.session.file_upload",
                             'SFTP Uploaded file "%(filename)s" to %(outfile)s',

@@ -15,7 +15,7 @@ from twisted.logger import Logger
 
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
-from cowrie.core.download import outbound_rate_limiter
+from cowrie.core.download import outbound_rate_limiter, report_download
 from cowrie.core.network import (
     DownloadLimitExceeded,
     communication_allowed,
@@ -475,14 +475,8 @@ class Command_tftp(HoneyPotCommand):
         """
         url = f"tftp://{self.hostname}:{self.port}/{self.file_to_get.lstrip('/')}"
 
-        self.protocol.events.dispatch(
-            "cowrie.session.file_download",
-            "Downloaded URL (%(url)s) with SHA-256 %(shasum)s to %(outfile)s",
-            url=url,
-            outfile=self.artifactFile.shasumFilename,
-            shasum=self.artifactFile.shasum,
-            destfile=self.file_to_get,
-            duplicate=self.artifactFile.duplicate,
+        report_download(
+            self.protocol.events, self.artifactFile, url, destfile=self.file_to_get
         )
 
         # Update the honeyfs to point to the downloaded file, unless the

@@ -97,6 +97,17 @@ txtcmds_path = txtcmds
 # (default: 0)
 #download_limit_size = 10485760
 
+# Maximum total size (in bytes) of the files stored in 'download_path'. A download
+# or upload that does not fit is discarded and reported with the event
+# cowrie.session.file_download.quota_exceeded or
+# cowrie.session.file_upload.quota_exceeded, which carries its SHA-256. Files
+# already stored are kept; space freed by removing them is used again. A file
+# is checked once it is complete, so set 'download_limit_size' as well to
+# bound a single transfer. A value of 0 means no limit.
+#
+# (default: 0)
+#download_quota_size = 1073741824
+
 # Seconds a download may go without receiving data before it is stopped and
 # reported as failed. Whatever arrived is still stored in 'download_path'.
 # A value of 0 means no limit.
