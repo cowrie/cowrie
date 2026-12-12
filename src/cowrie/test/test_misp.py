@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-# ABOUTME: Tests MISP session export and malware-sample lookups.
+# ABOUTME: Tests for the MISP output plugin with the pymisp client replaced.
+# ABOUTME: Covers which sessions are exported and how samples are looked up.
 
 from __future__ import annotations
 
