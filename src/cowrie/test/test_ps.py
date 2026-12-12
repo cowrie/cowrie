@@ -184,6 +184,18 @@ class PsTerminalTests(PsTests):
         )
         self.assertTrue(all(len(line) <= 40 for line in self.run_line("export COLUMNS=40; ps -ef")))  # fmt: skip
 
+    def test_output_that_is_not_the_terminal_is_not_cut(self) -> None:
+        """ps cuts lines to the width of the terminal it writes to; a pipe
+        and a command substitution have none."""
+        full = (
+            "root           1       0  0 Jul22 ?        00:00:48 "
+            "/lib/systemd/systemd --system --deserialize 20"
+        )
+        self.assertEqual(self.run_line("ps -ef | grep deserialize"), [full])
+        self.assertEqual(self.run_line('echo "$(ps -ef)" | grep deserialize'), [full])
+        self.assertEqual(self.run_line("ps -ef > /tmp/list; grep deserialize /tmp/list"), [full])  # fmt: skip
+        self.assertEqual(self.run_line("ps -ef 2>/dev/null")[1], full[:80])
+
     def test_unknown_option(self) -> None:
         lines = self.run_line("ps -z; echo $?")
         self.assertEqual(lines[0], "error: unsupported SysV option")
