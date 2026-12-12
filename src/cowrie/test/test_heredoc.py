@@ -119,6 +119,19 @@ class HereDocParserTests(unittest.TestCase):
             [s.lineno for s in statements if isinstance(s, Command)], [1, 5]
         )
 
+    def test_line_numbers_count_a_multi_line_arithmetic_expansion(self) -> None:
+        # bash 5.3 warns "here-document at line 4" for this script.
+        for text in (
+            "echo $((\n1<<3\n))\ncat <<EOF\nbody\n",
+            'echo "$((\n1<<3\n))"\ncat <<EOF\nbody\n',
+        ):
+            with self.subTest(text=text):
+                marker = self.parser.parse(text)[-1]
+                assert isinstance(marker, SyntaxError_)
+                self.assertEqual(
+                    [(h.delimiter, h.lineno) for h in marker.heredocs], [("EOF", 4)]
+                )
+
     def test_body_inside_command_substitution(self) -> None:
         self.assertEqual(
             self._tokens("echo $(cat <<EOF\ninner\nEOF\n) after"),
