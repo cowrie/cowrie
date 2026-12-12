@@ -187,18 +187,21 @@ def machine_processes(
     shell = protocol.cmdstack[0] if protocol.cmdstack else command.shell
     shell_pid = int(getattr(shell, "pid", command.ppid))
     sshd_pid = int(getattr(shell, "ppid", shell_pid - 1))
-    started = time.strftime("%H:%M")
+    # The SSH server process and the shell started at the login, the command
+    # itself starts as it runs.
+    login = time.strftime("%H:%M", time.localtime(protocol.logintime))
     execcmd = getattr(protocol, "execcmd", None)
-    login = "-bash" if execcmd is None else f"bash -c {execcmd}"
+    shell_line = "-bash" if execcmd is None else f"bash -c {execcmd}"
     where = "notty" if tty == "?" else tty
     session = [
-        (sshd_pid, listener, "root", "?", "Ss", 14904, 8960, f"sshd: {user}@{where}"),
-        (shell_pid, sshd_pid, user, tty, "Ss", 8168, 4864, login),
+        (sshd_pid, listener, "root", "?", "Ss", 14904, 8960, login, f"sshd: {user}@{where}"),
+        (shell_pid, sshd_pid, user, tty, "Ss", 8168, 4864, login, shell_line),
     ]  # fmt: skip
     if own is not None:
         running = "R+" if tty != "?" else "R"
-        session.append((command.pid, command.ppid, user, tty, running, 8108, 4344, own))
-    for pid, ppid, owner, terminal, stat, vsz, rss, line in session:
+        now = time.strftime("%H:%M")
+        session.append((command.pid, command.ppid, user, tty, running, 8108, 4344, now, own))  # fmt: skip
+    for pid, ppid, owner, terminal, stat, vsz, rss, started, line in session:
         rows.append(
             {
                 "PID": pid,
