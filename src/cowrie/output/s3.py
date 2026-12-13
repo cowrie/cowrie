@@ -50,7 +50,7 @@ class Output(cowrie.core.output.Output):
             "s3",
             region_name=CowrieConfig.get("output_s3", "region"),
             endpoint_url=CowrieConfig.get("output_s3", "endpoint", fallback=None),
-            verify=CowrieConfig.getboolean("output_s3", "verify", fallback=True),
+            verify=CowrieConfig.getboolean("output_s3", "verify_cert", fallback=True),
         )
 
     def stop(self) -> None:

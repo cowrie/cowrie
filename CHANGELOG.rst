@@ -19,11 +19,12 @@ Unreleased
   false`` in the plugin's section, or give the server a certificate
   from an authority the system trusts. Plain ``http`` URLs are not
   affected.
-* The ``verify_certs`` option of ``[output_elasticsearch]`` is now
-  called ``verify_cert``, the name the other output plugins use. The
-  old name is no longer read. **If you set ``verify_certs = false``,
-  rename it**, or Cowrie checks the certificate again and events stop
-  arriving from a server with a self-signed certificate.
+* The ``verify_certs`` option of ``[output_elasticsearch]`` and the
+  ``verify`` option of ``[output_s3]`` are now called ``verify_cert``,
+  the name the other output plugins use. The old names are no longer
+  read. **If you set ``verify_certs = false`` or ``verify = no``,
+  rename it**, or Cowrie checks the certificate again and nothing
+  arrives at a server with a self-signed certificate.
 * A connection may use at most 10 seconds of CPU time running shell
   commands, set by the new ``[honeypot] session_cpu_limit`` option.
   The allowance refills at a tenth of a second per second, and waiting

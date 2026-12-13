@@ -1272,10 +1272,10 @@ region = eu-west-1
 # this to its URL (e.g. https://s3.mydomain.com) - can otherwise be blank
 #endpoint =
 #
-# Whether or not to validate the S3 certificate. Set this to 'no' to turn this
-# off. Do not do this for real AWS. It's only needed for self-hosted S3 clone
-# where you don't yet have real certificates.
-#verify = no
+# Check the certificate of the S3 server. Turn this off only for a self-hosted
+# S3 clone with a self-signed certificate, never for real AWS: anyone in the
+# path can then pose as the server.
+verify_cert = true
 
 [output_influx]
 enabled = false
