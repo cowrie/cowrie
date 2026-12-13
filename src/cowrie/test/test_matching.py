@@ -51,6 +51,10 @@ class MatchBudgetTests(unittest.TestCase):
         with self.assertRaises(matching.error):
             MatchBudget().compile("(")
 
+    def test_pattern_nested_too_deeply_raises_error(self) -> None:
+        with self.assertRaises(matching.error):
+            MatchBudget().compile("(" * 2000 + "a" + ")" * 2000)
+
 
 @mock.patch.object(MatchBudget, "seconds", 0.01)
 class ExhaustedBudgetTests(unittest.TestCase):
