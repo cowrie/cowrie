@@ -157,6 +157,19 @@ class PatternSizeTests(unittest.TestCase):
         with self.assertRaises(matching.error):
             budget.compile("b" * 60)
 
+    def test_a_refused_pattern_is_judged_once(self) -> None:
+        """awk asks for its pattern again on every line of input."""
+        for pattern in ("(a{100}){100}", "(unclosed"):
+            with (
+                self.subTest(pattern=pattern),
+                mock.patch.object(matching, "_size", wraps=matching._size) as size,
+            ):
+                budget = MatchBudget()
+                for _ in range(3):
+                    with self.assertRaises(matching.error):
+                        budget.compile(pattern)
+                self.assertEqual(size.call_count, 1)
+
     @mock.patch.object(MatchBudget, "copies", 100)
     def test_the_patterns_of_one_command_share_the_limit(self) -> None:
         budget = MatchBudget()
