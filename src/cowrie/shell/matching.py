@@ -101,25 +101,37 @@ class MatchBudget:
         self.remaining = self.seconds
         self.characters_left = self.characters
         self.copies_left = self.copies
-        self.compiled: dict[tuple[str | bytes, int], Any] = {}
+        # What compiling each pattern came to: the result, or the error.
+        self.patterns: dict[tuple[str | bytes, int], Any] = {}
 
     def compile(self, pattern: AnyStr, flags: int = 0) -> Pattern[AnyStr]:
         """Compile ``pattern``; raises ``error`` if it is malformed, or too
-        big for what this budget has left."""
+        big for what this budget has left. A pattern is judged once, however
+        often it is asked for."""
         key = (pattern, flags)
-        if key not in self.compiled:
-            self.characters_left -= len(pattern)
-            if self.characters_left < 0:
-                raise error(TOO_BIG, pattern)
-            try:
-                self.copies_left -= _size(pattern, flags)
-                if self.copies_left < 0:
-                    raise error(TOO_BIG, pattern)
-                self.compiled[key] = regex.compile(pattern, flags, cache_pattern=False)
-            except RecursionError:
-                # The parser in regex calls itself for each level of nesting.
-                raise error(TOO_BIG, pattern) from None
-        return Pattern(self.compiled[key], self)
+        if key not in self.patterns:
+            self.patterns[key] = self._compile(pattern, flags)
+        compiled = self.patterns[key]
+        if isinstance(compiled, error):
+            raise compiled.with_traceback(None)
+        return Pattern(compiled, self)
+
+    def _compile(self, pattern: AnyStr, flags: int) -> Any:
+        """The compiled ``pattern``, or the error that says why there is
+        none."""
+        self.characters_left -= len(pattern)
+        if self.characters_left < 0:
+            return error(TOO_BIG, pattern)
+        try:
+            self.copies_left -= _size(pattern, flags)
+            if self.copies_left < 0:
+                return error(TOO_BIG, pattern)
+            return regex.compile(pattern, flags, cache_pattern=False)
+        except error as malformed:
+            return malformed
+        except RecursionError:
+            # The parser in regex calls itself for each level of nesting.
+            return error(TOO_BIG, pattern)
 
     def spend(self, call: Callable[[float], T], pattern: object, unmatched: T) -> T:
         """Run ``call``, passing it the time that is left as its timeout,
