@@ -134,20 +134,43 @@ class PatternSizeTests(unittest.TestCase):
             with self.subTest(pattern=pattern):
                 self.assertIsNotNone(MatchBudget().compile(pattern).search(subject))
 
-    @mock.patch.object(MatchBudget, "size", 100)
+    def test_a_long_pattern_without_counted_repeats_compiles(self) -> None:
+        """Only what a counted repeat copies counts. A dropper looks for its
+        own SSH key with a pattern of many hundreds of characters."""
+        key = "ssh-rsa " + "A" * 716 + " user@host"
+        for pattern in (key + "|" + key, "x" * 5000, "(a|b)*" * 500):
+            with self.subTest(pattern=pattern[:20]):
+                MatchBudget().compile(pattern)
+
+    def test_a_pattern_too_long_is_refused_unread(self) -> None:
+        """Compiling takes memory for every character of a pattern, and sed
+        and awk read patterns of any length from a file."""
+        with mock.patch.object(matching, "_size", wraps=matching._size) as size:
+            with self.assertRaises(matching.error):
+                MatchBudget().compile("x" * 100_000)
+            size.assert_not_called()
+
+    @mock.patch.object(MatchBudget, "characters", 100)
+    def test_the_patterns_of_one_command_share_the_length_limit(self) -> None:
+        budget = MatchBudget()
+        budget.compile("a" * 60)
+        with self.assertRaises(matching.error):
+            budget.compile("b" * 60)
+
+    @mock.patch.object(MatchBudget, "copies", 100)
     def test_the_patterns_of_one_command_share_the_limit(self) -> None:
         budget = MatchBudget()
         budget.compile("a{30}")
         with self.assertRaises(matching.error):
             budget.compile("b{30}")
 
-    @mock.patch.object(MatchBudget, "size", 100)
+    @mock.patch.object(MatchBudget, "copies", 100)
     def test_compiling_a_pattern_again_costs_nothing(self) -> None:
         budget = MatchBudget()
         for _ in range(10):
             self.assertIsNotNone(budget.compile("a{30}").search("a" * 30))
 
-    @mock.patch.object(MatchBudget, "size", 100)
+    @mock.patch.object(MatchBudget, "copies", 100)
     def test_budgets_have_their_own_limit(self) -> None:
         MatchBudget().compile("a{30}")
         MatchBudget().compile("b{30}")

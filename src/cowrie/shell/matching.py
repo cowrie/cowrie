@@ -13,11 +13,12 @@ holds up every session. A command therefore draws all its matching from one
 ``MatchBudget``; once the budget is spent, every further match reports that
 nothing matched.
 
-Compiling has a cost of its own. ``regex`` lays out the body of a counted
-repeat such as ``a{1000}`` once for every repetition the pattern demands, so
-the counts of nested repeats multiply into memory. The budget therefore also
-limits the size of the patterns a command compiles, and holds them itself so
-that their memory goes when the command ends.
+Compiling has a cost of its own: memory for every character of the pattern,
+and more for a counted repeat. ``regex`` lays out the body of a repeat such
+as ``a{1000}`` once for every repetition the pattern demands, so the counts
+of nested repeats multiply. The budget therefore also limits the length of
+the patterns a command compiles and what their repeats copy, and holds the
+compiled patterns itself so that their memory goes when the command ends.
 """
 
 from __future__ import annotations
@@ -45,29 +46,34 @@ TOO_BIG = "Regular expression too big"
 _parser: Any = _regex_core
 
 
-def _items(node: Any) -> int:
-    """The number of items ``regex`` lays out for the parsed ``node``."""
-    inner = 1
+def _copies(node: Any, repeated: bool = False) -> int:
+    """The number of items the counted repeats in the parsed ``node`` make
+    ``regex`` lay out. An item outside any such repeat costs nothing: there
+    can be no more of those than the pattern is long."""
+    count = max(getattr(node, "min_count", 1), 1)
+    repeated = repeated or count > 1
+    inner = int(repeated)
     for name, value in vars(node).items():
         if name == "_key":
             continue
         for child in value if isinstance(value, (list, tuple)) else (value,):
             if isinstance(child, _parser.RegexBase):
-                inner += _items(child)
-    return inner * max(getattr(node, "min_count", 1), 1)
+                inner += _copies(child, repeated)
+    return inner * count
 
 
 def _size(pattern: str | bytes, flags: int) -> int:
-    """The number of items ``regex`` lays out to compile ``pattern``. It is
-    counted on the parse ``regex`` itself makes of the pattern, so that a
-    count is read here exactly as it is read there."""
+    """The number of items the counted repeats in ``pattern`` make ``regex``
+    lay out to compile it. It is counted on the parse ``regex`` itself makes
+    of the pattern, so that a count is read here exactly as it is read
+    there."""
     while True:
         source = _parser.Source(pattern)
         info = _parser.Info(flags, source.char_type, {})
         source.ignore_space = bool(info.flags & regex.VERBOSE)
         source.use_unicode_space(bool(info.flags & regex.VERSION1))
         try:
-            return _items(_parser._parse_pattern(source, info))
+            return _copies(_parser._parse_pattern(source, info))
         except _parser._UnscopedFlagSet:
             # An inline flag such as (?x) changes how the whole pattern reads.
             flags = info.global_flags
@@ -75,31 +81,39 @@ def _size(pattern: str | bytes, flags: int) -> int:
 
 class MatchBudget:
     """What one command may spend on regular expressions: the time spent
-    matching them, and the size of the patterns it compiles. Only time spent
-    matching counts, so a command may wait on its input for as long as it
-    likes."""
+    matching them, and the length and the size of the patterns it compiles.
+    Only time spent matching counts, so a command may wait on its input for
+    as long as it likes."""
 
     seconds: float = 0.1
 
-    # Pattern items, as _size counts them. Compiling takes up to about a
-    # kilobyte of memory for each.
-    size: int = 1_000
+    # The characters of all patterns together: what one command line can
+    # hold. Compiling takes up to about a kilobyte of memory for each.
+    characters: int = 16_384
+
+    # The items counted repeats copy, as _size counts them. Compiling takes
+    # up to about a kilobyte of memory for each.
+    copies: int = 1_000
 
     _log = Logger()
 
     def __init__(self) -> None:
         self.remaining = self.seconds
-        self.room = self.size
+        self.characters_left = self.characters
+        self.copies_left = self.copies
         self.compiled: dict[tuple[str | bytes, int], Any] = {}
 
     def compile(self, pattern: AnyStr, flags: int = 0) -> Pattern[AnyStr]:
         """Compile ``pattern``; raises ``error`` if it is malformed, or too
-        big for the room this budget has left."""
+        big for what this budget has left."""
         key = (pattern, flags)
         if key not in self.compiled:
+            self.characters_left -= len(pattern)
+            if self.characters_left < 0:
+                raise error(TOO_BIG, pattern)
             try:
-                self.room -= _size(pattern, flags)
-                if self.room < 0:
+                self.copies_left -= _size(pattern, flags)
+                if self.copies_left < 0:
                     raise error(TOO_BIG, pattern)
                 self.compiled[key] = regex.compile(pattern, flags, cache_pattern=False)
             except RecursionError:
