@@ -12,14 +12,21 @@ the length of that text, and matching runs in the reactor thread, where it
 holds up every session. A command therefore draws all its matching from one
 ``MatchBudget``; once the budget is spent, every further match reports that
 nothing matched.
+
+Compiling has a cost of its own. ``regex`` lays out the body of a counted
+repeat such as ``a{1000}`` once for every repetition the pattern demands, so
+the counts of nested repeats multiply into memory. The budget therefore also
+limits the size of the patterns a command compiles, and holds them itself so
+that their memory goes when the command ends.
 """
 
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, AnyStr, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, AnyStr, Generic, TypeVar
 
 import regex
+from regex import _regex_core
 from twisted.logger import Logger
 
 if TYPE_CHECKING:
@@ -32,22 +39,69 @@ error = regex.error
 
 T = TypeVar("T")
 
+TOO_BIG = "Regular expression too big"
+
+# The parser inside regex. Its type stubs do not describe it.
+_parser: Any = _regex_core
+
+
+def _items(node: Any) -> int:
+    """The number of items ``regex`` lays out for the parsed ``node``."""
+    inner = 1
+    for name, value in vars(node).items():
+        if name == "_key":
+            continue
+        for child in value if isinstance(value, (list, tuple)) else (value,):
+            if isinstance(child, _parser.RegexBase):
+                inner += _items(child)
+    return inner * max(getattr(node, "min_count", 1), 1)
+
+
+def _size(pattern: str | bytes, flags: int) -> int:
+    """The number of items ``regex`` lays out to compile ``pattern``. It is
+    counted on the parse ``regex`` itself makes of the pattern, so that a
+    count is read here exactly as it is read there."""
+    while True:
+        source = _parser.Source(pattern)
+        info = _parser.Info(flags, source.char_type, {})
+        source.ignore_space = bool(info.flags & regex.VERBOSE)
+        source.use_unicode_space(bool(info.flags & regex.VERSION1))
+        try:
+            return _items(_parser._parse_pattern(source, info))
+        except _parser._UnscopedFlagSet:
+            # An inline flag such as (?x) changes how the whole pattern reads.
+            flags = info.global_flags
+
 
 class MatchBudget:
-    """The time one command may spend matching regular expressions. Only
-    time spent matching counts, so a command may wait on its input for as
-    long as it likes."""
+    """What one command may spend on regular expressions: the time spent
+    matching them, and the size of the patterns it compiles. Only time spent
+    matching counts, so a command may wait on its input for as long as it
+    likes."""
 
     seconds: float = 0.1
+
+    # Pattern items, as _size counts them. Compiling takes up to about a
+    # kilobyte of memory for each.
+    size: int = 1_000
 
     _log = Logger()
 
     def __init__(self) -> None:
         self.remaining = self.seconds
+        self.room = self.size
+        self.compiled: dict[tuple[str | bytes, int], Any] = {}
 
     def compile(self, pattern: AnyStr, flags: int = 0) -> Pattern[AnyStr]:
-        """Compile ``pattern``; raises ``error`` if it is malformed."""
-        return Pattern(regex.compile(pattern, flags), self)
+        """Compile ``pattern``; raises ``error`` if it is malformed, or too
+        big for the room this budget has left."""
+        key = (pattern, flags)
+        if key not in self.compiled:
+            self.room -= _size(pattern, flags)
+            if self.room < 0:
+                raise error(TOO_BIG, pattern)
+            self.compiled[key] = regex.compile(pattern, flags, cache_pattern=False)
+        return Pattern(self.compiled[key], self)
 
     def spend(self, call: Callable[[float], T], pattern: object, unmatched: T) -> T:
         """Run ``call``, passing it the time that is left as its timeout,

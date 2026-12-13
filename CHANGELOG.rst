@@ -28,6 +28,15 @@ Unreleased
   Cowrie now needs the ``regex`` package, which ``requirements.txt``
   installs. On PyPy, ``regex`` can match wrongly on text outside
   ASCII in ``sed`` and ``awk``.
+* ``grep``, ``sed``, ``awk``, ``pgrep`` and ``pkill`` refuse a regular
+  expression that is too big to compile. Before, one command such as
+  ``echo a | sed -E 's/((a{1000}){1000}){10}/x/'`` made Cowrie allocate
+  gigabytes of memory, until the kernel killed Cowrie or another
+  process on the host. A command may now compile patterns of 1,000
+  items in total, where each repetition a pattern demands counts: the
+  pattern ``a{600}`` is refused as an invalid regular expression, and
+  ``[a-f0-9]{64}`` and ``a{0,5000}`` still work. Cowrie 3.1.11 is
+  affected; earlier releases are not.
 * ``find`` lists symbolic links but no longer follows them, like GNU
   ``find`` by default. Before, ``find / -name x`` followed the links
   under ``/sys`` and never finished, and no other session got served
