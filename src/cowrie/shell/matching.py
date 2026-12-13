@@ -97,10 +97,14 @@ class MatchBudget:
         big for the room this budget has left."""
         key = (pattern, flags)
         if key not in self.compiled:
-            self.room -= _size(pattern, flags)
-            if self.room < 0:
-                raise error(TOO_BIG, pattern)
-            self.compiled[key] = regex.compile(pattern, flags, cache_pattern=False)
+            try:
+                self.room -= _size(pattern, flags)
+                if self.room < 0:
+                    raise error(TOO_BIG, pattern)
+                self.compiled[key] = regex.compile(pattern, flags, cache_pattern=False)
+            except RecursionError:
+                # The parser in regex calls itself for each level of nesting.
+                raise error(TOO_BIG, pattern) from None
         return Pattern(self.compiled[key], self)
 
     def spend(self, call: Callable[[float], T], pattern: object, unmatched: T) -> T:
