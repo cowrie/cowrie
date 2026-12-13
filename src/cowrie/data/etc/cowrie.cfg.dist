@@ -989,6 +989,9 @@ batch_size = 100
 [output_graylog]
 enabled = false
 url = http://graylog.example.com:122011/gelf
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it.
+verify_cert = true
 #
 # Local Syslog output module
 #
@@ -1093,6 +1096,10 @@ token = 6A0EA6C6-8006-4E39-FC44-C35FF6E561A8
 index = cowrie
 sourcetype = cowrie
 source = cowrie
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it and
+# read the token.
+verify_cert = true
 
 
 # Prometheus logging module
@@ -1140,6 +1147,10 @@ user = user
 passwd = passwd
 # force will upload duplicated files to cuckoo
 force = 0
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it and
+# read the user and password.
+verify_cert = true
 
 # upload to MalShare
 # Register at https://malshare.com/register.php to get your API key

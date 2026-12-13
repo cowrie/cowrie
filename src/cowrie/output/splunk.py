@@ -14,14 +14,13 @@ import json
 from io import BytesIO
 from typing import Any
 
-from twisted.internet import reactor, ssl
+from twisted.internet import reactor
 from twisted.logger import Logger
 from twisted.web import client, http_headers
 from twisted.web.client import FileBodyProducer
-from twisted.web.iweb import IPolicyForHTTPS
-from zope.interface import implementer
 
 import cowrie.core.output
+from cowrie.core import https
 from cowrie.core.config import CowrieConfig
 
 
@@ -45,8 +44,10 @@ class Output(cowrie.core.output.Output):
             "output_splunk", "sourcetype", fallback="cowrie"
         )
         self.host = CowrieConfig.get("output_splunk", "host", fallback=None)
-        contextFactory = WhitelistContextFactory()
-        self.agent = client.Agent(reactor, contextFactory)
+        verify_cert = CowrieConfig.getboolean(
+            "output_splunk", "verify_cert", fallback=True
+        )
+        self.agent = client.Agent(reactor, https.policy(verify_cert))
 
     def stop(self) -> None:
         pass
@@ -114,9 +115,3 @@ class Output(cowrie.core.output.Output):
         d.addCallback(cbResponse)
         d.addErrback(cbError)
         return d
-
-
-@implementer(IPolicyForHTTPS)
-class WhitelistContextFactory:
-    def creatorForNetloc(self, hostname, port):
-        return ssl.CertificateOptions(verify=False)

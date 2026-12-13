@@ -10,6 +10,15 @@ Unreleased
 
 **SECURITY AND HARDENING:**
 
+* The ``graylog``, ``splunk`` and ``cuckoo`` output plugins now check
+  the certificate of an ``https`` server. Before, they took any
+  certificate, so anyone in the path to the log server could pose as
+  it, read the events, and capture the Splunk token or the Cuckoo user
+  and password. **If your server has a self-signed certificate, events
+  stop arriving after this upgrade** until you set ``verify_cert =
+  false`` in the plugin's section, or give the server a certificate
+  from an authority the system trusts. Plain ``http`` URLs are not
+  affected.
 * A connection may use at most 10 seconds of CPU time running shell
   commands, set by the new ``[honeypot] session_cpu_limit`` option.
   The allowance refills at a tenth of a second per second, and waiting
