@@ -6,12 +6,13 @@
 from __future__ import annotations
 
 import posixpath
+import stat
 import tarfile
 
 from twisted.logger import Logger
 
 from cowrie.shell.command import HoneyPotCommand
-from cowrie.shell.fs import A_REALFILE
+from cowrie.shell.fs import A_REALFILE, PermissionDenied
 
 commands = {}
 
@@ -24,15 +25,67 @@ class Command_tar(HoneyPotCommand):
         while len(components):
             d.append(components.pop(0))
             p = "/".join(d)
-            if p and not self.fs.exists(p):
+            if p and not self.fs.lexists(p):
                 self.fs.mkdir(
                     p,
                     self.user["uid"],
                     self.user["gid"],
                     4096,
-                    f.mode,
+                    stat.S_IFDIR | 0o755,
                     f.mtime,
                 )
+
+    def _extract_entry(self, f: tarfile.TarInfo, dest: str) -> None:
+        """Extract one tar member into the virtual filesystem without clobbering or crashing."""
+        try:
+            if f.isdir():
+                if dest == "/":
+                    return
+                self.mkfullpath(posixpath.dirname(dest), f)
+                if not self.fs.lexists(dest):
+                    self.fs.mkdir(
+                        dest,
+                        self.user["uid"],
+                        self.user["gid"],
+                        4096,
+                        stat.S_IFDIR | stat.S_IMODE(f.mode),
+                        f.mtime,
+                    )
+                elif not self.fs.isdir(dest):
+                    self.errorWrite(f"tar: {f.name}: Cannot mkdir: File exists\n")
+                    self.exit_code = 2
+            elif f.isfile():
+                if dest == "/" or self.fs.isdir(dest):
+                    self.errorWrite(f"tar: {f.name}: Cannot open: Is a directory\n")
+                    self.exit_code = 2
+                    return
+                self.mkfullpath(posixpath.dirname(dest), f)
+                self.fs.mkfile(
+                    dest,
+                    self.user["uid"],
+                    self.user["gid"],
+                    f.size,
+                    stat.S_IFREG | stat.S_IMODE(f.mode),
+                    f.mtime,
+                )
+            else:
+                self._log.info("tar: skipping [{name}]", name=f.name)
+        except (OSError, PermissionDenied) as e:
+            reason = (
+                e.strerror
+                if isinstance(e, OSError) and e.strerror
+                else "Permission denied"
+            )
+            action = "Cannot mkdir" if f.isdir() else "Cannot open"
+            self.errorWrite(f"tar: {f.name}: {action}: {reason}\n")
+            self.exit_code = 2
+
+    def _invalid_archive(self) -> None:
+        """Report a corrupt or non-tar input and set exit status 2."""
+        self.errorWrite("tar: this does not look like a tar archive\n")
+        self.errorWrite("tar: skipping to next header\n")
+        self.errorWrite("tar: error exit delayed from previous errors\n")
+        self.exit_code = 2
 
     def call(self) -> None:
         if len(self.args) < 2:
@@ -62,49 +115,27 @@ class Command_tar(HoneyPotCommand):
             return
 
         hpf = self.fs.getfile(path)
-        if not hpf[A_REALFILE]:
-            self.errorWrite("tar: this does not look like a tar archive\n")
-            self.errorWrite("tar: skipping to next header\n")
-            self.errorWrite("tar: error exit delayed from previous errors\n")
-            self.exit_code = 2
+        if not hpf or not hpf[A_REALFILE]:
+            self._invalid_archive()
             return
 
         try:
             t = tarfile.open(hpf[A_REALFILE])
         except Exception:
-            self.errorWrite("tar: this does not look like a tar archive\n")
-            self.errorWrite("tar: skipping to next header\n")
-            self.errorWrite("tar: error exit delayed from previous errors\n")
-            self.exit_code = 2
+            self._invalid_archive()
             return
 
-        for f in t:
-            dest = self.fs.resolve_path(f.name.strip("/"), self.cwd)
-            if verbose:
-                self.write(f"{f.name}\n")
-            if not extract or not len(dest):
-                continue
-            if f.isdir():
-                self.fs.mkdir(
-                    dest,
-                    self.user["uid"],
-                    self.user["gid"],
-                    4096,
-                    f.mode,
-                    f.mtime,
-                )
-            elif f.isfile():
-                self.mkfullpath(posixpath.dirname(dest), f)
-                self.fs.mkfile(
-                    dest,
-                    self.user["uid"],
-                    self.user["gid"],
-                    f.size,
-                    f.mode,
-                    f.mtime,
-                )
-            else:
-                self._log.info("tar: skipping [{name}]", name=f.name)
+        with t:
+            try:
+                for f in t:
+                    dest = self.fs.resolve_path(f.name.strip("/"), self.cwd)
+                    if verbose:
+                        self.write(f"{f.name}\n")
+                    if not extract or not len(dest):
+                        continue
+                    self._extract_entry(f, dest)
+            except (tarfile.TarError, EOFError, OSError):
+                self._invalid_archive()
 
 
 commands["/bin/tar"] = Command_tar
