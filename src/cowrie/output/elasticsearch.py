@@ -57,8 +57,8 @@ class Output(cowrie.core.output.Output):
         password = CowrieConfig.get("output_elasticsearch", "password", fallback=None)
         use_ssl = CowrieConfig.getboolean("output_elasticsearch", "ssl", fallback=False)
         ca_certs = CowrieConfig.get("output_elasticsearch", "ca_certs", fallback=None)
-        verify_certs = CowrieConfig.getboolean(
-            "output_elasticsearch", "verify_certs", fallback=True
+        verify_cert = CowrieConfig.getboolean(
+            "output_elasticsearch", "verify_cert", fallback=True
         )
 
         options: dict[str, Any] = {}
@@ -69,8 +69,8 @@ class Output(cowrie.core.output.Output):
         url = node_url(host, port, use_ssl)
         if url.startswith("https://"):
             options["ssl_show_warn"] = False
-            options["verify_certs"] = verify_certs
-            if verify_certs and ca_certs:
+            options["verify_certs"] = verify_cert
+            if verify_cert and ca_certs:
                 options["ca_certs"] = ca_certs
 
         self.es = Elasticsearch(url, **options)

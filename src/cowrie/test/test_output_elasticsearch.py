@@ -177,7 +177,7 @@ class OutputElasticsearchTests(unittest.TestCase):
 
     def test_ssl_connects_over_https_with_credentials(self) -> None:
         self._start(
-            ssl="true", verify_certs="false", username="elastic", password="secret"
+            ssl="true", verify_cert="false", username="elastic", password="secret"
         )
         node = self.server.nodes[0]
         self.assertEqual(node.base_url, "https://localhost:9200")
@@ -187,10 +187,14 @@ class OutputElasticsearchTests(unittest.TestCase):
         )
 
     def test_https_host_applies_tls_options_without_the_ssl_option(self) -> None:
-        self._start(host="https://es.example", verify_certs="false")
+        self._start(host="https://es.example", verify_cert="false")
         node = self.server.nodes[0]
         self.assertEqual(node.base_url, "https://es.example:9200")
         self.assertFalse(node.config.verify_certs)
+
+    def test_https_checks_the_certificate_by_default(self) -> None:
+        self._start(host="https://es.example")
+        self.assertTrue(self.server.nodes[0].config.verify_certs)
 
     def test_ssl_with_http_host_does_not_start(self) -> None:
         with self.assertRaisesRegex(ValueError, "ssl is enabled"):
