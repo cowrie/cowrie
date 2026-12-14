@@ -104,6 +104,19 @@ class CopyCommandTests(unittest.TestCase):
             b"ls: cannot access '/tmp/x': No such file or directory\n",
         )
 
+    def test_writing_to_a_copy_leaves_the_original_alone(self) -> None:
+        """Both start out on one backing file, the artifact that is stored
+        at logout; neither may write it in place."""
+        self.assertEqual(
+            run_exec(
+                b"echo a > /tmp/f; cp /tmp/f /tmp/g; echo b >> /tmp/g; "
+                b"mkdir /tmp/d; echo a > /tmp/d/f; cp -r /tmp/d /tmp/e; "
+                b"echo c > /tmp/d/f; "
+                b"cat /tmp/f; echo =; cat /tmp/g; echo =; cat /tmp/e/f"
+            ),
+            b"a\n=\na\nb\n=\na\n",
+        )
+
     def test_the_quota_error_has_linux_wording(self) -> None:
         with patch.object(fs.HoneyPotFilesystem, "MAX_NEW_ENTRIES", 0):
             self.assertEqual(

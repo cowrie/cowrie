@@ -169,6 +169,10 @@ class HoneyPotFilesystem:
         # written in place; at logout they are stored by hash.
         self.backing_files: dict[str, str] = {}
 
+        # Backing files that cp has given to more than one entry. A write
+        # to any of those entries starts a new backing file instead.
+        self.shared_backing_files: set[str] = set()
+
         # Files whose contents are generated when read, like a kernel's /proc
         # entries: path -> function returning the current contents.
         self.generated_files: dict[str, Callable[[], bytes]] = {}
@@ -406,6 +410,18 @@ class HoneyPotFilesystem:
         copied[A_NAME] = name
         self.link_entry(copied, dirpath)
         self.newcount += entries
+        self.shared_backing_files.update(
+            node[A_REALFILE]
+            for node in _entries(copied)
+            if node[A_REALFILE] in self.backing_files
+        )
+
+    def writes_in_place(self, realfile: str | None) -> bool:
+        """Whether a write may change the backing file realfile in place:
+        only one this connection created, and that no copy shares."""
+        return (
+            realfile in self.backing_files and realfile not in self.shared_backing_files
+        )
 
     def _has_room(self, entries: int) -> bool:
         """Whether this connection may add entries more entries."""
