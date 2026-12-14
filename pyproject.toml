@@ -34,7 +34,7 @@ classifiers=[
 
 dependencies = [
         "attrs==26.1.0",
-        "bcrypt==5.0.0",
+        "bcrypt==5.1.0",
         "cryptography==50.0.2",
         "hyperlink==21.0.0",
         "idna==3.20",
