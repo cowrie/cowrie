@@ -25,6 +25,13 @@ Unreleased
   read. **If you set ``verify_certs = false`` or ``verify = no``,
   rename it**, or Cowrie checks the certificate again and nothing
   arrives at a server with a self-signed certificate.
+* One connection may add at most 10,000 entries to its emulated
+  filesystem, and the entries of a tree that ``cp -r`` copies now count
+  towards that limit. Before, ``cp -r`` was not counted, and each
+  ``cp -r / /tmp/x`` copied all earlier copies too: six such commands
+  took 11 seconds, during which no other session was served, and 1.4 GB
+  of memory. A copy that does not fit is refused with "Disk quota
+  exceeded".
 * A connection may use at most 10 seconds of CPU time running shell
   commands, set by the new ``[honeypot] session_cpu_limit`` option.
   The allowance refills at a tenth of a second per second, and waiting
