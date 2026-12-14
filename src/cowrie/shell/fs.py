@@ -26,7 +26,7 @@ from cowrie.core.config import CowrieConfig
 from cowrie.core.resources import read_data_bytes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from cowrie.core.events import EventLog
 
@@ -53,16 +53,19 @@ Node: TypeAlias = list[Any]
 SPECIAL_PATHS: list[str] = ["/sys", "/proc", "/dev/pts"]
 
 
-def _count_entries(entry: Node) -> int:
+def _entries(entry: Node) -> Iterator[Node]:
     """entry and every entry under it, without following links."""
-    count = 1
     pending = [entry]
     while pending:
         node = pending.pop()
+        yield node
         if node[A_TYPE] == T_DIR:
-            count += len(node[A_CONTENTS])
             pending.extend(node[A_CONTENTS])
-    return count
+
+
+def _quota_exceeded(path: str) -> OSError:
+    # Linux's wording, whatever system cowrie runs on.
+    return OSError(errno.EDQUOT, "Disk quota exceeded", path)
 
 
 class _statobj:
@@ -396,14 +399,17 @@ class HoneyPotFilesystem:
         directory at dirpath under name. Every entry copied counts towards
         MAX_NEW_ENTRIES; a copy that would pass it raises OSError(EDQUOT)
         and adds nothing."""
-        entries = _count_entries(entry)
-        if self.newcount + entries > self.MAX_NEW_ENTRIES:
-            path = posixpath.join(dirpath, name)
-            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT), path)
+        entries = sum(1 for _ in _entries(entry))
+        if not self._has_room(entries):
+            raise _quota_exceeded(posixpath.join(dirpath, name))
         copied = copy.deepcopy(entry)
         copied[A_NAME] = name
         self.link_entry(copied, dirpath)
         self.newcount += entries
+
+    def _has_room(self, entries: int) -> bool:
+        """Whether this connection may add entries more entries."""
+        return self.newcount + entries <= self.MAX_NEW_ENTRIES
 
     def unlink_entry(self, entry: Node, dirpath: str) -> None:
         """Remove entry from the directory at dirpath."""
@@ -419,7 +425,7 @@ class HoneyPotFilesystem:
         mode: int,
         ctime: float | None = None,
     ) -> bool:
-        if self.newcount >= self.MAX_NEW_ENTRIES:
+        if not self._has_room(1):
             return False
         if ctime is None:
             ctime = time.time()
@@ -448,8 +454,8 @@ class HoneyPotFilesystem:
         mode: int,
         ctime: float | None = None,
     ) -> None:
-        if self.newcount >= self.MAX_NEW_ENTRIES:
-            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT), path)
+        if not self._has_room(1):
+            raise _quota_exceeded(path)
         if ctime is None:
             ctime = time.time()
         if not path.strip("/"):

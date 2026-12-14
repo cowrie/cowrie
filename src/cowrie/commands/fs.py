@@ -199,11 +199,10 @@ class Command_cp(HoneyPotCommand):
                 target = dest
             try:
                 self.fs.copy_entry(entry, destdir, outfile)
-            except OSError:
-                # Linux's wording, whatever system cowrie runs on.
+            except OSError as err:
                 kind = "directory" if entry[fs.A_TYPE] == fs.T_DIR else "regular file"
                 self.errorWrite(
-                    f"cp: cannot create {kind} '{target}': Disk quota exceeded\n"
+                    f"cp: cannot create {kind} '{target}': {err.strerror}\n"
                 )
                 self.exit_code = 1
                 continue
