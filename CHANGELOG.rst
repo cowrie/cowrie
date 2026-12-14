@@ -87,8 +87,74 @@ Unreleased
 * The new ``[honeypot] ttylog_min_free`` option keeps a minimum of free
   space on the filesystem that holds the TTY logs. Below it, sessions
   run without a TTY log. The default is 0, which turns the check off.
+* The ``Command found`` line in ``cowrie.log`` escapes control
+  characters, as the ``CMD:`` line already did. Before, an attacker
+  could send an escape sequence that cleared the screen of an operator
+  watching the log with ``tail -f``, or overwrote a log line there. The
+  ``input`` field of the events still holds the exact text.
+* A login with a user name that is not in ``/etc/passwd`` no longer
+  reseeds Python's shared random number generator. Before, the
+  attacker's user name set what every other session drew from it.
+  Fixes #40457.
+
+**NEW FEATURES:**
+
+* ``top`` prints the summary and the task list that procps prints,
+  instead of an error message of vim.
+* ``ps`` reads its options and prints what procps prints.
+* ``kill``, ``pkill``, ``killall``, ``pgrep`` and ``pidof`` work on the
+  process list: a killed process leaves ``ps`` and ``top``.
+* New commands: ``sort``, ``basename`` and ``dirname``.
+* ``id`` takes the GNU coreutils options, such as ``-u`` and ``-un``,
+  and names other users.
+* The shell runs a list that ends in ``&`` as a background job, and
+  has the ``return`` and ``shift`` builtins, ``!`` to negate a
+  pipeline, and tilde expansion.
+* ``cd -`` works, and the shell keeps ``PWD`` and ``OLDPWD``.
+* ``/proc/mounts`` lists the mounted filesystems of a Debian 12 system,
+  and ``mount`` and ``df`` follow it. Before, it was empty.
+* MISP: the new ``require_session_indicators`` option exports a
+  session's events only when the session transferred a file or ran a
+  command the plugin flags.
 
 **BUG FIXES:**
+
+* A redirection into an existing file keeps the file: ``>>`` appends to
+  its contents, and ``>`` and ``>>`` keep its owner and mode. Before,
+  ``echo x >> /etc/passwd`` left a one-line ``/etc/passwd``, and
+  ``echo x > /etc`` replaced the directory with a file.
+* A logged-in connection now ends after ``idle_timeout`` (Telnet) or
+  ``interactive_timeout`` (SSH) without input, not that long after the
+  login. Before, a working session or a slow upload was cut off.
+* The channels of one connection share its process IDs, so a later
+  command no longer sees a different ``sshd`` process.
+* The shell runs a file named by a relative path with a slash in it,
+  such as ``bin/x``, and reports a missing one as a missing file.
+* ``$0`` expands to the name of the shell, ``<<`` inside ``$((...))``
+  is a left shift, a quoted part of a ``case`` pattern matches, and
+  ``|`` followed by an operator is a syntax error, as in bash.
+* ``mv`` refuses to move a directory into itself or under a file, and
+  creating a path under a regular file reports "Not a directory".
+* ``rm`` refuses to remove ``/``, ``.`` and ``..`` recursively and
+  accepts ``-R``, as GNU ``rm`` does.
+* ``base64`` wraps its output at 76 columns and honours ``-w``.
+* ``head`` and ``tail`` honour ``-q`` and ``-v``, and ``tail -n 0``
+  prints nothing.
+* ``uniq`` reads its input file and honours ``-c``, ``-d``, ``-u`` and
+  ``-i``.
+* ``cat -n`` separates the line number from the line with a tab.
+* ``which`` names the first match on ``PATH``, and every match with
+  ``-a``.
+* ``wget -q`` prints nothing when the transfer fails.
+* ``passwd`` asks a user who is not root for the current password, and
+  reads the new password from a pipe or the exec channel.
+* The ``elasticsearch`` output accepts a port or an IPv6 address in
+  ``host``, and refuses a plain ``http`` host when ``ssl`` is on.
+* Backend pool: a guest that fails to boot no longer leaves its
+  snapshot behind or stops the pool, and the list of guests is edited
+  under its lock. Fixes #40453.
+* The Docker image builds without ``setuptools_scm``, and the version
+  file is written inside the build.
 
 * SSH key exchange messages that do not match the negotiated algorithm,
   or arrive before KEXINIT, are answered with SSH_MSG_UNIMPLEMENTED and
@@ -102,6 +168,7 @@ Unreleased
 
 * txmongo 26.0.0 and mysql-connector-python 26.10.0 for the output
   plugins.
+* packaging 26.4, and pika 1.5.0 for the ``rmq`` output plugin.
 
 
 Release 3.1.5 (2026-10-31)
