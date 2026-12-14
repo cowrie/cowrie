@@ -191,7 +191,7 @@ class Command_cp(HoneyPotCommand):
             entry = self.fs.getfile(resolv(src))
             if isdir:
                 destdir = resolv(dest)
-                outfile = posixpath.basename(src)
+                outfile = posixpath.basename(src.rstrip("/"))
                 target = posixpath.join(dest, outfile)
             else:
                 destdir = posixpath.dirname(resolv(dest))
@@ -207,6 +207,16 @@ class Command_cp(HoneyPotCommand):
                 )
                 self.exit_code = 1
                 continue
+            # GNU cp makes the one copy, then says the source holds it.
+            source = resolv(src)
+            copied = posixpath.join(destdir, outfile)
+            if entry[fs.A_TYPE] == fs.T_DIR and (
+                copied == source or copied.startswith(source.rstrip("/") + "/")
+            ):
+                self.errorWrite(
+                    f"cp: cannot copy a directory, '{src}', into itself, '{target}'\n"
+                )
+                self.exit_code = 1
 
 
 commands["/bin/cp"] = Command_cp
