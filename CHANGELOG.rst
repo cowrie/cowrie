@@ -32,6 +32,10 @@ Unreleased
   took 11 seconds, during which no other session was served, and 1.4 GB
   of memory. A copy that does not fit is refused with "Disk quota
   exceeded".
+* A file copied with ``cp`` no longer shares its contents with the file
+  it was copied from. Before, after ``cp /tmp/f /tmp/g``, a write to
+  ``/tmp/g`` also changed ``/tmp/f``, and only the last version was
+  stored as an artifact at logout, so earlier versions were lost.
 * A connection may use at most 10 seconds of CPU time running shell
   commands, set by the new ``[honeypot] session_cpu_limit`` option.
   The allowance refills at a tenth of a second per second, and waiting
