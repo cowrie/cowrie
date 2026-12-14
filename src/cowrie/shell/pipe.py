@@ -259,15 +259,16 @@ class PipeProtocol:
     def _needs_new_backing(self, p: Any) -> bool:
         """Decide whether a redirection needs a fresh backing file.
 
-        Only backing files this connection created for its own writes are
-        written in place. Every other backing file is read-only: honeyfs
-        files and downloads, which point into the hash store. A redirection
-        to one of those gets a fresh, empty backing file, so neither the
-        honeyfs nor a stored sample ever changes.
+        Only backing files this connection created for its own writes, and
+        that no copy shares, are written in place. Every other backing file
+        is read-only: honeyfs files and downloads, which point into the hash
+        store, and files a copy shares. A redirection to one of those gets a
+        fresh backing file, so neither the honeyfs, a stored sample nor the
+        other side of a copy ever changes.
         """
         if not p or not p[fs.A_REALFILE]:
             return True
-        return p[fs.A_REALFILE] not in self.protocol.fs.backing_files
+        return not self.protocol.fs.writes_in_place(p[fs.A_REALFILE])
 
     def _existing_contents(self, outfile: str, p: Any) -> bytes:
         """The stored contents of the regular file ``p`` an append extends:
