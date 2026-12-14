@@ -53,6 +53,18 @@ Node: TypeAlias = list[Any]
 SPECIAL_PATHS: list[str] = ["/sys", "/proc", "/dev/pts"]
 
 
+def _count_entries(entry: Node) -> int:
+    """entry and every entry under it, without following links."""
+    count = 1
+    pending = [entry]
+    while pending:
+        node = pending.pop()
+        if node[A_TYPE] == T_DIR:
+            count += len(node[A_CONTENTS])
+            pending.extend(node[A_CONTENTS])
+    return count
+
+
 class _statobj:
     """
     Transform a tuple into a stat object
@@ -123,6 +135,10 @@ class HoneyPotFilesystem:
     # reaching close() only arrive through SFTP.
     events: EventLog
 
+    # The most entries one connection may add, so that it cannot grow the
+    # tree, and the memory it takes, without end.
+    MAX_NEW_ENTRIES: int = 10_000
+
     def __init__(self, arch: str, home: str) -> None:
         try:
             # Shared with every other session until this session first mutates
@@ -141,7 +157,8 @@ class HoneyPotFilesystem:
         self.tempfiles: dict[int, str] = {}
         self.filenames: dict[int, str] = {}
 
-        # Keep count of new files, so we can have an artificial limit
+        # The entries this connection has added: files, directories and the
+        # entries of copied trees. It may add MAX_NEW_ENTRIES.
         self.newcount: int = 0
 
         # Real files this connection created to hold what it writes, each
@@ -374,6 +391,20 @@ class HoneyPotFilesystem:
             directory.remove(existing)
         directory.append(entry)
 
+    def copy_entry(self, entry: Node, dirpath: str, name: str) -> None:
+        """Put a copy of entry, and of everything under it, into the
+        directory at dirpath under name. Every entry copied counts towards
+        MAX_NEW_ENTRIES; a copy that would pass it raises OSError(EDQUOT)
+        and adds nothing."""
+        entries = _count_entries(entry)
+        if self.newcount + entries > self.MAX_NEW_ENTRIES:
+            path = posixpath.join(dirpath, name)
+            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT), path)
+        copied = copy.deepcopy(entry)
+        copied[A_NAME] = name
+        self.link_entry(copied, dirpath)
+        self.newcount += entries
+
     def unlink_entry(self, entry: Node, dirpath: str) -> None:
         """Remove entry from the directory at dirpath."""
         self._ensure_private_fs()
@@ -388,7 +419,7 @@ class HoneyPotFilesystem:
         mode: int,
         ctime: float | None = None,
     ) -> bool:
-        if self.newcount > 10000:
+        if self.newcount >= self.MAX_NEW_ENTRIES:
             return False
         if ctime is None:
             ctime = time.time()
@@ -417,7 +448,7 @@ class HoneyPotFilesystem:
         mode: int,
         ctime: float | None = None,
     ) -> None:
-        if self.newcount > 10000:
+        if self.newcount >= self.MAX_NEW_ENTRIES:
             raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT), path)
         if ctime is None:
             ctime = time.time()

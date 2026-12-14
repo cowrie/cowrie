@@ -10,7 +10,6 @@ Filesystem related commands
 
 from __future__ import annotations
 
-import copy
 import getopt
 import posixpath
 from typing import TYPE_CHECKING, Any
@@ -189,15 +188,25 @@ class Command_cp(HoneyPotCommand):
                 self.errorWrite(f"cp: -r not specified; omitting directory '{src}'\n")
                 self.exit_code = 1
                 continue
-            s = copy.deepcopy(self.fs.getfile(resolv(src)))
+            entry = self.fs.getfile(resolv(src))
             if isdir:
                 destdir = resolv(dest)
                 outfile = posixpath.basename(src)
+                target = posixpath.join(dest, outfile)
             else:
                 destdir = posixpath.dirname(resolv(dest))
                 outfile = posixpath.basename(dest.rstrip("/"))
-            s[fs.A_NAME] = outfile
-            self.fs.link_entry(s, destdir)
+                target = dest
+            try:
+                self.fs.copy_entry(entry, destdir, outfile)
+            except OSError:
+                # Linux's wording, whatever system cowrie runs on.
+                kind = "directory" if entry[fs.A_TYPE] == fs.T_DIR else "regular file"
+                self.errorWrite(
+                    f"cp: cannot create {kind} '{target}': Disk quota exceeded\n"
+                )
+                self.exit_code = 1
+                continue
 
 
 commands["/bin/cp"] = Command_cp
