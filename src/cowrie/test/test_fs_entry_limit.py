@@ -77,6 +77,24 @@ class EntryLimitTests(unittest.TestCase):
 
 
 class CopyCommandTests(unittest.TestCase):
+    def test_copying_a_directory_into_itself_is_reported_as_cp_does(self) -> None:
+        """GNU cp says so and exits 1, but still makes the one copy."""
+        self.assertEqual(
+            run_exec(
+                b"mkdir -p /tmp/a/sub; touch /tmp/a/f; "
+                b"cp -r /tmp/a /tmp/a/b; echo rc=$?; "
+                b"cp -r /tmp/a/ /tmp/a/sub; echo rc=$?; "
+                b"find /tmp/a/b; find /tmp/a/sub/a"
+            ),
+            b"cp: cannot copy a directory, '/tmp/a', into itself, '/tmp/a/b'\n"
+            b"rc=1\n"
+            b"cp: cannot copy a directory, '/tmp/a/', into itself, '/tmp/a/sub/a'\n"
+            b"rc=1\n"
+            b"/tmp/a/b\n/tmp/a/b/sub\n/tmp/a/b/f\n"
+            b"/tmp/a/sub/a\n/tmp/a/sub/a/sub\n/tmp/a/sub/a/f\n/tmp/a/sub/a/b\n"
+            b"/tmp/a/sub/a/b/sub\n/tmp/a/sub/a/b/f\n",
+        )
+
     def test_copying_the_whole_filesystem_is_refused(self) -> None:
         """It holds more entries than one connection may add."""
         self.assertEqual(
