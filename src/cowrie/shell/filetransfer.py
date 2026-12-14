@@ -81,9 +81,11 @@ class CowrieSFTPFile:
         # Bytes that arrived, which is what the transfer quota is about.
         self.bytesReceived: int = 0
         # The file's size, which is not the same number: SFTP writes are
-        # offset-addressed, so a client can resend a chunk it already sent
-        # (making the sum too large) or seek past the end (too small). The
-        # size is the highest offset ever written to.
+        # offset-addressed, so a client can resend a chunk it already sent,
+        # making the sum too large. The size is the highest offset ever
+        # written to. It may not pass bytesReceived: a write past the end
+        # would leave a hole that costs the client nothing to send, yet is
+        # read into memory when the file is hashed on close.
         self.size: int = 0
 
         openFlags = 0
@@ -125,6 +127,8 @@ class CowrieSFTPFile:
 
     def writeChunk(self, offset: int, data: bytes) -> None:
         self.bytesReceived += len(data)
+        if offset + len(data) > self.bytesReceived:
+            raise filetransfer.SFTPError(filetransfer.FX_FAILURE, "Failure")
         self.size = max(self.size, offset + len(data))
         if self.bytesReceivedLimit and self.bytesReceived > self.bytesReceivedLimit:
             raise filetransfer.SFTPError(filetransfer.FX_FAILURE, "Quota exceeded")
