@@ -104,12 +104,18 @@ class CopyCommandTests(unittest.TestCase):
             b"ls: cannot access '/tmp/x': No such file or directory\n",
         )
 
+    def test_the_quota_error_has_linux_wording(self) -> None:
+        with patch.object(fs.HoneyPotFilesystem, "MAX_NEW_ENTRIES", 0):
+            self.assertEqual(
+                run_exec(b"mkdir /tmp/x"),
+                b"mkdir: cannot create directory '/tmp/x': Disk quota exceeded\n",
+            )
+
     def test_a_file_copy_past_the_limit_is_refused(self) -> None:
         with patch.object(fs.HoneyPotFilesystem, "MAX_NEW_ENTRIES", 1):
             self.assertEqual(
                 run_exec(b"cp /etc/passwd /tmp/p; cp /etc/passwd /tmp/q; echo rc=$?"),
-                b"cp: cannot create regular file '/tmp/q': Disk quota exceeded\n"
-                b"rc=1\n",
+                b"cp: cannot create regular file '/tmp/q': Disk quota exceeded\nrc=1\n",
             )
 
 
