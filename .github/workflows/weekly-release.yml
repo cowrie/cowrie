@@ -21,6 +21,9 @@ on:  # yamllint disable-line rule:truthy
         default: 'false'
         type: boolean
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false
