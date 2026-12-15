@@ -42,6 +42,9 @@ class Command_tar(HoneyPotCommand):
                 if dest == "/":
                     return
                 self.mkfullpath(posixpath.dirname(dest), f)
+                if self.fs.lexists(dest) and not self.fs.isdir(dest):
+                    # GNU tar removes what stands in the way of a directory.
+                    self.fs.remove(dest)
                 if not self.fs.lexists(dest):
                     self.fs.mkdir(
                         dest,
@@ -51,14 +54,14 @@ class Command_tar(HoneyPotCommand):
                         stat.S_IFDIR | stat.S_IMODE(f.mode),
                         f.mtime,
                     )
-                elif not self.fs.isdir(dest):
-                    self.errorWrite(f"tar: {f.name}: Cannot mkdir: File exists\n")
-                    self.exit_code = 2
             elif f.isfile():
-                if dest == "/" or self.fs.isdir(dest):
-                    self.errorWrite(f"tar: {f.name}: Cannot open: Is a directory\n")
-                    self.exit_code = 2
-                    return
+                if self.fs.isdir(dest):
+                    # GNU tar replaces an empty directory, but not a full one.
+                    if self.fs.listdir(dest):
+                        self.errorWrite(f"tar: {f.name}: Cannot open: File exists\n")
+                        self.exit_code = 2
+                        return
+                    self.fs.rmdir(dest)
                 self.mkfullpath(posixpath.dirname(dest), f)
                 self.fs.mkfile(
                     dest,
@@ -136,6 +139,9 @@ class Command_tar(HoneyPotCommand):
                     self._extract_entry(f, dest)
             except (tarfile.TarError, EOFError, OSError):
                 self._invalid_archive()
+                return
+        if self.exit_code:
+            self.errorWrite("tar: Exiting with failure status due to previous errors\n")
 
 
 commands["/bin/tar"] = Command_tar
