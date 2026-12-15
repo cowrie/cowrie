@@ -89,10 +89,14 @@ def _take(text: str, i: int, digits: str, limit: int) -> str:
     return text[i:end]
 
 
-def expand_escapes(text: str, *, in_b: bool = False) -> tuple[bytes, bool]:
+def expand_escapes(
+    text: str, *, in_b: bool = False, in_echo: bool = False
+) -> tuple[bytes, bool]:
     """Expand backslash escapes as printf does in its format (``in_b`` False)
-    or in a %b argument (``in_b`` True). Returns the bytes and whether a \\c
-    in a %b argument ended the output."""
+    or in a %b argument (``in_b`` True). ``in_echo`` is for ``echo -e``, which
+    takes what %b does but leaves \\", \\' and \\? alone. Returns the bytes and
+    whether a \\c in a %b or echo argument ended the output."""
+    in_b = in_b or in_echo
     out = bytearray()
     i = 0
     while i < len(text):
@@ -102,7 +106,7 @@ def expand_escapes(text: str, *, in_b: bool = False) -> tuple[bytes, bool]:
             i += 1
             continue
         nxt = text[i + 1]
-        if nxt in _SIMPLE_ESCAPES:
+        if nxt in _SIMPLE_ESCAPES and not (in_echo and nxt in "\"'?"):
             out += _SIMPLE_ESCAPES[nxt]
             i += 2
         elif in_b and nxt == "c":

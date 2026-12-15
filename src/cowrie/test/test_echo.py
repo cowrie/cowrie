@@ -95,6 +95,33 @@ class ShellEchoCommandTests(unittest.TestCase):
         self.proto.lineReceived(b'echo -e "\x6b\x61\x6d\x69"')
         self.assertEqual(self.tr.value(), b"kami\n" + PROMPT)
 
+    def test_escapes(self) -> None:
+        """echo -e expands the escapes bash's does."""
+        for command, expected in (
+            (rb"echo -e '\0101\060'", b"A0\n"),
+            (rb"echo -e '\01234'", b"S4\n"),
+            (rb'echo -en "\\0177\\0105\\0114\\0106"', b"\x7fELF"),
+            (rb"echo -ne '\x7f\x45\x4c\x46'", b"\x7fELF"),
+            (rb"echo -e '\e[1m\E[0m'", b"\x1b[1m\x1b[0m\n"),
+            (rb"echo -e '\x4g'", b"\x04g\n"),
+            (rb"echo -e '\xzz'", b"\\xzz\n"),
+            (rb"echo -e '\\x41'", b"\\x41\n"),
+            (rb"""echo -e '\"\?\q'""", b'\\"\\?\\q\n'),
+            (b"echo -e 'a\\'", b"a\\\n"),
+            (rb"echo -e 'a\cb' c", b"a"),
+        ):
+            with self.subTest(command=command):
+                self.tr.clear()
+                self.proto.lineReceived(command)
+                self.assertEqual(self.tr.value(), expected + PROMPT)
+
+    def test_no_escapes_without_e(self) -> None:
+        for text in (rb"a\c", rb"\\x41", rb"\x4", rb"\0101"):
+            with self.subTest(text=text):
+                self.tr.clear()
+                self.proto.lineReceived(b"echo '" + text + b"'")
+                self.assertEqual(self.tr.value(), text + b"\n" + PROMPT)
+
     def test_echo_command_017(self) -> None:
         self.proto.lineReceived(b"echo echo test | bash")
         self.assertEqual(self.tr.value(), b"test\n" + PROMPT)
