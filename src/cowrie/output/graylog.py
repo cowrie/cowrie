@@ -13,14 +13,13 @@ import json
 import time
 from io import BytesIO
 
-from twisted.internet import reactor, ssl
+from twisted.internet import reactor
 from twisted.logger import Logger
 from twisted.web import client, http_headers
 from twisted.web.client import FileBodyProducer
-from twisted.web.iweb import IPolicyForHTTPS
-from zope.interface import implementer
 
 import cowrie.core.output
+from cowrie.core import https
 from cowrie.core.config import CowrieConfig
 
 
@@ -29,8 +28,10 @@ class Output(cowrie.core.output.Output):
 
     def start(self) -> None:
         self.url = CowrieConfig.get("output_graylog", "url").encode("utf8")
-        contextFactory = WhitelistContextFactory()
-        self.agent = client.Agent(reactor, contextFactory)
+        verify_cert = CowrieConfig.getboolean(
+            "output_graylog", "verify_cert", fallback=True
+        )
+        self.agent = client.Agent(reactor, https.policy(verify_cert))
 
     def stop(self) -> None:
         pass
@@ -63,9 +64,3 @@ class Output(cowrie.core.output.Output):
         self._log.info(
             "Graylog request failed: {error}", error=failure.getErrorMessage()
         )
-
-
-@implementer(IPolicyForHTTPS)
-class WhitelistContextFactory:
-    def creatorForNetloc(self, hostname, port):
-        return ssl.CertificateOptions(verify=False)
