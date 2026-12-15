@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 # ABOUTME: Tests for command exit status ($?) and && / || short-circuiting.
-# ABOUTME: Covers true/false, not-found 127, syntax error 2, and Ctrl-C 130.
+# ABOUTME: Covers true/false, not-found 127, syntax error 2, Ctrl-C 130 and `!`.
 
 from __future__ import annotations
 
@@ -158,6 +158,67 @@ class ExitStatusTests(unittest.TestCase):
         # A statement after a pipeline runs after the pipeline finishes, and the
         # pipeline's output is not dropped.
         self.assertEqual(self.run_line(b"echo a | cat; echo done"), b"a\ndone\n")
+
+    # "! pipeline" runs the pipeline and inverts its status: 0 becomes 1,
+    # any other status 0.
+    def test_negation_inverts_status(self) -> None:
+        self.assertEqual(self.run_line(b"! false; echo $?"), b"0\n")
+        self.assertEqual(self.run_line(b"! true; echo $?"), b"1\n")
+        # Any failure status becomes 0, not only 1.
+        self.assertEqual(self.run_line(b"! (exit 3); echo $?"), b"0\n")
+
+    def test_negated_command_still_runs(self) -> None:
+        self.assertEqual(self.run_line(b"! echo hi; echo $?"), b"hi\n1\n")
+        self.assertEqual(
+            self.run_line(b"! nosuchcmd; echo $?"),
+            b"-bash: nosuchcmd: command not found\n0\n",
+        )
+
+    def test_negation_covers_whole_pipeline(self) -> None:
+        self.assertEqual(self.run_line(b"! echo hi | grep -q hi; echo $?"), b"1\n")
+        self.assertEqual(self.run_line(b"! echo hi | grep -q no; echo $?"), b"0\n")
+
+    def test_negation_in_and_or_lists(self) -> None:
+        self.assertEqual(self.run_line(b"true && ! false; echo $?"), b"0\n")
+        self.assertEqual(self.run_line(b"! true || echo fallback"), b"fallback\n")
+        self.assertEqual(self.run_line(b"! false && echo yes"), b"yes\n")
+        # A short-circuited negation is skipped as a whole.
+        self.assertEqual(self.run_line(b"false && ! echo no; echo $?"), b"1\n")
+
+    def test_negation_in_if_and_while_conditions(self) -> None:
+        self.assertEqual(
+            self.run_line(b"if ! false; then echo yes; else echo no; fi"), b"yes\n"
+        )
+        self.assertEqual(
+            self.run_line(b"i=0; while ! [ $i -ge 2 ]; do i=$((i+1)); echo $i; done"),
+            b"1\n2\n",
+        )
+
+    def test_negated_function_call(self) -> None:
+        # The probe from the issue: a bot negates a helper that looks for a
+        # utility, so the result decides what it runs next.
+        self.run_line(b"_find() { command -v $1 >/dev/null; }")
+        self.assertEqual(self.run_line(b"! _find echo && echo missing"), b"")
+        self.assertEqual(
+            self.run_line(b"! _find nosuchtool && echo missing"), b"missing\n"
+        )
+
+    def test_double_and_bare_negation(self) -> None:
+        self.assertEqual(self.run_line(b"! ! false; echo $?"), b"1\n")
+        self.assertEqual(self.run_line(b"!; echo $?"), b"1\n")
+
+    def test_bang_word_is_unchanged_elsewhere(self) -> None:
+        self.assertEqual(self.run_line(b"echo !; echo '!' x"), b"!\n! x\n")
+        self.assertEqual(
+            self.run_line(b"!false; echo $?"),
+            b"-bash: !false: command not found\n127\n",
+        )
+
+    def test_syntax_error_after_bang(self) -> None:
+        self.assertEqual(
+            self.run_line(b"! && true"),
+            b"-bash: syntax error near unexpected token `&&'\n",
+        )
 
 
 class ExitInSubstitutionTests(unittest.TestCase):

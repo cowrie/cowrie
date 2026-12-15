@@ -10,7 +10,6 @@ Filesystem related commands
 
 from __future__ import annotations
 
-import copy
 import getopt
 import posixpath
 from typing import TYPE_CHECKING, Any
@@ -25,40 +24,78 @@ commands: dict[str, Callable[..., Any]] = {}
 
 
 class Command_cd(HoneyPotCommand):
-    """
-    cd command
+    """``cd [-L|-P [-e]] [-@] [dir]``, the shell builtin.
+
+    It keeps $PWD and $OLDPWD as bash does: after each change PWD is the
+    new directory and OLDPWD the one before, so `cd -` (which prints where it
+    goes) and scripts that use $PWD work.
     """
 
+    USAGE = "cd: usage: cd [-L|[-P [-e]]] [-@] [dir]\n"
+
     def call(self) -> None:
-        if not self.args or self.args[0] == "~":
-            pname = self.user["home"]
+        prefix = self.shell.error_prefix()
+        args = list(self.args)
+        while args and args[0].startswith("-") and len(args[0]) > 1 and args[0] != "-":
+            option = args.pop(0)
+            if option == "--":
+                break
+            bad = next((flag for flag in option[1:] if flag not in "LPe@"), None)
+            if bad is not None:
+                self.errorWrite(f"{prefix}cd: -{bad}: invalid option\n{self.USAGE}")
+                self.exit_code = 2
+                return
+        if len(args) > 1:
+            self.errorWrite(f"{prefix}cd: too many arguments\n")
+            self.exit_code = 2
+            return
+
+        environ = self.shell.environ
+        announce = False
+        if not args:
+            if "HOME" not in environ:
+                self.errorWrite(f"{prefix}cd: HOME not set\n")
+                self.exit_code = 1
+                return
+            # An empty HOME leaves the shell where it is, as in bash.
+            pname = environ["HOME"] or self.shell.cwd
+        elif args[0] == "~":
+            pname = environ.get("HOME", self.user["home"])
+        elif args[0] == "-":
+            if not environ.get("OLDPWD"):
+                self.errorWrite(f"{prefix}cd: OLDPWD not set\n")
+                self.exit_code = 1
+                return
+            pname = environ["OLDPWD"]
+            announce = True
+        elif args[0] == "":
+            self.errorWrite(f"{prefix}cd: null directory\n")
+            self.exit_code = 1
+            return
         else:
-            pname = self.args[0]
+            pname = args[0]
         newpath = ""
         try:
             newpath = self.fs.resolve_path(pname, self.cwd)
             inode = self.fs.getfile(newpath)
         except Exception:
             inode = None
-        if pname == "-":
-            self.errorWrite(f"{self.shell.error_prefix()}cd: OLDPWD not set\n")
-            self.exit_code = 1
-            return
         if inode is None or inode is False:
-            self.errorWrite(
-                f"{self.shell.error_prefix()}cd: {pname}: No such file or directory\n"
-            )
+            self.errorWrite(f"{prefix}cd: {pname}: No such file or directory\n")
             self.exit_code = 1
             return
         if inode[fs.A_TYPE] != fs.T_DIR:
-            self.errorWrite(
-                f"{self.shell.error_prefix()}cd: {pname}: Not a directory\n"
-            )
+            self.errorWrite(f"{prefix}cd: {pname}: Not a directory\n")
             self.exit_code = 1
             return
         # cd is a builtin: it changes the running shell's directory, not this
         # command process's own.
+        environ["OLDPWD"] = environ.get("PWD", self.shell.cwd)
+        environ["PWD"] = newpath
+        self.shell.exported.update(("OLDPWD", "PWD"))
         self.shell.cwd = newpath
+        if announce:
+            self.write(f"{newpath}\n")
 
 
 commands["cd"] = Command_cd
@@ -137,6 +174,10 @@ class Command_cp(HoneyPotCommand):
                 )
                 self.exit_code = 1
                 return
+            if not self.fs.isdir(parent):
+                self.errorWrite(f"cp: cannot stat '{dest}': Not a directory\n")
+                self.exit_code = 1
+                return
 
         for src in sources:
             if not self.fs.exists(resolv(src)):
@@ -147,15 +188,34 @@ class Command_cp(HoneyPotCommand):
                 self.errorWrite(f"cp: -r not specified; omitting directory '{src}'\n")
                 self.exit_code = 1
                 continue
-            s = copy.deepcopy(self.fs.getfile(resolv(src)))
+            entry = self.fs.getfile(resolv(src))
             if isdir:
                 destdir = resolv(dest)
-                outfile = posixpath.basename(src)
+                outfile = posixpath.basename(src.rstrip("/"))
+                target = posixpath.join(dest, outfile)
             else:
                 destdir = posixpath.dirname(resolv(dest))
                 outfile = posixpath.basename(dest.rstrip("/"))
-            s[fs.A_NAME] = outfile
-            self.fs.link_entry(s, destdir)
+                target = dest
+            try:
+                self.fs.copy_entry(entry, destdir, outfile)
+            except OSError as err:
+                kind = "directory" if entry[fs.A_TYPE] == fs.T_DIR else "regular file"
+                self.errorWrite(
+                    f"cp: cannot create {kind} '{target}': {err.strerror}\n"
+                )
+                self.exit_code = 1
+                continue
+            # GNU cp makes the one copy, then says the source holds it.
+            source = resolv(src)
+            copied = posixpath.join(destdir, outfile)
+            if entry[fs.A_TYPE] == fs.T_DIR and (
+                copied == source or copied.startswith(source.rstrip("/") + "/")
+            ):
+                self.errorWrite(
+                    f"cp: cannot copy a directory, '{src}', into itself, '{target}'\n"
+                )
+                self.exit_code = 1
 
 
 commands["/bin/cp"] = Command_cp
@@ -234,9 +294,22 @@ class Command_mv(HoneyPotCommand):
                 self.exit_code = 1
                 continue
             if isdir:
-                destpath = posixpath.join(resolv(dest), posixpath.basename(src))
+                name = posixpath.basename(src.rstrip("/"))
+                destpath = posixpath.join(resolv(dest), name)
+                shown = posixpath.join(dest, name)
             else:
                 destpath = resolv(dest)
+                shown = dest
+                if not self.fs.isdir(posixpath.dirname(destpath)):
+                    self.errorWrite(f"mv: cannot stat '{dest}': Not a directory\n")
+                    self.exit_code = 1
+                    continue
+            if destpath.startswith(srcpath.rstrip("/") + "/"):
+                self.errorWrite(
+                    f"mv: cannot move '{src}' to a subdirectory of itself, '{shown}'\n"
+                )
+                self.exit_code = 1
+                continue
             self.fs.rename(srcpath, destpath)
 
 
@@ -285,7 +358,11 @@ class Command_touch(HoneyPotCommand):
                 self.exit_code = 1
                 continue
 
-            self.fs.mkfile(pname, self.user["uid"], self.user["gid"], 0, 33188)
+            try:
+                self.fs.mkfile(pname, self.user["uid"], self.user["gid"], 0, 33188)
+            except OSError as e:
+                self.errorWrite(f"touch: cannot touch '{f}': {e.strerror}\n")
+                self.exit_code = 1
 
 
 commands["/bin/touch"] = Command_touch

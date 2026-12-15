@@ -30,6 +30,7 @@ import pickle
 import subprocess
 import sys
 import time
+from pathlib import Path
 from stat import (
     S_IRGRP,
     S_IROTH,
@@ -126,7 +127,7 @@ def embed_directory(fs, local_root):
     for dirpath, _dirs, files in os.walk(local_root):
         for filename in files:
             realfile = os.path.join(dirpath, filename)
-            virtual = "/" + os.path.relpath(realfile, local_root)
+            virtual = "/" + Path(realfile).relative_to(local_root).as_posix()
             try:
                 entry = getpath(fs, virtual)
             except FileNotFound:

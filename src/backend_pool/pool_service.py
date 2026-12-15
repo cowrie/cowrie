@@ -307,8 +307,11 @@ class PoolService:
         and simply removes their object from the list
         """
         destroyed_guests = self.get_guest_states([POOL_STATE_DESTROYED])
-        for guest in destroyed_guests:
-            self.guests.remove(guest)
+        # The consumers iterate the list under guest_lock, so the producer
+        # must hold it while it changes the list itself.
+        with self.guest_lock:
+            for guest in destroyed_guests:
+                self.guests.remove(guest)
 
     def __producer_mark_available(self) -> None:
         """
@@ -344,21 +347,22 @@ class PoolService:
             dom, snap, guest_ip = created
 
             # create guest object
-            self.guests.append(
-                Guest(
-                    id=self.guest_id,
-                    state=POOL_STATE_CREATED,
-                    prev_state=None,  # used in case a guest is requested and freed immediately, to revert the state
-                    start_timestamp=time.time(),
-                    guest_ip=guest_ip,
-                    connected=0,
-                    client_ips=list(),
-                    freed_timestamp=-1,
-                    domain=dom,
-                    snapshot=snap,
-                    name="",
-                )
+            guest = Guest(
+                id=self.guest_id,
+                state=POOL_STATE_CREATED,
+                prev_state=None,  # used in case a guest is requested and freed immediately, to revert the state
+                start_timestamp=time.time(),
+                guest_ip=guest_ip,
+                connected=0,
+                client_ips=list(),
+                freed_timestamp=-1,
+                domain=dom,
+                snapshot=snap,
+                name="",
             )
+            # Only the append is locked; booting the guest above is slow.
+            with self.guest_lock:
+                self.guests.append(guest)
 
             self.guest_id += 1
 

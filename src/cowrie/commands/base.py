@@ -145,18 +145,6 @@ commands["/bin/hostname"] = Command_hostname
 commands["hostname"] = Command_hostname
 
 
-class Command_id(HoneyPotCommand):
-    def call(self) -> None:
-        u = self.user
-        self.write(
-            f"uid={u['uid']}({u['username']}) gid={u.get('gid', u['uid'])}({u['username']}) groups={u.get('gid', u['uid'])}({u['username']})\n"
-        )
-
-
-commands["/usr/bin/id"] = Command_id
-commands["id"] = Command_id
-
-
 class Command_history(HoneyPotCommand):
     def call(self) -> None:
         try:
@@ -322,10 +310,6 @@ class Command_nop(HoneyPotCommand):
 commands["umask"] = Command_nop
 commands["alias"] = Command_nop
 commands["jobs"] = Command_nop
-commands["kill"] = Command_nop
-commands["/bin/kill"] = Command_nop
-commands["/bin/pkill"] = Command_nop
-commands["/bin/killall"] = Command_nop
 commands["/bin/killall5"] = Command_nop
 commands["/bin/chown"] = Command_nop
 commands["chown"] = Command_nop
@@ -387,3 +371,74 @@ class Command_continue(Command_break):
 
 commands["break"] = Command_break
 commands["continue"] = Command_continue
+
+
+_NUMBER_RE = re.compile(r"\s*[+-]?[0-9]+\s*", re.ASCII)
+
+
+def _number(text: str) -> int:
+    """The value of a builtin's numeric argument as bash reads it: decimal
+    digits with an optional sign, that fit in 64 bits. Raises ValueError for
+    anything else ("1_0", "0x10", a number too large)."""
+    if not _NUMBER_RE.fullmatch(text):
+        raise ValueError(text)
+    value = int(text)
+    if not -(2**63) <= value < 2**63:
+        raise ValueError(text)
+    return value
+
+
+class Command_return(HoneyPotCommand):
+    """``return [n]`` -- end the running shell function with status n, or
+    with that of the last command when no n is given."""
+
+    def call(self) -> None:
+        prefix = f"{self.shell.error_prefix()}return: "
+        code = self.shell.last_exit_code
+        if len(self.args) > 1:
+            self.errorWrite(f"{prefix}too many arguments\n")
+            code = 1
+        elif self.args:
+            try:
+                code = _number(self.args[0]) % 256
+            except ValueError:
+                self.errorWrite(f"{prefix}{self.args[0]}: numeric argument required\n")
+                code = 2
+        if not self.shell.return_from_function():
+            self.errorWrite(
+                f"{prefix}can only `return' from a function or sourced script\n"
+            )
+            code = 2
+        self.exit_code = code
+
+
+commands["return"] = Command_return
+
+
+class Command_shift(HoneyPotCommand):
+    """``shift [n]`` -- drop the first n positional parameters, one when no
+    n is given. With fewer than n there, nothing changes and the status is 1."""
+
+    def call(self) -> None:
+        prefix = f"{self.shell.error_prefix()}shift: "
+        count = 1
+        if len(self.args) > 1:
+            self.errorWrite(f"{prefix}too many arguments\n")
+            self.exit_code = 1
+            return
+        if self.args:
+            try:
+                count = _number(self.args[0])
+            except ValueError:
+                self.errorWrite(f"{prefix}{self.args[0]}: numeric argument required\n")
+                self.exit_code = 1
+                return
+            if count < 0:
+                self.errorWrite(f"{prefix}{self.args[0]}: shift count out of range\n")
+                self.exit_code = 1
+                return
+        if not self.shell.shift_positional_params(count):
+            self.exit_code = 1
+
+
+commands["shift"] = Command_shift

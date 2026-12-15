@@ -79,6 +79,17 @@ etc_path = etc
 txtcmds_path = txtcmds
 
 
+# CPU time (in seconds) one connection may use running shell commands before
+# it is disconnected. Commands run one at a time for all sessions, so CPU time
+# one connection uses is time the others wait. The allowance refills at a
+# tenth of a second per second, so only a connection that keeps the CPU busy
+# reaches the limit; time spent waiting, in 'sleep' or for input, is free.
+# A value of 0 means no limit.
+#
+# (default: 10)
+#session_cpu_limit = 10
+
+
 # Maximum file size (in bytes) for downloaded files to be stored in 'download_path'.
 # A value of 0 means no limit. If the file size is known to be too big from the start,
 # the file will not be stored on disk at all.
@@ -131,6 +142,12 @@ ttylog_path = ${honeypot:state_path}/tty
 # terminated for being idle. In seconds.
 # (default: 180)
 idle_timeout = 180
+
+# Interactive timeout determines when an SSH connection of a logged in
+# client is closed because none of its channels has seen traffic. It also
+# ends connections that never open a shell. In seconds.
+# (default: 300)
+#interactive_timeout = 300
 
 # Authentication Timeout
 # The server disconnects after this time if the user has not successfully logged in.
@@ -941,11 +958,6 @@ enabled = false
 host = localhost
 port = 9200
 index = cowrie
-# type has been deprecated since ES 6.0.0
-# use _doc which is the default type. See
-# https://stackoverflow.com/a/53688626 for
-# more information
-#type = _doc
 # set pipeline = geoip to map src_ip to
 # geo location data. You can use a custom
 # pipeline but you must ensure it exists
@@ -970,8 +982,9 @@ index = cowrie
 #ssl = true
 # Path to trusted CA certs on disk
 #ca_certs = /cowrie/cowrie-git/etc/elastic_ca.crt
-# verify SSL certificates
-#verify_certs = true
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it.
+verify_cert = true
 
 # Send login attemp information to SANS DShield
 # See https://isc.sans.edu/ssh.html
@@ -988,6 +1001,9 @@ batch_size = 100
 [output_graylog]
 enabled = false
 url = http://graylog.example.com:122011/gelf
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it.
+verify_cert = true
 #
 # Local Syslog output module
 #
@@ -1092,6 +1108,10 @@ token = 6A0EA6C6-8006-4E39-FC44-C35FF6E561A8
 index = cowrie
 sourcetype = cowrie
 source = cowrie
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it and
+# read the token.
+verify_cert = true
 
 
 # Prometheus logging module
@@ -1139,6 +1159,10 @@ user = user
 passwd = passwd
 # force will upload duplicated files to cuckoo
 force = 0
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it and
+# read the user and password.
+verify_cert = true
 
 # upload to MalShare
 # Register at https://malshare.com/register.php to get your API key
@@ -1259,10 +1283,10 @@ region = eu-west-1
 # this to its URL (e.g. https://s3.mydomain.com) - can otherwise be blank
 #endpoint =
 #
-# Whether or not to validate the S3 certificate. Set this to 'no' to turn this
-# off. Do not do this for real AWS. It's only needed for self-hosted S3 clone
-# where you don't yet have real certificates.
-#verify = no
+# Check the certificate of the S3 server. Turn this off only for a self-hosted
+# S3 clone with a self-signed certificate, never for real AWS: anyone in the
+# path can then pose as the server.
+verify_cert = true
 
 [output_influx]
 enabled = false
@@ -1324,6 +1348,10 @@ api_key = secret_key
 verify_cert = true
 publish_event = true
 debug = false
+# Set to true to export session events only for sessions with a file
+# transfer or a command flagged by the MISP plugin. Exported events
+# still include the full session context.
+#require_session_indicators = false
 
 # Send message using Telegram bot
 # 1. Create a bot following https://core.telegram.org/bots#6-botfather to get token.

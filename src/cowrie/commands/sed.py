@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
-from cowrie.shell import fs
+from cowrie.shell import fs, matching
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.pipe import PipeProtocol
 
@@ -159,7 +159,7 @@ def _bracket(pattern: str, start: int) -> tuple[int, str]:
 class Address:
     kind: str  # "line", "last" or "regex"
     line: int = 0
-    regex: re.Pattern[str] | None = None
+    regex: matching.Pattern[str] | None = None
 
 
 @dataclass
@@ -170,7 +170,7 @@ class Command:
     negate: bool = False
     text: str = ""
     label: str = ""
-    regex: re.Pattern[str] | None = None
+    regex: matching.Pattern[str] | None = None
     replacement: list[tuple[str, Any]] = field(default_factory=list)
     count: int = 1
     global_: bool = False
@@ -186,10 +186,13 @@ class ScriptParser:
     """Parse one -e expression into Commands, tracking the character
     position GNU sed reports in its errors."""
 
-    def __init__(self, text: str, number: int, extended: bool) -> None:
+    def __init__(
+        self, text: str, number: int, extended: bool, budget: matching.MatchBudget
+    ) -> None:
         self.text = text
         self.number = number
         self.extended = extended
+        self.budget = budget
         self.pos = 0
 
     def fail(self, message: str, pos: int | None = None) -> NoReturn:
@@ -234,7 +237,9 @@ class ScriptParser:
             pattern = self.read_until(delimiter, "unterminated address regex")
             flags = 0
             while self.peek() in ("I", "M"):
-                flags |= re.IGNORECASE if self.peek() == "I" else re.MULTILINE
+                flags |= (
+                    matching.IGNORECASE if self.peek() == "I" else matching.MULTILINE
+                )
                 self.pos += 1
             return Address("regex", regex=self.compile(pattern, flags))
         return None
@@ -259,10 +264,10 @@ class ScriptParser:
             else:
                 out.append(ch)
 
-    def compile(self, pattern: str, flags: int = 0) -> re.Pattern[str]:
+    def compile(self, pattern: str, flags: int = 0) -> matching.Pattern[str]:
         try:
-            return re.compile(translate_regex(pattern, self.extended), flags)
-        except re.error as err:
+            return self.budget.compile(translate_regex(pattern, self.extended), flags)
+        except matching.error as err:
             self.fail(f"Invalid regex: {err}")
 
     def parse_command(self) -> Command:
@@ -354,9 +359,9 @@ class ScriptParser:
             elif flag == "p":
                 command.print_ = True
             elif flag in ("i", "I"):
-                flags |= re.IGNORECASE
+                flags |= matching.IGNORECASE
             elif flag in ("m", "M"):
-                flags |= re.MULTILINE
+                flags |= matching.MULTILINE
             elif flag.isdigit():
                 start = self.pos - 1
                 while self.peek().isdigit():
@@ -542,8 +547,9 @@ class Command_sed(HoneyPotCommand):
 
         try:
             self.script: list[Command] = []
+            budget = matching.MatchBudget()
             for number, text in enumerate(expressions, 1):
-                self.script += ScriptParser(text, number, self.extended).parse()
+                self.script += ScriptParser(text, number, self.extended, budget).parse()
             link_blocks(self.script)
         except SedError as err:
             self.errorWrite(f"{err}\n")
@@ -552,7 +558,7 @@ class Command_sed(HoneyPotCommand):
             return
 
         self.hold = ""
-        self.last_regex: re.Pattern[str] | None = None
+        self.last_regex: matching.Pattern[str] | None = None
         if args:
             self.run_files(args)
         elif self.input_data is not None:
@@ -634,7 +640,7 @@ class Command_sed(HoneyPotCommand):
             _fail("sed: no previous regular expression")
         self.last_regex = regex
 
-        def expand(match: re.Match[str]) -> str:
+        def expand(match: matching.Match[str]) -> str:
             return "".join(
                 part if kind == "text" else (match.group(part) or "")
                 for kind, part in command.replacement

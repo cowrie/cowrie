@@ -208,6 +208,8 @@ class Command_su(HoneyPotCommand):
                 shell.environ["PATH"] = (
                     "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games"
                 )
+            # The login shell starts in the home directory, with no OLDPWD.
+            shell.environ["PWD"] = shell.cwd
         elif not preserve_env:
             # Non-login, non-preserve: update user-specific vars only
             shell.environ["USER"] = effective_user["username"]

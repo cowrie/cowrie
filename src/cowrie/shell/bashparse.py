@@ -32,16 +32,20 @@ Newlines separate statements like ``;`` so a script is parsed directly rather
 than line-by-line.
 
 The grammar models the subset of bash that Cowrie emulates: lists separated by
-``;`` / newline / ``&&`` / ``||``, pipelines, simple redirections, single/double
+``;`` / newline / ``&&`` / ``||``, pipelines (optionally negated with ``!``),
+simple redirections, single/double
 quoting, ``$VAR`` / ``${VAR}`` expansion, command substitution (``$(...)`` and
 backticks), subshells (``(...)``), the compound commands above, and function
 definitions.
 
 Known deviations from standard bash (none are emulated yet):
 
-* A trailing ``&`` is treated as a literal argument, not a background job.
-* Tilde (``~``), brace (``{a,b}`` / ``{1..3}``) and ANSI-C quoting
-  (``$'...'``) are passed through literally.
+* A list ended by ``&`` runs in a subshell like a background job, but to its
+  end before the next command starts; there is no job table (``jobs``,
+  ``fg``, ``wait`` for a job) and no "Done" notice.
+* Brace (``{a,b}`` / ``{1..3}``) and ANSI-C quoting (``$'...'``) are passed
+  through literally. Tilde expansion is done (see :meth:`BashParser._tildes`),
+  except for the directory stack forms ``~+N`` / ``~-N``.
 * Of the parameter expansion operators, the length (``${#x}``), the prefix
   and suffix removals (``${x#p}``, ``${x##p}``, ``${x%p}``, ``${x%%p}``) and
   the default and alternate values (``${x:-w}``, ``${x-w}``, ``${x:+w}``,
@@ -100,7 +104,7 @@ from twisted.logger import Logger
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import arithmetic
 from cowrie.shell.parser import Field, HereDocBody
-from cowrie.shell.prescan import HereDoc, scan
+from cowrie.shell.prescan import ARITH_BODY, HereDoc, scan
 
 # Grammar for the supported bash subset. Whitespace is significant as a word
 # separator, so it is matched explicitly rather than ignored: adjacent atoms
@@ -120,18 +124,6 @@ from cowrie.shell.prescan import HereDoc, scan
 # keeps the Earley parse linear in the input size (issue #40597), and
 # test_bashparse asserts it with an explicit-ambiguity parse of sample lines.
 
-
-def _balanced(depth: int) -> str:
-    """A regex for text whose parentheses balance, nested up to ``depth``."""
-    group = r"\((?:[^()])*\)"
-    for _ in range(depth - 1):
-        group = r"\((?:[^()]|" + group + r")*\)"
-    return r"(?:[^()]|" + group + r")*"
-
-
-# The text between "$((" and "))": balanced parentheses up to three deep,
-# which also holds a nested $((...)) or $(...)
-_ARITH_BODY = _balanced(3)
 
 _GRAMMAR = r"""
 // A line is contents (words, groups, comments) and operators in any order.
@@ -272,7 +264,7 @@ heredoc_body: _hd_part*
 _hd_part: arith | cmdsub | backtick | dollar_brace | param_op | dollar_var | HD_ESC | HD_TEXT | BARE_DOLLAR
 HD_TEXT: /[^$`\\]+/
 HD_ESC: /\\[$`\\]/ | /\\\r?\n/ | /\\(?![$`\\\r\n])/
-""".replace("@ARITH_BODY@", _ARITH_BODY)
+""".replace("@ARITH_BODY@", ARITH_BODY)
 
 _parser = Lark(
     _GRAMMAR,
@@ -387,6 +379,12 @@ class ShellContext(Protocol):
         (trailing newlines stripped) once every command in it has finished."""
         ...
 
+    def expand_tilde(self, prefix: str) -> str | None:
+        """The directory a tilde-prefix names: ``""`` for ``~`` (the home
+        directory), ``"+"`` and ``"-"`` for the current and previous working
+        directory, or a login name. None leaves the word as written."""
+        ...
+
 
 @dataclass
 class Command:
@@ -422,6 +420,20 @@ class Pipeline:
 
 
 @dataclass
+class Negation:
+    """``! pipeline``: run ``statement`` and invert its exit status, as bash
+    does for a pipeline preceded by the reserved word ``!`` (0 becomes 1, any
+    other status becomes 0). ``statement`` is a simple command, a compound
+    command, a pipeline or another negation (``! ! cmd``); it is None for a
+    bare ``!`` with nothing after it, whose status is 1. ``op`` joins the
+    negation to the previous statement; the negated statement carries none.
+    """
+
+    statement: Statement | None = None
+    op: str | None = None
+
+
+@dataclass
 class Subshell:
     """A ``(...)`` group, holding its parsed (still unevaluated) inner statements.
 
@@ -433,6 +445,8 @@ class Subshell:
     statements: list[Statement] = field(default_factory=list)
     op: str | None = None
     redirections: Command | None = None
+    # The list a "&" ended ("a && b &"): bash runs it in a subshell as a job.
+    background: bool = False
 
 
 @dataclass
@@ -558,6 +572,7 @@ class SourceText(str):
 Statement = (
     Command
     | Pipeline
+    | Negation
     | Subshell
     | BraceGroup
     | ForClause
@@ -602,7 +617,7 @@ _RESERVED = frozenset(
 _CLOSERS = frozenset({"then", "elif", "else", "fi", "do", "done", "esac", "}"})
 
 # Tokens that end a statement, and those that end one pipeline stage.
-_STATEMENT_END = frozenset({"SEP", "NEWLINE"})
+_STATEMENT_END = frozenset({"SEP", "NEWLINE", "AMP"})
 _STAGE_END = _STATEMENT_END | {"PIPE"}
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -786,7 +801,7 @@ class BashParser:
         return node.type if isinstance(node, Token) else None
 
     def _is_separator(self, node: Tree[Token] | Token | None) -> bool:
-        return self._token_type(node) in ("SEP", "NEWLINE")
+        return self._token_type(node) in _STATEMENT_END
 
     def _separator_op(self, node: Tree[Token] | Token) -> str:
         """The join operator a separator implies: && / || keep their meaning;
@@ -794,7 +809,7 @@ class BashParser:
         if self._token_type(node) == "SEP":
             assert isinstance(node, Token)
             return str(node.value)
-        return ";"  # NEWLINE
+        return ";"  # NEWLINE, AMP
 
     def _word_literal(self, node: Tree[Token] | Token | None) -> str | None:
         """Return the text of a word that is a single unquoted literal atom, else
@@ -816,8 +831,8 @@ class BashParser:
     def _parse_list(
         self, line: str, cursor: _Cursor, stop: frozenset[str]
     ) -> list[Statement]:
-        """Parse statements separated by ``;`` / newline / ``&&`` / ``||`` until a
-        reserved stop word or the end of input."""
+        """Parse statements separated by ``;`` / newline / ``&`` / ``&&`` /
+        ``||`` until a reserved stop word or the end of input."""
         statements: list[Statement] = []
         pending_op: str | None = None
         seen = False
@@ -828,11 +843,35 @@ class BashParser:
         while True:
             # Consume the separators between statements, tracking the operator
             # that will join the next statement to the previous one.
+            # What ended the last statement: None directly after it, then the
+            # type of the separator read last.
+            ended_by: str | None = None
             while self._is_separator(cursor.peek()):
                 separator = cursor.next()
-                if self._token_type(separator) == "NEWLINE":
+                kind = self._token_type(separator)
+                if kind == "NEWLINE":
                     line_start = len(statements)
                 value = self._separator_op(separator)
+                if kind == "AMP":
+                    value = "&"
+                # A "&" ends the list directly before it, and no other
+                # operator may follow it on the line ("a & ; b", "& a").
+                misplaced = (
+                    (not seen or ended_by is not None)
+                    if kind == "AMP"
+                    else (kind == "SEP" and ended_by == "AMP")
+                )
+                if misplaced:
+                    del statements[line_start:]
+                    statements.append(
+                        SyntaxError_(token=value, lineno=self._node_line(separator))
+                    )
+                    return statements
+                ended_by = kind
+                if kind == "AMP":
+                    line_start = min(line_start, self._background(statements))
+                    pending_op = ";"
+                    continue
                 if value in ("&&", "||"):
                     if not seen:
                         # A leading && / || is a bash syntax error.
@@ -888,12 +927,32 @@ class BashParser:
 
         return statements
 
+    @staticmethod
+    def _background(statements: list[Statement]) -> int:
+        """Wrap the and-or list that ends ``statements`` ("a && b" in
+        "x; a && b &") in a background :class:`Subshell`, as the "&" after it
+        asks, and return the index it now has."""
+        start = len(statements) - 1
+        while start > 0:
+            last = statements[start]
+            if isinstance(last, SyntaxError_) or last.op not in ("&&", "||"):
+                break
+            start -= 1
+        group = statements[start:]
+        first = group[0]
+        assert not isinstance(first, SyntaxError_)
+        op, first.op = first.op, None
+        statements[start:] = [Subshell(statements=group, op=op, background=True)]
+        return start
+
     def _parse_statement(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
         """One statement: a command, or a pipeline of commands joined by ``|``.
 
         A newline may follow a ``|`` (bash keeps reading the pipeline on the
         next line); a ``|`` with no command on either side is a syntax error.
         """
+        if self._word_literal(cursor.peek()) == "!":
+            return self._parse_negation(line, cursor, op)
         if self._token_type(cursor.peek()) == "PIPE":
             return SyntaxError_(token="|")
         stages = [self._parse_command(line, cursor, op)]
@@ -907,8 +966,9 @@ class BashParser:
             if node is None:
                 # The input ends after the "|": bash reads on for the stage.
                 return SyntaxError_(token="", incomplete=True)
-            if self._token_type(node) == "PIPE":
-                return SyntaxError_(token="|")
+            if isinstance(node, Token) and node.type in _STAGE_END:
+                # An operator where the stage should be: "a | | b", "a | ; b".
+                return SyntaxError_(token=str(node.value))
             stages.append(self._parse_command(line, cursor, None))
         if len(stages) == 1:
             return stages[0]
@@ -918,6 +978,32 @@ class BashParser:
         assert not isinstance(first, SyntaxError_)
         first.op = None  # the join operator belongs to the pipeline
         return Pipeline(stages=stages, op=op)
+
+    def _parse_negation(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
+        """``! pipeline``. Like the other reserved words, ``!`` is recognised
+        only as an unquoted word of its own at the start of a statement, so
+        ``echo !``, ``'!' cmd`` and ``!cmd`` are unchanged. A bare ``!``
+        before ``;``, ``&``, a newline or the end of the input negates an empty
+        command (status 1), as in bash; ``&&``, ``||`` or a closing reserved
+        word straight after it is a syntax error.
+        """
+        cursor.next()  # "!"
+        node = cursor.peek()
+        token_type = self._token_type(node)
+        if node is None or token_type in ("NEWLINE", "AMP"):
+            return Negation(statement=None, op=op)
+        if token_type == "SEP":
+            assert isinstance(node, Token)
+            if node.value == ";":
+                return Negation(statement=None, op=op)
+            return SyntaxError_(token=str(node.value))
+        keyword = self._keyword(node)
+        if keyword in _CLOSERS:
+            return SyntaxError_(token=keyword)
+        statement = self._parse_statement(line, cursor, None)
+        if isinstance(statement, SyntaxError_):
+            return statement
+        return Negation(statement=statement, op=op)
 
     def _parse_command(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
         """One command: a simple command or a compound command, with any
@@ -1332,7 +1418,9 @@ class BashParser:
                 or (assignment and (leading or declaration))
             )
             redirect_target = False
-            fields = await self._eval_word(command.line, item, split=not whole)
+            fields = await self._eval_word(
+                command.line, item, split=not whole, assignment=assignment
+            )
             if here_string_fd is not None:
                 tokens.append(HereDocBody("".join(fields) + "\n", fd=here_string_fd))
                 here_string_fd = None
@@ -1412,7 +1500,7 @@ class BashParser:
         )
 
     async def _eval_word(
-        self, line: str, word: Tree[Token], *, split: bool
+        self, line: str, word: Tree[Token], *, split: bool, assignment: bool = False
     ) -> list[str]:
         """Evaluate a word to its fields.
 
@@ -1422,10 +1510,19 @@ class BashParser:
         like ``echo $unset`` or ``$(true)``, while a quoted empty string
         (``""``) is a field. A ``"$@"`` ends a field at each boundary between
         positional parameters; where the word stays one field, those
-        boundaries become spaces, as in ``x="$@"``.
+        boundaries become spaces, as in ``x="$@"``. Tilde-prefixes in the
+        word's unquoted literal text are expanded first (``assignment`` marks
+        a NAME=value word, see :meth:`_tildes`).
         """
         pieces: list[tuple[str, bool] | None] = []
-        for atom in word.children:
+        last = len(word.children) - 1
+        for index, atom in enumerate(word.children):
+            if isinstance(atom, Token) and atom.type == "LITERAL" and "~" in atom:
+                text = self._tildes(
+                    str(atom.value), index == 0, index == last, assignment
+                )
+                pieces.append((text, False))
+                continue
             if isinstance(atom, Tree) and atom.data == "dq":
                 segments = await self._eval_dquoted(line, atom)
                 if not segments:
@@ -1444,6 +1541,42 @@ class BashParser:
                 return []
             return ["".join(" " if piece is None else piece[0] for piece in pieces)]
         return self._split_fields(pieces)
+
+    def _tildes(self, text: str, first: bool, last: bool, assignment: bool) -> str:
+        """Expand the tilde-prefixes in one unquoted literal of a word.
+
+        A tilde-prefix is a ``~`` and the characters after it up to the
+        first ``/`` or ``:``. It starts a word; in a NAME=value word (an
+        assignment, or an argument that looks like one, as bash outside
+        POSIX mode allows) it may also start the value or follow a ``:``
+        (``PATH=~/bin:~/sbin``). A prefix that runs on into a
+        quoted or expanded part of the word is not expanded (``~"/x"``,
+        ``'~'``), and neither is one :meth:`ShellContext.expand_tilde` has no
+        directory for (``~nosuchuser``). The result is not split.
+        """
+        starts: list[int] = []
+        if assignment:
+            # The value starts after the first "=", in the word's first atom.
+            value = text.index("=") + 1 if first else 0
+            if first and text.startswith("~", value):
+                starts.append(value)
+            starts.extend(
+                i + 1
+                for i in range(value, len(text) - 1)
+                if text[i] == ":" and text[i + 1] == "~"
+            )
+        elif first and text.startswith("~"):
+            starts.append(0)
+        for start in sorted(set(starts), reverse=True):
+            end = next(
+                (i for i in range(start + 1, len(text)) if text[i] in "/:"), len(text)
+            )
+            if end == len(text) and not last:
+                continue
+            directory = self.context.expand_tilde(text[start + 1 : end])
+            if directory is not None:
+                text = text[:start] + directory + text[end:]
+        return text
 
     @staticmethod
     def _split_fields(pieces: list[tuple[str, bool] | None]) -> list[str]:

@@ -10,12 +10,278 @@ Unreleased
 
 **SECURITY AND HARDENING:**
 
+* The ``graylog``, ``splunk`` and ``cuckoo`` output plugins now check
+  the certificate of an ``https`` server. Before, they took any
+  certificate, so anyone in the path to the log server could pose as
+  it, read the events, and capture the Splunk token or the Cuckoo user
+  and password. **If your server has a self-signed certificate, events
+  stop arriving after this upgrade** until you set ``verify_cert =
+  false`` in the plugin's section, or give the server a certificate
+  from an authority the system trusts. Plain ``http`` URLs are not
+  affected.
+* The ``verify_certs`` option of ``[output_elasticsearch]`` and the
+  ``verify`` option of ``[output_s3]`` are now called ``verify_cert``,
+  the name the other output plugins use. The old names are no longer
+  read. **If you set ``verify_certs = false`` or ``verify = no``,
+  rename it**, or Cowrie checks the certificate again and nothing
+  arrives at a server with a self-signed certificate.
+* One connection may add at most 10,000 entries to its emulated
+  filesystem, and the entries of a tree that ``cp -r`` copies now count
+  towards that limit. Before, ``cp -r`` was not counted, and each
+  ``cp -r / /tmp/x`` copied all earlier copies too: six such commands
+  took 11 seconds, during which no other session was served, and 1.4 GB
+  of memory. A copy that does not fit is refused with "Disk quota
+  exceeded".
+* A file copied with ``cp`` no longer shares its contents with the file
+  it was copied from. Before, after ``cp /tmp/f /tmp/g``, a write to
+  ``/tmp/g`` also changed ``/tmp/f``, and only the last version was
+  stored as an artifact at logout, so earlier versions were lost.
+* ``grep``, ``sed``, ``awk``, ``pgrep`` and ``pkill`` refuse a regular
+  expression that is too big to compile. Before, one command such as
+  ``echo a | sed -E 's/((a{1000}){1000}){10}/x/'`` made Cowrie allocate
+  gigabytes of memory, until the kernel killed Cowrie or another
+  process on the host. The counted repeats in the patterns of one
+  command may now copy 1,000 items in total: the pattern ``a{600}`` is
+  refused as an invalid regular expression, and ``[a-f0-9]{64}`` and
+  ``a{0,5000}`` still work. The patterns of one command may be 16,384
+  characters long in total, which matters for ``sed -f`` and
+  ``awk -f``. Cowrie 3.1.11 is affected; earlier releases are not.
+* The ``Command found`` line in ``cowrie.log`` escapes control
+  characters, as the ``CMD:`` line already did. Before, an attacker
+  could send an escape sequence that cleared the screen of an operator
+  watching the log with ``tail -f``, or overwrote a log line there. The
+  ``input`` field of the events still holds the exact text.
+* A login with a user name that is not in ``/etc/passwd`` no longer
+  reseeds Python's shared random number generator. Before, the
+  attacker's user name set what every other session drew from it.
+  Fixes #40457.
+
+**NEW FEATURES:**
+
+* ``top`` prints the summary and the task list that procps prints,
+  instead of an error message of vim.
+* ``ps`` reads its options and prints what procps prints.
+* ``kill``, ``pkill``, ``killall``, ``pgrep`` and ``pidof`` work on the
+  process list: a killed process leaves ``ps`` and ``top``.
+* New commands: ``sort``, ``basename`` and ``dirname``.
+* ``id`` takes the GNU coreutils options, such as ``-u`` and ``-un``,
+  and names other users.
+* The shell runs a list that ends in ``&`` as a background job, and
+  has the ``return`` and ``shift`` builtins, ``!`` to negate a
+  pipeline, and tilde expansion.
+* ``cd -`` works, and the shell keeps ``PWD`` and ``OLDPWD``.
+* ``/proc/mounts`` lists the mounted filesystems of a Debian 12 system,
+  and ``mount`` and ``df`` follow it. Before, it was empty.
+* MISP: the new ``require_session_indicators`` option exports a
+  session's events only when the session transferred a file or ran a
+  command the plugin flags.
+
+**BUG FIXES:**
+
+* A redirection into an existing file keeps the file: ``>>`` appends to
+  its contents, and ``>`` and ``>>`` keep its owner and mode. Before,
+  ``echo x >> /etc/passwd`` left a one-line ``/etc/passwd``, and
+  ``echo x > /etc`` replaced the directory with a file.
+* A logged-in connection now ends after ``idle_timeout`` (Telnet) or
+  ``interactive_timeout`` (SSH) without input, not that long after the
+  login. Before, a working session or a slow upload was cut off.
+* The channels of one connection share its process IDs, so a later
+  command no longer sees a different ``sshd`` process.
+* The shell runs a file named by a relative path with a slash in it,
+  such as ``bin/x``, and reports a missing one as a missing file.
+* ``$0`` expands to the name of the shell, ``<<`` inside ``$((...))``
+  is a left shift, a quoted part of a ``case`` pattern matches, and
+  ``|`` followed by an operator is a syntax error, as in bash.
+* ``mv`` refuses to move a directory into itself or under a file, and
+  creating a path under a regular file reports "Not a directory".
+* ``rm`` refuses to remove ``/``, ``.`` and ``..`` recursively and
+  accepts ``-R``, as GNU ``rm`` does.
+* ``base64`` wraps its output at 76 columns and honours ``-w``.
+* ``head`` and ``tail`` honour ``-q`` and ``-v``, and ``tail -n 0``
+  prints nothing.
+* ``uniq`` reads its input file and honours ``-c``, ``-d``, ``-u`` and
+  ``-i``.
+* ``cat -n`` separates the line number from the line with a tab.
+* ``which`` names the first match on ``PATH``, and every match with
+  ``-a``.
+* ``wget -q`` prints nothing when the transfer fails.
+* ``passwd`` asks a user who is not root for the current password, and
+  reads the new password from a pipe or the exec channel.
+* The ``elasticsearch`` output works again with the current client
+  library. It failed to start with the default ``host`` and lost every
+  event otherwise. ``pipeline`` is now optional and ``type`` is ignored.
+* The ``elasticsearch`` output accepts a port or an IPv6 address in
+  ``host``, and refuses a plain ``http`` host when ``ssl`` is on.
+* Backend pool: a guest that fails to boot no longer leaves its
+  snapshot behind or stops the pool, and the list of guests is edited
+  under its lock. Fixes #40453.
+* The Docker image builds without ``setuptools_scm``, and the version
+  file is written inside the build.
+
+**DEPENDENCIES:**
+
+* packaging 26.4, and pika 1.5.0 for the ``rmq`` output plugin.
+
+
+Release 3.1.11 (2026-12-07)
+***************************
+
+**SECURITY AND HARDENING:**
+
+* A connection may use at most 10 seconds of CPU time running shell
+  commands, set by the new ``[honeypot] session_cpu_limit`` option.
+  The allowance refills at a tenth of a second per second, and waiting
+  in ``sleep`` or for input costs nothing. A connection that uses it up
+  is disconnected before its next command starts. Before, one line
+  with a long loop of slow commands could keep Cowrie busy for hours,
+  and no other session got served meanwhile. Set the option to 0 to
+  turn the limit off.
+* ``grep``, ``sed`` and ``awk`` spend at most a tenth of a second per
+  command matching regular expressions. Before, a short command such
+  as ``sed -E 's/(a|a)*$/X/'`` on a line of 40 characters kept Cowrie
+  busy for hours, and no other session got served while it ran. A
+  command that uses up its time sees no further matches, and Cowrie
+  logs the pattern. The limit is per command, so a line that chains
+  many such commands still holds Cowrie for a tenth of a second each.
+  Cowrie now needs the ``regex`` package, which ``requirements.txt``
+  installs. On PyPy, ``regex`` can match wrongly on text outside
+  ASCII in ``sed`` and ``awk``.
+
+**NEW FEATURES:**
+
+* The log line written when a connection ends says how much CPU time
+  it used running shell commands, so an operator can choose
+  ``session_cpu_limit`` from their own traffic.
+
+
+Release 3.1.10 (2026-11-30)
+***************************
+
+**NEW FEATURES:**
+
+* AlienVault OTX output plugin: ``[output_otx]`` uploads captured files
+  for analysis and reports the sample hash, download URL and attacker IP in
+  one OTX pulse per UTC day.
+
+**BUG FIXES:**
+
+* A file the attacker writes and then deletes in the same connection
+  is reported under the path it was written to. Before, its
+  ``cowrie.session.file_download`` event had an empty ``destfile``.
+* ``base64``, ``tee`` and ``dd`` handle empty and binary input on
+  stdin.
+
+
+Release 3.1.9 (2026-11-30)
+**************************
+
+**NEW FEATURES:**
+
+* The shell has the ``command`` builtin.
+* The shell expands ``${x##p}``, ``${x%%p}``, ``${#x}`` and
+  ``${x:-w}``.
+
+**BUG FIXES:**
+
+* Files written in one SSH channel are there in the next channel of
+  the same connection. Before, every channel started from a fresh
+  filesystem, so droppers that upload in one channel and run the file
+  in the next got "No such file or directory".
+* Output redirected to a file is stored once, by hash, when the
+  connection ends, with the file's final contents.
+* ``scp -t TARGET`` saves the upload where OpenSSH would: inside
+  TARGET when it is a directory, else as TARGET. Before, it went to
+  the current directory under the sender's name.
+* A download that stops receiving data is ended, and a download still
+  running when Cowrie stops keeps its partial file.
+* Commands typed by their ``/usr/bin`` path run, and ``df`` is found
+  on ``PATH``.
+* ``date`` honours a ``+FORMAT`` operand.
+* ``printf`` encodes code points past U+10FFFF and prints an
+  overflowed ``%a``.
+* ``/proc/self/cmdline`` and ``/proc/self/comm`` have contents.
+* Backend pool: every producer iteration runs on a worker thread, not
+  only the first.
+* The optional dependencies in ``pyproject.toml`` name the packages
+  the output plugins import, and list the missing ones.
+
+
+Release 3.1.8 (2026-11-23)
+**************************
+
+**SECURITY AND HARDENING:**
+
+* ``cowrie.log`` lines escape control characters and line breaks in
+  attacker input. Before, an escape sequence in a command reached an
+  operator's terminal when they read the log.
+* With ``forward_tunnel`` on, the HTTP CONNECT proxy's reply no longer
+  reaches the attacker when it arrives in several packets. A reply
+  that is not HTTP, or is refused or malformed, closes the channel,
+  and the reply header is capped at 16 KiB.
+
+**NEW FEATURES:**
+
+* Every emulated process has its own process ID, and
+  ``/proc/self/stat`` and ``/proc/self/status`` describe the process
+  that reads them.
+
+**BUG FIXES:**
+
+* A login whose user name contains a slash is refused. Before, the
+  session crashed while creating the home directory.
+* The bundled filesystem no longer holds ``/.dockerenv``, Docker's
+  apt settings or ``/proc/docker``, which gave a container away.
+* ``free`` reports the emulated machine's memory, not the host's, in
+  the layout of Debian 12's ``free``.
+* ``wc`` counts and prints the way GNU ``wc`` does.
+* The shell matches bash and coreutils for ``break`` and ``continue``
+  in subshells and functions, writes to a closed stdout, ``logout``,
+  the spacing of ``ls``, the wording of ``cp``, ``mv``, ``rm``,
+  ``rmdir`` and ``touch`` errors, and the arguments a function sees.
+* ``tftp`` closes its download file when Cowrie stops during a
+  transfer. Fixes #40327.
+
+**DEPENDENCIES:**
+
+* pymisp 3.0.0 for the ``misp`` output plugin.
+
+
+Release 3.1.7 (2026-11-16)
+**************************
+
+**SECURITY AND HARDENING:**
+
 * ``find`` lists symbolic links but no longer follows them, like GNU
   ``find`` by default. Before, ``find / -name x`` followed the links
   under ``/sys`` and never finished, and no other session got served
   while it ran. ``-type f`` and ``-type d`` no longer match links, and
   ``find`` now lists broken links. Reported by Tobi (@2Friendly4You)
   in #40755.
+
+**NEW FEATURES:**
+
+* Without a pty, SSH sends error output on the stderr stream, and a
+  shell runs the way sshd runs it without a pty. Before, everything
+  went to stdout, so ``ssh host 'ls /nope' 2>/dev/null`` still showed
+  the error.
+
+**BUG FIXES:**
+
+* ``mkdir`` supports ``-p``, ``-v`` and ``-m`` as GNU ``mkdir`` does.
+* ``grep -c`` prints the number of matching lines.
+* Backend pool: a message split across reads, or two messages sent
+  together, no longer drops the connection.
+
+**DEPENDENCIES:**
+
+* aiokafka 0.15.0 for the ``kafka`` output plugin.
+
+
+Release 3.1.6 (2026-11-06)
+**************************
+
+**SECURITY AND HARDENING:**
+
 * ``printf`` caps the output one invocation builds in memory at 1 MiB.
   Before, a short command such as ``printf '%*d' 700000000 1`` could
   use up the process's memory and get Cowrie killed. A field width or
@@ -39,6 +305,17 @@ Unreleased
   ``cowrie.session.file_download.quota_exceeded`` and
   ``cowrie.session.file_upload.quota_exceeded``. The default is 0, which
   turns the quota off. Requested by Tobi (@2Friendly4You) in #40756.
+* Behind the telnet proxy, the attacker's password is no longer
+  logged as a command, and the backend gets the configured password
+  instead of its first bytes followed by it.
+* The SSH server stops reading a client's packets once it has decided
+  to drop the client. Before, packets sent in the same read still
+  reached their handlers.
+
+**NEW FEATURES:**
+
+* A command's timers stop when it exits. Before, ``adduser``,
+  ``apt-get``, ``yum`` and ``ssh`` kept printing after Ctrl-C.
 
 **BUG FIXES:**
 
@@ -46,6 +323,10 @@ Unreleased
   or arrive before KEXINIT, are answered with SSH_MSG_UNIMPLEMENTED and
   logged as ``cowrie.client.kex_unexpected`` instead of crashing the
   connection.
+* ``sleep`` and ``yes`` exit with status 130 when stopped with Ctrl-C.
+* The telnet proxy sends input that arrives before the backend
+  connects. Before, a bot that sent everything at once stayed at the
+  login prompt.
 
 **DEPENDENCIES:**
 
@@ -182,9 +463,6 @@ Release 3.1.0 (2026-10-02)
 **NEW FEATURES:**
 
 * **New shell commands**: ``sed`` and ``tr``.
-* **AlienVault OTX output plugin**: ``[output_otx]`` uploads captured files
-  for analysis and reports the sample hash, download URL and attacker IP in
-  one OTX pulse per UTC day.
 * The emulated machine now booted before Cowrie started. ``uptime``,
   ``/proc/uptime`` and ``last`` count from that boot, so a restarted
   honeypot no longer reports a few seconds of uptime. The new

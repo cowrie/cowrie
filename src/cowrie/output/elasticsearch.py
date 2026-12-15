@@ -8,11 +8,32 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 from elasticsearch import Elasticsearch, NotFoundError
 
 import cowrie.core.output
 from cowrie.core.config import CowrieConfig
+
+
+def node_url(host: str, port: str, use_ssl: bool) -> str:
+    """
+    The URL of the Elasticsearch node. ``host`` is a bare name or address, or
+    a full URL; a port it names wins over ``port``.
+    """
+    if "://" not in host:
+        if host.count(":") > 1 and not host.startswith("["):
+            # an IPv6 address
+            host = f"[{host}]"
+        host = f"{'https' if use_ssl else 'http'}://{host}"
+    url = urlsplit(host)
+    if use_ssl and url.scheme != "https":
+        # do not send events and credentials unencrypted
+        msg = f"output_elasticsearch: ssl is enabled, but host uses {url.scheme}://"
+        raise ValueError(msg)
+    if url.port is None:
+        url = url._replace(netloc=f"{url.netloc}:{port}")
+    return url.geturl()
 
 
 class Output(cowrie.core.output.Output):
@@ -21,39 +42,38 @@ class Output(cowrie.core.output.Output):
     """
 
     index: str
-    pipeline: str
+    pipeline: str | None
     es: Any
 
     def start(self):
         host = CowrieConfig.get("output_elasticsearch", "host")
         port = CowrieConfig.get("output_elasticsearch", "port")
         self.index = CowrieConfig.get("output_elasticsearch", "index")
-        self.type = CowrieConfig.get("output_elasticsearch", "type", fallback="_doc")
-        self.pipeline = CowrieConfig.get("output_elasticsearch", "pipeline")
+        self.pipeline = (
+            CowrieConfig.get("output_elasticsearch", "pipeline", fallback=None) or None
+        )
         # new options (creds + https)
         username = CowrieConfig.get("output_elasticsearch", "username", fallback=None)
         password = CowrieConfig.get("output_elasticsearch", "password", fallback=None)
         use_ssl = CowrieConfig.getboolean("output_elasticsearch", "ssl", fallback=False)
         ca_certs = CowrieConfig.get("output_elasticsearch", "ca_certs", fallback=None)
-        verify_certs = CowrieConfig.getboolean(
-            "output_elasticsearch", "verify_certs", fallback=True
+        verify_cert = CowrieConfig.getboolean(
+            "output_elasticsearch", "verify_cert", fallback=True
         )
 
         options: dict[str, Any] = {}
         # connect
         if (username is not None) and (password is not None):
-            options["http_auth"] = (username, password)
-        if use_ssl:
-            options["scheme"] = "https"
-            options["use_ssl"] = use_ssl
+            options["basic_auth"] = (username, password)
+
+        url = node_url(host, port, use_ssl)
+        if url.startswith("https://"):
             options["ssl_show_warn"] = False
-            options["verify_certs"] = verify_certs
-            if verify_certs:
+            options["verify_certs"] = verify_cert
+            if verify_cert and ca_certs:
                 options["ca_certs"] = ca_certs
 
-        # connect
-        self.es = Elasticsearch(f"{host}:{port}", **options)
-        # self.es = Elasticsearch('{0}:{1}'.format(self.host, self.port))
+        self.es = Elasticsearch(url, **options)
 
         self.check_index()
 
@@ -77,19 +97,14 @@ class Output(cowrie.core.output.Output):
         This function ensures that the right mapping is set up
         to convert source ip (src_ip) into geo data.
         """
-        if self.es.indices.exists(index=self.index):
-            # Add mapping (to add geo field -> for geoip)
-            # The new feature is named 'geo'.
-            # You can put mappings several times, if it exists the
-            # PUT requests will be ignored.
-            self.es.indices.put_mapping(
-                index=self.index,
-                body={
-                    "properties": {
-                        "geo": {"properties": {"location": {"type": "geo_point"}}}
-                    }
-                },
-            )
+        # Add mapping (to add geo field -> for geoip)
+        # The new feature is named 'geo'.
+        # You can put mappings several times, if it exists the
+        # PUT requests will be ignored.
+        self.es.indices.put_mapping(
+            index=self.index,
+            properties={"geo": {"properties": {"location": {"type": "geo_point"}}}},
+        )
 
     def check_geoip_pipeline(self):
         """
@@ -102,9 +117,10 @@ class Output(cowrie.core.output.Output):
             self.es.ingest.get_pipeline(id=self.pipeline)
         except NotFoundError:
             # geoip pipeline
-            body = {
-                "description": "Add geoip info",
-                "processors": [
+            self.es.ingest.put_pipeline(
+                id=self.pipeline,
+                description="Add geoip info",
+                processors=[
                     {
                         "geoip": {
                             "field": "src_ip",  # input field of the pipeline (source address)
@@ -113,13 +129,10 @@ class Output(cowrie.core.output.Output):
                         }
                     }
                 ],
-            }
-            self.es.ingest.put_pipeline(id=self.pipeline, body=body)
+            )
 
     def stop(self):
         pass
 
     def write(self, event):
-        self.es.index(
-            index=self.index, doc_type=self.type, body=event, pipeline=self.pipeline
-        )
+        self.es.index(index=self.index, document=event, pipeline=self.pipeline)

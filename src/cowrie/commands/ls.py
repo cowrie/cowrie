@@ -68,9 +68,7 @@ class Command_ls(HoneyPotCommand):
                 self.showDirectories = True
 
         for arg in args:
-            resolved = self.protocol.fs.resolve_path(arg, self.cwd)
-            # bash expands ~ before ls runs, so ls names it by the expanded path
-            paths.append((resolved, resolved if arg.startswith("~") else arg))
+            paths.append((self.protocol.fs.resolve_path(arg, self.cwd), arg))
 
         if not paths:
             func(path, path)

@@ -34,13 +34,14 @@ classifiers=[
 
 dependencies = [
         "attrs==26.1.0",
-        "bcrypt==5.0.0",
+        "bcrypt==5.1.0",
         "cryptography==50.0.2",
         "hyperlink==21.0.0",
         "idna==3.20",
         "lark==1.3.1",
-        "packaging==26.3",
+        "packaging==26.4",
         "pyasn1_modules==0.4.2",
+        "regex==2026.12.6",
         "service_identity==26.1.0",
         "treq==26.7.0",
         "twisted[conch]==26.10.0",
@@ -70,7 +71,7 @@ misp = ["pymisp"]
 mongodb = ["txmongo"]
 mysql = ["mysql-connector-python"]
 oraclecloud = ["oci"]
-pool = ["libvirt-python==12.9.0"]
+pool = ["libvirt-python==12.10.0"]
 postgresql = ["psycopg2-binary"]
 prometheus = ["prometheus_client"]
 rabbitmq = ["pika"]
@@ -80,7 +81,7 @@ s3 = ["botocore"]
 slack = ["slackclient"]
 dev = [
 "build==1.6.1",
-"coverage==7.17.4",
+"coverage==7.18.0",
 "mypy-extensions==1.2.0; platform_python_implementation=='CPython'",
 "mypy-zope==1.0.17; platform_python_implementation=='CPython'",
 "mypy==2.4.1; platform_python_implementation=='CPython'",
@@ -88,7 +89,7 @@ dev = [
 "pip-audit==2.10.1",
 "pipdeptree==4.2.16",
 "pre-commit==4.7.0",
-"pylint==4.1.4",
+"pylint==4.1.5",
 "pyright==1.1.414",
 "pytype==2024.10.11; platform_python_implementation=='CPython'",
 "pyupgrade==3.22.0",
@@ -100,7 +101,8 @@ dev = [
 "sphinx-copybutton==0.5.2",
 "sphinx_rtd_theme==3.1.0",
 "sphinxcontrib-googleanalytics==0.6",
-"tox==4.67.15",
+"tox==4.67.21",
+"types-regex==2026.11.30.20261201",
 "yamllint==1.38.0",
 ]
 
@@ -259,6 +261,7 @@ legacy_tox_ini = """
         PIP_QUIET = 1
     deps =
         coverage
+        elasticsearch
         pika
         rethinkdb
         txmongo
@@ -266,16 +269,6 @@ legacy_tox_ini = """
 
     commands =
         coverage run -m unittest discover src --verbose
-
-    # bcrypt 5.0.0 has no free-threaded 3.15 wheel and its vendored pyo3 0.26
-    # refuses to build past 3.14; git main builds with pyo3 0.29, which
-    # supports 3.15, and still reports version 5.0.0 so it satisfies the
-    # requirements pin. deps install before the package, so the pin resolves
-    # against this build. Remove once the next bcrypt release ships.
-    [testenv:py315t]
-    deps =
-        {[testenv]deps}
-        bcrypt @ git+https://github.com/pyca/bcrypt.git@f9b7febe5c3f31a8559653d23bd3d1a8771bef40
 
     # cffi 2.1.1 does not build on 3.16: it uses Py_FileSystemDefaultEncoding,
     # which 3.16 removed. git main has the fix (python-cffi/cffi#287). deps
@@ -286,13 +279,10 @@ legacy_tox_ini = """
         {[testenv]deps}
         cffi @ git+https://github.com/python-cffi/cffi.git@1285f4647de0d96dba770725af033255760035b9
 
-    # Free-threaded 3.16 needs both builds above: bcrypt as for 3.15t, cffi as
-    # for 3.16.
+    # Free-threaded 3.16 needs the same cffi build as 3.16.
     [testenv:py316t]
     deps =
-        {[testenv]deps}
-        bcrypt @ git+https://github.com/pyca/bcrypt.git@f9b7febe5c3f31a8559653d23bd3d1a8771bef40
-        cffi @ git+https://github.com/python-cffi/cffi.git@1285f4647de0d96dba770725af033255760035b9
+        {[testenv:py316]deps}
 
     [testenv:pypi]
     extras =

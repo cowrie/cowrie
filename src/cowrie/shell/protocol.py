@@ -95,15 +95,23 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         self.data = None
         self.password_input = False
         self.cmdstack = []
-        # The last process ID handed out in this session. Each new shell takes
-        # the next one, so $$ grows the way PIDs do on a busy host.
-        self.last_pid: int = random.randint(2000, 30000)
-        # The session's sshd process: the parent of the login shell.
-        self.login_pid: int = self.last_pid
+        # The session's sshd process, the parent of the login shell, and the
+        # last process ID handed out. Each new shell takes the next one, so $$
+        # grows the way PIDs do on a busy host. Both belong to the connection:
+        # its channels have the same sshd process and go on counting where
+        # the channel before them stopped.
+        server = self.user.server
+        if getattr(server, "login_pid", None) is None:
+            first = random.randint(2000, 30000)  # NOSONAR - a simulated PID
+            server.login_pid = server.last_pid = first
+        self.login_pid: int = server.login_pid
+        self.last_pid: int = server.last_pid
 
     def next_pid(self) -> int:
         """Allocate a process ID for a new process in this session."""
         self.last_pid += random.randint(1, 8)
+        if self.user is not None:
+            self.user.server.last_pid = self.last_pid
         return self.last_pid
 
     def getProtoTransport(self):
@@ -142,6 +150,10 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         self.fs.generated_files["/proc/self/comm"] = functools.partial(
             procfs.self_comm, self
         )
+        # /proc/mounts and /etc/mtab are links to /proc/self/mounts on a real
+        # machine; all three are the same list.
+        for path in ("/proc/mounts", "/proc/self/mounts", "/etc/mtab"):
+            self.fs.generated_files[path] = functools.partial(procfs.mounts, self)
 
         idle_timeout = CowrieConfig.getint("honeypot", "idle_timeout", fallback=180)
         self.setTimeout(idle_timeout)
@@ -270,7 +282,7 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         path = None
         if cmd in self.commands:
             return self.commands[cmd]
-        if cmd[0] in (".", "/"):
+        if "/" in cmd:
             path = self.fs.resolve_path(cmd, cwd)
             if not self.fs.exists(path):
                 return None
@@ -371,7 +383,16 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
     def call_command(self, pp, cmd, *args):
         """Run a command with the stdio wiring ``pp``. A command that runs
         another synchronously during ``start()`` (``su -c``, ``sh -c``, a
-        nested shell, busybox) reaches back here and executes it inline."""
+        nested shell, busybox) reaches back here and executes it inline.
+
+        A connection that has used up its CPU allowance is ended instead, as
+        a process over its CPU limit is killed. The command does not start,
+        so the line it belongs to stops there."""
+        if self.user.server.cpu.spent():
+            if not self._process_ended:
+                self._log.info("Session CPU limit reached, closing session")
+            self.end_process(137)
+            return
         self.pp = pp
         obj = cmd(self, *args)
         obj.set_input_data(pp.input_data)
@@ -516,8 +537,7 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
             # Backspace / delete: drop the last byte of the pending line. On
             # a pty, step back and clear to the end of the line, or ring the
             # bell when there is nothing to delete.
-            if pty:
-                self.terminal.write(b"\x08\x1b[K" if self._stdin_line else b"\x07")
+            self._echo(b"\x08\x1b[K" if self._stdin_line else b"\x07")
             del self._stdin_line[-1:]
         elif keyID == b"\x03":
             # CTRL-C: discard the pending line. On a pty it is an interrupt:
@@ -526,9 +546,13 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
             if pty and self.cmdstack:
                 self.cmdstack[-1].handle_CTRL_C()
         elif len(self._stdin_line) < self.STDIN_LINE_MAX:
-            if pty:
-                self.terminal.write(keyID)
+            self._echo(keyID)
             self._stdin_line += keyID
+
+    def _echo(self, data: bytes) -> None:
+        """Echo typed input on a pty, unless it is a password."""
+        if self.terminal.has_pty and not self.password_input:
+            self.terminal.write(data)
 
     def _dispatch_stdin_line(self) -> None:
         """Run the accumulated stdin line through the command stack."""

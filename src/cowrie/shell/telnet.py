@@ -110,7 +110,11 @@ class HoneyPotTelnetSession(TelnetBootstrapProtocol):
         self.protocol = None
 
     def logout(self) -> None:
-        self._log.info("avatar {username} logging out", username=self.username)
+        self._log.info(
+            "avatar {username} logging out, used {cpu:.3f} seconds of CPU time",
+            username=self.username,
+            cpu=self.server.cpu.used,
+        )
 
 
 # Taken and adapted from

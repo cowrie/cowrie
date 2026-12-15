@@ -96,7 +96,7 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
         self.proto.lineReceived(b"changeme\n")
         self.assertEqual(
             self.tr.value(),
-            b"Enter new UNIX password: Retype new UNIX password: passwd: password updated successfully\n"
+            b"New password: Retype new password: passwd: password updated successfully\n"
             + PROMPT,
         )
 
@@ -164,6 +164,45 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
             self.tr.value(), b"-bash: ./nope: No such file or directory\n" + PROMPT
         )
 
+    def test_run_nonexistent_relative_path_command(self) -> None:
+        # A name with a slash in it is a path, wherever the slash is: bash
+        # does not search PATH for it, so it is a missing file, not a
+        # missing command. A dot alone does not make a name a path.
+        for line, expected in (
+            (b"nodir/nope\n", b"-bash: nodir/nope: No such file or directory\n"),
+            (b"tmp/../nope\n", b"-bash: tmp/../nope: No such file or directory\n"),
+            (b".nope\n", b"-bash: .nope: command not found\n"),
+        ):
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line)
+                self.assertEqual(self.tr.value(), expected + PROMPT)
+
+    def test_run_existing_relative_path_command(self) -> None:
+        # A name with a slash in it is run from where it points, not looked
+        # up in PATH: bash runs bin/id from /usr, and refuses a file that is
+        # not executable.
+        ROOT_ID = b"uid=0(root) gid=0(root) groups=0(root)\n"
+        for line, expected, prompt in (
+            (b"cd /usr; bin/id\n", ROOT_ID, b"root@unitTest:/usr# "),
+            (b"cd /; usr/bin/id\n", ROOT_ID, b"root@unitTest:/# "),
+            (
+                b"cd /; etc/passwd; echo $?\n",
+                b"-bash: etc/passwd: Permission denied\n126\n",
+                b"root@unitTest:/# ",
+            ),
+        ):
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line)
+                self.assertEqual(self.tr.value(), expected + prompt)
+
+    def test_run_relative_directory_as_command(self) -> None:
+        self.proto.lineReceived(b"cd /; usr/bin\n")
+        self.assertEqual(
+            self.tr.value(), b"-bash: usr/bin: Is a directory\nroot@unitTest:/# "
+        )
+
     def test_chattr_command(self) -> None:
         self.proto.lineReceived(b"chattr\n")
         self.assertEqual(
@@ -175,7 +214,7 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
         self.proto.lineReceived(b"set\n")
         self.assertEqual(
             self.tr.value(),
-            b"COLUMNS=80\nHOME=/root\nLINES=25\nLOGNAME=root\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nTMOUT=1800\nUSER=root\n"
+            b"COLUMNS=80\nHOME=/root\nLINES=25\nLOGNAME=root\nPATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nPWD=/root\nTMOUT=1800\nUSER=root\n"
             + PROMPT,
         )
 
@@ -190,6 +229,7 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
             b'declare -x HOME="/root"\n'
             b'declare -x LOGNAME="root"\n'
             b'declare -x PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"\n'
+            b'declare -x PWD="/root"\n'
             b'declare -x TMOUT="1800"\n'
             b'declare -x USER="root"\n' + PROMPT,
         )
@@ -199,9 +239,6 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
             b"umask",
             b"alias",
             b"jobs",
-            b"/bin/kill",
-            b"/bin/pkill",
-            b"/bin/killall",
             b"/bin/killall5",
             b"chown",
             b"chgrp",

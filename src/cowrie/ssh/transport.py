@@ -23,6 +23,7 @@ from typing import Any
 
 from twisted.conch.ssh import transport
 from twisted.conch.ssh.common import NS, getNS
+from twisted.conch.ssh.connection import MSG_CHANNEL_FAILURE, MSG_CHANNEL_OPEN
 from twisted.internet.protocol import connectionDone
 from twisted.logger import Logger
 from twisted.protocols.policies import ProtocolWrapper, TimeoutMixin
@@ -55,6 +56,9 @@ class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
     interactive_timeout: int = CowrieConfig.getint(
         "honeypot", "interactive_timeout", fallback=300
     )
+    # True once the client is logged in: from then on the timeout counts the
+    # time without traffic on a channel.
+    _logged_in: bool = False
     ourVersionString: bytes  # set by factory
     transport: Any
     outgoingCompression: Any
@@ -200,6 +204,12 @@ class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
             packet = self.getPacket()
 
     def dispatchMessage(self, messageNum: int, payload: bytes) -> None:
+        # A logged-in client that opens a channel, sends data on one or
+        # acknowledges output is at work: start the interactive timeout anew,
+        # so that it ends idle connections and not a long session or a slow
+        # upload. Keepalive requests are not channel messages and do not count.
+        if self._logged_in and MSG_CHANNEL_OPEN <= messageNum <= MSG_CHANNEL_FAILURE:
+            self.resetTimeout()
         try:
             transport.SSHServerTransport.dispatchMessage(self, messageNum, payload)
         except struct.error:
@@ -282,8 +292,9 @@ class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
 
     def timeoutConnection(self) -> None:
         """
-        Make sure all sessions time out eventually.
-        Timeout is reset when authentication succeeds.
+        Make sure all sessions time out eventually: before the login after
+        authentication_timeout, after it once no channel has seen traffic
+        for interactive_timeout.
         """
         self._log.info("Timeout reached in HoneyPotSSHTransport")
         self.transport.loseConnection()
@@ -294,6 +305,7 @@ class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
         """
         # Reset timeout. Not everyone opens shell so need timeout at transport level
         if service.name == b"ssh-connection":
+            self._logged_in = True
             self.setTimeout(self.interactive_timeout)
 
         # when auth is successful we enable compression

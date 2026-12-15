@@ -22,6 +22,7 @@ from cowrie.shell.bashparse import (
     ForClause,
     FunctionDef,
     IfClause,
+    Negation,
     Pipeline,
     Subshell,
     SyntaxError_,
@@ -50,6 +51,10 @@ class FakeContext:
         self.substitutions.append(source)
         # Echo back a marker so tests can assert the captured source text.
         return succeed(f"<{source.strip()}>")
+
+    def expand_tilde(self, prefix: str) -> str | None:
+        homes = {"": self.env.get("HOME", "/root"), "+": "/cwd", "root": "/root"}
+        return homes.get(prefix)
 
 
 def evaluate_now(parser: BashParser, statement: Command) -> list[str]:
@@ -118,6 +123,41 @@ class BashParseVariableTests(unittest.TestCase):
 
     def test_bare_variable_expands(self) -> None:
         self.assertEqual(self._tokens("echo $LOGNAME"), ["echo", "root"])
+
+    def test_tilde_prefix_at_word_start(self) -> None:
+        self.assertEqual(
+            self._tokens("echo ~ ~/x ~root/a ~+ ~nosuch a~ ~\"/x\" '~' \\~"),
+            [
+                "echo",
+                "/root",
+                "/root/x",
+                "/root/a",
+                "/cwd",
+                "~nosuch",
+                "a~",
+                "~/x",
+                "~",
+                "~",
+            ],
+        )
+
+    def test_tilde_prefix_ends_at_a_colon(self) -> None:
+        self.assertEqual(
+            self._tokens("echo ~: ~:/x ~root:x ~nosuch:x ~/a:~ a:~"),
+            ["echo", "/root:", "/root:/x", "/root:x", "~nosuch:x", "/root/a:~", "a:~"],
+        )
+
+    def test_tilde_result_is_not_split(self) -> None:
+        self.ctx.env["HOME"] = "/home/a b"
+        self.assertEqual(self._tokens("echo ~/x"), ["echo", "/home/a b/x"])
+
+    def test_tilde_in_assignment_value(self) -> None:
+        # After the "=" and after each ":" of a NAME=value word, also as an
+        # argument (bash outside POSIX mode); not after a second "=".
+        self.assertEqual(
+            self._tokens("x=~/a:~root:b~ echo a=~ x=a=~ --opt=~ b:~"),
+            ["x=/root/a:/root:b~", "echo", "a=/root", "x=a=~", "--opt=~", "b:~"],
+        )
 
     def test_braced_variable_expands(self) -> None:
         self.assertEqual(self._tokens("echo ${LOGNAME}"), ["echo", "root"])
@@ -395,6 +435,20 @@ class BashParseStatementTests(unittest.TestCase):
 
     def test_pipe_without_stage_is_syntax_error(self) -> None:
         for line, token in (("| cat", "|"), ("echo a | | cat", "|"), ("echo a |", "")):
+            with self.subTest(line=line):
+                node = self.parser.parse(line)[0]
+                assert isinstance(node, SyntaxError_)
+                self.assertEqual(node.token, token)
+
+    def test_pipe_before_a_list_operator_is_syntax_error(self) -> None:
+        # The token bash 5.3 names for each line.
+        for line, token in (
+            ("echo a | ; cat", ";"),
+            ("echo a | && cat", "&&"),
+            ("echo a | || cat", "||"),
+            ("echo a | & cat", "&"),
+            ("echo a | &", "&"),
+        ):
             with self.subTest(line=line):
                 node = self.parser.parse(line)[0]
                 assert isinstance(node, SyntaxError_)
@@ -855,6 +909,11 @@ class BashParseIncompleteTests(unittest.TestCase):
             "echo a \\\nb",
             "cat <<< word",
             "echo $((1+2))",
+            # A "<<" inside $((...)) is a left shift, not a heredoc operator.
+            "echo $((1<<3))",
+            'echo "$((1<<3))"',
+            "echo $(( (1<<3) + 1 ))",
+            "echo $(( $((1<<2)) << 1 ))",
         ):
             with self.subTest(text=text):
                 statements = self.parser.parse(text)
@@ -889,6 +948,83 @@ class RedirectionOperatorLexingTests(unittest.TestCase):
         self.assertEqual(self._operators("cat <<<w"), ["<<<"])
         self.assertEqual(self._operators("cat 2<f 3<<<w >>o"), ["2<", "3<<<", ">>"])
         self.assertEqual(self._operators("cat 2>&1 <f"), ["2>&", "<"])
+
+
+class BashParseNegationTests(unittest.TestCase):
+    """``! pipeline``: the reserved word ``!`` at the start of a statement."""
+
+    def setUp(self) -> None:
+        self.parser = BashParser(FakeContext())
+
+    def test_negated_simple_command(self) -> None:
+        statements = self.parser.parse("! false")
+        self.assertEqual(len(statements), 1)
+        node = statements[0]
+        assert isinstance(node, Negation)
+        self.assertIsNone(node.op)
+        assert isinstance(node.statement, Command)
+        self.assertIsNone(node.statement.op)
+        self.assertEqual(evaluate_now(self.parser, node.statement), ["false"])
+
+    def test_negation_covers_the_whole_pipeline(self) -> None:
+        node = self.parser.parse("! echo a | grep -q b")[0]
+        assert isinstance(node, Negation)
+        assert isinstance(node.statement, Pipeline)
+        self.assertEqual(len(node.statement.stages), 2)
+
+    def test_negation_carries_the_join_operator(self) -> None:
+        statements = self.parser.parse("true && ! false || echo x")
+        self.assertEqual(len(statements), 3)
+        node = statements[1]
+        assert isinstance(node, Negation)
+        self.assertEqual(node.op, "&&")
+        assert isinstance(node.statement, Command)
+        self.assertIsNone(node.statement.op)
+
+    def test_negated_compound_command(self) -> None:
+        node = self.parser.parse("! { false; }")[0]
+        assert isinstance(node, Negation)
+        self.assertIsInstance(node.statement, BraceGroup)
+        node = self.parser.parse("if ! false; then :; fi")[0]
+        assert isinstance(node, IfClause)
+        self.assertIsInstance(node.branches[0][0][0], Negation)
+
+    def test_double_negation_nests(self) -> None:
+        node = self.parser.parse("! ! false")[0]
+        assert isinstance(node, Negation)
+        assert isinstance(node.statement, Negation)
+        self.assertIsInstance(node.statement.statement, Command)
+
+    def test_bare_bang_negates_an_empty_command(self) -> None:
+        for line in ("!", "!; echo x", "!\necho x"):
+            with self.subTest(line=line):
+                node = self.parser.parse(line)[0]
+                assert isinstance(node, Negation)
+                self.assertIsNone(node.statement)
+
+    def test_bang_is_only_reserved_as_a_word_of_its_own(self) -> None:
+        for line in ("!false", "'!' false", "\\! false", "echo !"):
+            with self.subTest(line=line):
+                self.assertIsInstance(self.parser.parse(line)[0], Command)
+
+    def test_operator_or_closer_after_bang_is_a_syntax_error(self) -> None:
+        for line, token in (
+            ("! && true", "&&"),
+            ("! || true", "||"),
+            ("! | true", "|"),
+            ("! fi", "fi"),
+        ):
+            with self.subTest(line=line):
+                statements = self.parser.parse(line)
+                error = statements[-1]
+                assert isinstance(error, SyntaxError_)
+                self.assertEqual(error.token, token)
+
+    def test_incomplete_compound_after_bang_reads_on(self) -> None:
+        statements = self.parser.parse("! if true")
+        error = statements[-1]
+        assert isinstance(error, SyntaxError_)
+        self.assertTrue(error.incomplete)
 
 
 if __name__ == "__main__":

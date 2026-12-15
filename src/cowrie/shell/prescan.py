@@ -27,6 +27,7 @@ the cross-references in the code): where the two disagree, a line could be
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 # Frames of the context stack, named by the character that closes each
@@ -43,6 +44,22 @@ _BRACE = "}"
 _DELIMITER_END = " \t\r\n;|&<>()"
 # After one of these a "#" starts a comment and a digit run can be an fd.
 _WORD_BREAK = " \t\r\n;|&<>()"
+
+
+def _balanced(depth: int) -> str:
+    """A regex for text whose parentheses balance, nested up to ``depth``."""
+    group = r"\((?:[^()])*\)"
+    for _ in range(depth - 1):
+        group = r"\((?:[^()]|" + group + r")*\)"
+    return r"(?:[^()]|" + group + r")*"
+
+
+# The text between "$((" and "))": balanced parentheses up to three deep,
+# which also holds a nested $((...)) or $(...). The grammar builds its ARITH
+# terminal from this same pattern, so the two agree on which "$((" is
+# arithmetic.
+ARITH_BODY = _balanced(3)
+_ARITH = re.compile(r"\$\(\(" + ARITH_BODY + r"\)\)")
 
 
 @dataclass
@@ -183,6 +200,20 @@ class _Scanner:
         if self.pending:
             self._collect_bodies()
 
+    def _arithmetic(self) -> bool:
+        """At a ``$((``: step over the whole expansion when a ``))`` closes
+        it. The body is an arithmetic expression, so a ``<<`` in it is a left
+        shift and not the here-document operator. A ``$((`` that no ``))``
+        closes, such as ``$((echo a); (echo b))``, is a substitution of a
+        subshell and is left to the caller. Grammar: ARITH, which CMDSUB_OPEN
+        excludes by the same rule."""
+        match = _ARITH.match(self.text, self.i)
+        if match is None:
+            return False
+        self.line += match.group().count("\n")
+        self.i = match.end()
+        return True
+
     def _in_literal(self) -> None:
         """Inside single quotes, backticks or ``${...}``: only the closer
         ends the frame. Grammar: SQ: /'[^']*'/, BQ_LITERAL: /[^`]+/ and
@@ -203,6 +234,8 @@ class _Scanner:
             self.i += 2 if text[self.i + 1 : self.i + 2] in ("$", "`", '"', "\\") else 1
             return
         if c == "$" and text.startswith("$(", self.i):
+            if text.startswith("$((", self.i) and self._arithmetic():
+                return
             self.stack.append((_CMDSUB, self.line))
             self.i += 2
             return
@@ -259,6 +292,9 @@ class _Scanner:
             self.stack.append((c, self.line))
             self.word_start = False
         elif c == "$" and text.startswith("$(", i):
+            if text.startswith("$((", i) and self._arithmetic():
+                self.word_start = False
+                return
             self.stack.append((_CMDSUB, self.line))
             self.i += 2
             self.word_start = False

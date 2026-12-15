@@ -64,9 +64,15 @@ class _HeadTail(HoneyPotCommand):
     mode: str = "lines"
     sign: str = ""
     count: int = 10
+    header_written: bool = False
 
     def select(self, data: bytes) -> bytes:
         raise NotImplementedError
+
+    def selects_nothing(self) -> bool:
+        """Whether the count rules out any output, so that no input is
+        opened and no header or error is printed."""
+        return False
 
     def start(self) -> None:
         args = list(self.args)
@@ -88,8 +94,13 @@ class _HeadTail(HoneyPotCommand):
             self.exit()
             return
 
+        headers = len(files) > 1
         for opt, value in optlist:
-            if opt in ("-n", "--lines", "-c", "--bytes"):
+            if opt in ("-q", "--quiet", "--silent"):
+                headers = False
+            elif opt in ("-v", "--verbose"):
+                headers = True
+            elif opt in ("-n", "--lines", "-c", "--bytes"):
                 mode = "lines" if opt in ("-n", "--lines") else "bytes"
                 parsed = _parse_count(value)
                 if parsed is None:
@@ -102,22 +113,41 @@ class _HeadTail(HoneyPotCommand):
                 self.mode = mode
                 self.sign, self.count = parsed
 
+        # A tail that follows its files opens them whatever the count.
+        follows = any(opt in ("-f", "-F", "--follow") for opt, _ in optlist)
+        if self.selects_nothing() and not follows:
+            self.exit()
+            return
+
         if files:
-            for index, name in enumerate(files):
-                if len(files) > 1:
-                    prefix = "\n" if index else ""
-                    self.write(f"{prefix}==> {name} <==\n")
-                self.write_file(name)
+            for name in files:
+                self.write_file(name, headers)
         elif self.input_data is not None:
+            if headers:
+                self.write_header("standard input")
             self.writeBytes(self.select(self.input_data))
         else:
             # Reading the terminal: wait for its end of input.
             return
         self.exit()
 
-    def write_file(self, name: str) -> None:
+    def write_header(self, name: str) -> None:
+        prefix = "\n" if self.header_written else ""
+        self.write(f"{prefix}==> {name} <==\n")
+        self.header_written = True
+
+    def write_file(self, name: str, headers: bool) -> None:
+        if name == "-":
+            if headers:
+                self.write_header("standard input")
+            data = self.input_data or b""
+            self.input_data = b""
+            self.writeBytes(self.select(data))
+            return
         path = self.fs.resolve_path(name, self.cwd)
         if self.fs.isdir(path):
+            if headers:
+                self.write_header(name)
             self.errorWrite(f"{self.name}: error reading '{name}': Is a directory\n")
             self.exit_code = 1
             return
@@ -130,6 +160,8 @@ class _HeadTail(HoneyPotCommand):
             )
             self.exit_code = 1
             return
+        if headers:
+            self.write_header(name)
         self.writeBytes(self.select(contents))
 
     def lineReceived(self, line: str) -> None:
@@ -150,6 +182,10 @@ class Command_tail(_HeadTail):
     """
 
     name = "tail"
+
+    def selects_nothing(self) -> bool:
+        # GNU tail exits at once for the last 0 lines or bytes.
+        return self.count == 0 and self.sign != "+"
 
     def select(self, data: bytes) -> bytes:
         if self.mode == "bytes":
