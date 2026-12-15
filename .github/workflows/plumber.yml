@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 Thibaud-Vdb
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+---
+name: Plumber
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches:
+      - main
+
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  plumber:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Plumber reads the workflow states and one run log to check the token scopes.
+      actions: read
+      # Upload the findings to code scanning.
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: getplumber/plumber@35d38449efa72a2192dc82fb9ff1fff9b169fd17  # v0.7.37
+        with:
+          # Fails the check under 85 of 100 points.
+          min-points: 85
+          # Pull requests from forks get a read-only token, which cannot upload.
+          upload-sarif: ${{ github.event.pull_request.head.repo.fork != true }}
