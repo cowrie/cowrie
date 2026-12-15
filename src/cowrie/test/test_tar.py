@@ -31,6 +31,7 @@ class TarTests(unittest.TestCase):
         self.tr.clear()
         self.tmpdir = tempfile.mkdtemp()
         self.tarpath = os.path.join(self.tmpdir, "payload.tar")
+        self.prompt = b"root@unitTest:~# "
 
     def tearDown(self) -> None:
         self.proto.connectionLost()
@@ -107,9 +108,9 @@ class TarTests(unittest.TestCase):
         self.assertIn(b"rc=0", self.tr.value())
         self.assertTrue(self.proto.fs.isdir("/root/a/b/c"))
 
-    def test_existing_file_blocking_directory_reports_error_without_crashing(
-        self,
-    ) -> None:
+    def test_directory_entry_replaces_an_existing_file(self) -> None:
+        """GNU tar removes a file that stands where the archive has a
+        directory, and extracts into the directory."""
         self.proto.fs.mkfile("/root/blocker", 0, 0, 3, stat.S_IFREG | 0o644)
         self._register_tar(
             [
@@ -119,9 +120,41 @@ class TarTests(unittest.TestCase):
         )
         self.proto.lineReceived(b"tar xf payload.tar; echo rc=$?\n")
         out = self.tr.value()
-        self.assertIn(b"rc=2", out)
-        self.assertIn(b"tar: blocker: Cannot mkdir: File exists", out)
-        self.assertIn(b"tar: blocker/inside.txt: Cannot open: Not a directory", out)
+        self.assertNotIn(b"tar: ", out)
+        self.assertIn(b"rc=0", out)
+        self.assertTrue(self.proto.fs.isdir("/root/blocker"))
+        self.assertTrue(self.proto.fs.isfile("/root/blocker/inside.txt"))
+
+    def test_file_entry_replaces_an_empty_directory(self) -> None:
+        self.proto.fs.mkdir("/root/plain", 0, 0, 4096, stat.S_IFDIR | 0o755)
+        self._register_tar([("plain", tarfile.REGTYPE, 0o644, b"hi")])
+        self.proto.lineReceived(b"tar xf payload.tar; echo rc=$?\n")
+        self.assertIn(b"rc=0", self.tr.value())
+        self.assertTrue(self.proto.fs.isfile("/root/plain"))
+
+    def test_file_entry_over_a_non_empty_directory_fails(self) -> None:
+        self.proto.fs.mkdir("/root/plain", 0, 0, 4096, stat.S_IFDIR | 0o755)
+        self.proto.fs.mkfile("/root/plain/keep", 0, 0, 0, stat.S_IFREG | 0o644)
+        self._register_tar([("plain", tarfile.REGTYPE, 0o644, b"hi")])
+        self.proto.lineReceived(b"tar xf payload.tar; echo rc=$?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"tar: plain: Cannot open: File exists\n"
+            b"tar: Exiting with failure status due to previous errors\n"
+            b"rc=2\n" + self.prompt,
+        )
+        self.assertTrue(self.proto.fs.isfile("/root/plain/keep"))
+
+    def test_file_under_an_existing_file_fails(self) -> None:
+        self.proto.fs.mkfile("/root/blocker", 0, 0, 3, stat.S_IFREG | 0o644)
+        self._register_tar([("blocker/inside.txt", tarfile.REGTYPE, 0o644, b"x")])
+        self.proto.lineReceived(b"tar xf payload.tar; echo rc=$?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"tar: blocker/inside.txt: Cannot open: Not a directory\n"
+            b"tar: Exiting with failure status due to previous errors\n"
+            b"rc=2\n" + self.prompt,
+        )
         self.assertTrue(self.proto.fs.isfile("/root/blocker"))
 
     def test_truncated_compressed_archive_does_not_crash(self) -> None:
