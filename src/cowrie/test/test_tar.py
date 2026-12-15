@@ -157,24 +157,33 @@ class TarTests(unittest.TestCase):
         )
         self.assertTrue(self.proto.fs.isfile("/root/blocker"))
 
-    def test_truncated_compressed_archive_does_not_crash(self) -> None:
+    def test_gzip_archive_truncated_after_a_member(self) -> None:
+        """The members before the cut are extracted; then tar reports the
+        early end the way GNU tar and gzip do."""
         with tarfile.open(self.tarpath, "w:gz") as tf:
-            ti = tarfile.TarInfo("hello.txt")
-            data = b"hello world" * 100
-            ti.size = len(data)
-            tf.addfile(ti, io.BytesIO(data))
+            for name in ("first", "second"):
+                data = os.urandom(100_000)
+                ti = tarfile.TarInfo(name)
+                ti.size = len(data)
+                tf.addfile(ti, io.BytesIO(data))
         with open(self.tarpath, "rb") as fp:
             raw = fp.read()
         with open(self.tarpath, "wb") as fp:
-            fp.write(raw[: len(raw) // 2])
+            fp.write(raw[: int(len(raw) * 0.75)])
         self.proto.fs.mkfile("/root/payload.tar", 0, 0, 0, stat.S_IFREG | 0o644)
         self.proto.fs.update_realfile(
             self.proto.fs.getfile("/root/payload.tar"), self.tarpath
         )
         self.proto.lineReceived(b"tar xzf payload.tar; echo rc=$?\n")
-        out = self.tr.value()
-        self.assertIn(b"tar: this does not look like a tar archive", out)
-        self.assertIn(b"rc=2", out)
+        self.assertEqual(
+            self.tr.value(),
+            b"\ngzip: stdin: unexpected end of file\n"
+            b"tar: Unexpected EOF in archive\n"
+            b"tar: Unexpected EOF in archive\n"
+            b"tar: Error is not recoverable: exiting now\n"
+            b"rc=2\n" + self.prompt,
+        )
+        self.assertTrue(self.proto.fs.isfile("/root/first"))
 
     def test_archive_file_handle_is_closed_after_extraction(self) -> None:
         self._register_tar([("ok.txt", tarfile.REGTYPE, 0o644, b"ok")])

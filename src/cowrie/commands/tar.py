@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gzip
 import posixpath
 import stat
 import tarfile
@@ -90,6 +91,16 @@ class Command_tar(HoneyPotCommand):
         self.errorWrite("tar: error exit delayed from previous errors\n")
         self.exit_code = 2
 
+    def _unexpected_eof(self, gzipped: bool) -> None:
+        """Report an archive that ends partway, as GNU tar does: with gzip's
+        complaint first when gzip was reading it, and exit status 2."""
+        if gzipped:
+            self.errorWrite("\ngzip: stdin: unexpected end of file\n")
+            self.errorWrite("tar: Unexpected EOF in archive\n")
+        self.errorWrite("tar: Unexpected EOF in archive\n")
+        self.errorWrite("tar: Error is not recoverable: exiting now\n")
+        self.exit_code = 2
+
     def call(self) -> None:
         if len(self.args) < 2:
             self.errorWrite("tar: You must specify one of the `-Acdtrux' options\n")
@@ -137,7 +148,10 @@ class Command_tar(HoneyPotCommand):
                     if not extract or not len(dest):
                         continue
                     self._extract_entry(f, dest)
-            except (tarfile.TarError, EOFError, OSError):
+            except EOFError:
+                self._unexpected_eof(isinstance(t.fileobj, gzip.GzipFile))
+                return
+            except (tarfile.TarError, OSError):
                 self._invalid_archive()
                 return
         if self.exit_code:
