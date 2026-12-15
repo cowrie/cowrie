@@ -13,6 +13,8 @@ import stat
 import tarfile
 import tempfile
 import unittest
+from typing import Any
+from unittest.mock import patch
 
 from cowrie.shell import fs
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
@@ -186,7 +188,17 @@ class TarTests(unittest.TestCase):
         self.assertTrue(self.proto.fs.isfile("/root/first"))
 
     def test_archive_file_handle_is_closed_after_extraction(self) -> None:
+        opened: list[tarfile.TarFile] = []
+        real_open = tarfile.open
+
+        def recording_open(*args: Any, **kwargs: Any) -> tarfile.TarFile:
+            archive = real_open(*args, **kwargs)
+            opened.append(archive)
+            return archive
+
         self._register_tar([("ok.txt", tarfile.REGTYPE, 0o644, b"ok")])
-        self.proto.lineReceived(b"tar xf payload.tar\n")
-        os.remove(self.tarpath)
-        self.assertFalse(os.path.exists(self.tarpath))
+        with patch.object(tarfile, "open", recording_open):
+            self.proto.lineReceived(b"tar xf payload.tar\n")
+        self.assertEqual(len(opened), 1)
+        # TarFile.closed exists at run time; the type stubs leave it out.
+        self.assertTrue(opened[0].closed)  # type: ignore[attr-defined]
