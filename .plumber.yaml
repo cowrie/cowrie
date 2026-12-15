@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 Thibaud-Vdb
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+---
+# Plumber starts from its built-in default configuration and applies only
+# what is written below.
+extends: plumber:default
+
+github:
+  controls:
+    # The release tags have no ruleset yet, which only a repository admin can
+    # add (Settings, Rules, Rulesets, New tag ruleset, all tags). Delete these
+    # two lines once one exists: https://getplumber.io/docs/cli/issues/ISSUE-510
+    tagMustBeProtected:
+      enabled: false
