@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from twisted.logger import Logger
 
 from cowrie.core.config import CowrieConfig
+from cowrie.core.sendlimit import MAX_ACTIVE, SendLimit
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -62,6 +63,9 @@ class Output(metaclass=abc.ABCMeta):
     # own (virustotal, reversedns, ...), set by the application container.
     dispatcher: EventDispatcher | None = None
 
+    # Sends send_limited() runs at once for this plugin.
+    max_active_sends: int = MAX_ACTIVE
+
     def __init__(self) -> None:
         self.sensor: str = CowrieConfig.get(
             "honeypot", "sensor_name", fallback=socket.gethostname()
@@ -81,11 +85,11 @@ class Output(metaclass=abc.ABCMeta):
         """Start ``send`` within the plugin's SendLimit (see
         cowrie.core.sendlimit), for plugins that send each event to a
         remote service."""
-        from cowrie.core.sendlimit import SendLimit
-
         limit = self.__dict__.get("_send_limit")
         if limit is None:
-            limit = self._send_limit = SendLimit(type(self).__module__)
+            limit = self._send_limit = SendLimit(
+                type(self).__module__, max_active=self.max_active_sends
+            )
         limit.submit(send)
 
     def dispatch(self, **event: Any) -> None:

@@ -281,8 +281,25 @@ class PluginLimitTests(OwnClockTestCase):
             for i in range(BURST):
                 out.write(_event(i))
         out.sc.chat_postMessage.assert_not_called()
-        self.assertEqual(in_thread.call_count, MAX_ACTIVE)
+        self.assertEqual(in_thread.call_count, 1)
         self.assertIs(in_thread.call_args.args[0], out.sc.chat_postMessage)
+
+    def test_slack_posts_one_at_a_time(self) -> None:
+        """Each post holds a thread of the reactor's pool, which DNS lookups
+        and other plugins share, and Slack limits how fast one may post."""
+        out = _make(slack)
+        out.sc = Mock()
+        out.slack_channel = "#c"
+        out.simplified = True
+        out.show_timestamp = False
+        out.verbose = True
+        with patch(
+            "twisted.internet.threads.deferToThread",
+            side_effect=lambda *a, **k: _pending(),
+        ) as in_thread:
+            for i in range(3):
+                out.write(_event(i))
+        self.assertEqual(in_thread.call_count, 1)
 
     def test_discord_queue(self) -> None:
         out = discord.Output()
