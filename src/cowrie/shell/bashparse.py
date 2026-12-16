@@ -49,9 +49,10 @@ Known deviations from standard bash (none are emulated yet):
 * Of the parameter expansion operators, the length (``${#x}``), the prefix
   and suffix removals (``${x#p}``, ``${x##p}``, ``${x%p}``, ``${x%%p}``) and
   the default and alternate values (``${x:-w}``, ``${x-w}``, ``${x:+w}``,
-  ``${x+w}``) are emulated, each with a literal operand: one holding a quote,
-  a backslash or another expansion is a syntax error, as are the remaining
-  operators (``${x:=w}``, ``${x:?w}``, ``${x/a/b}``, ``${x:1:2}`` ...).
+  ``${x+w}``) and the pattern substitutions (``${x/a/b}``, ``${x//a/b}``,
+  ``${x/#a/b}``, ``${x/%a/b}``) are emulated, each with a literal operand: one
+  holding a quote, a backslash or another expansion is a syntax error, as are
+  the remaining operators (``${x:=w}``, ``${x:?w}``, ``${x:1:2}`` ...).
 * Arithmetic expansion (``$((...))``, see ``arithmetic``) has no assignment,
   increment or comma operators, and nests parentheses at most three deep.
   A rejected expression fails only its own statement, where bash also
@@ -104,7 +105,7 @@ from lark.exceptions import LarkError, UnexpectedCharacters, UnexpectedEOF
 from twisted.logger import Logger
 
 from cowrie.core.config import CowrieConfig
-from cowrie.shell import arithmetic
+from cowrie.shell import arithmetic, matching
 from cowrie.shell.parser import Field, HereDocBody
 from cowrie.shell.prescan import ARITH_BODY, HereDoc, ScanResult, scan
 
@@ -207,12 +208,13 @@ dollar_brace: "${" BRACE_NAME "}"
 BRACE_NAME: /[_a-zA-Z0-9]+|[?@$#!*]/
 
 // A parameter expansion with an operator: the length "${#x}", or a name, an
-// operator and a literal operand ("${x##*/}", "${x%% *}", "${1:-default}").
+// operator and a literal operand ("${x##*/}", "${x%% *}", "${1:-default}",
+// "${PATH//:/ }").
 // One token, so the operand may hold spaces and "#"; it ends at the first
 // "}". An operator always follows the name, which a dollar_brace never has,
 // so a "${...}" has one reading.
 param_op: PARAM_OP
-PARAM_OP: /\$\{(?:#[_a-zA-Z0-9]+|[_a-zA-Z0-9]+(?:##?|%%?|:?[-+])[^}$`'"\\]*)\}/
+PARAM_OP: /\$\{(?:#[_a-zA-Z0-9]+|[_a-zA-Z0-9]+(?:##?|%%?|:?[-+]|\/\/?)[^}$`'"\\]*)\}/
 
 dollar_var: DOLLAR_NAME | DOLLAR_SPECIAL
 DOLLAR_NAME: /\$[_a-zA-Z0-9]+/
@@ -662,7 +664,60 @@ _UNQUOTED_EXPANSIONS = frozenset(
 )
 # A PARAM_OP token apart from its "${" and "}": the name, the operator and
 # the operand (the length form "${#x}" is handled before this is used).
-_PARAM_OP = re.compile(r"([_a-zA-Z0-9]+)(##?|%%?|:?[-+])(.*)", re.DOTALL)
+_PARAM_OP = re.compile(r"(\w+)(##?|%%?|:?[-+]|//?)(.*)", re.DOTALL | re.ASCII)
+
+
+# The parts of a glob pattern that are not literal text: "*", "?" and a
+# bracket expression, which may hold classes such as "[:digit:]".
+_GLOB_PART = re.compile(
+    r"\*+|\?|\[(?P<negated>[!^]?)(?P<set>(?:\[:[a-z]+:\]|.)(?:\[:[a-z]+:\]|[^\]])*)\]",
+    re.DOTALL,
+)
+_WILDCARD = re.compile(r"\*+|\?")
+# The characters of a bracket expression that mean something else in a regular
+# expression's. The "[" of a class such as "[:digit:]" means the same in both.
+_SET_SPECIAL = re.compile(r"[\\^&~|]|\[(?!:[a-z]+:\])")
+
+
+def _glob_regex(pattern: str) -> str:
+    """A glob pattern as a regular expression that matches the same text. A
+    greedy ``*`` makes each match the longest there is, as bash wants it."""
+    out: list[str] = []
+    literal = 0
+    # A "[" with no "]" after it is literal. Looking for its "]" from every
+    # such "[" would take time quadratic in the length of the pattern.
+    closed = pattern.rfind("]") + 1
+    for part in (
+        *_GLOB_PART.finditer(pattern, 0, closed),
+        *_WILDCARD.finditer(pattern, closed),
+    ):
+        out.append(re.escape(pattern[literal : part.start()]))
+        literal = part.end()
+        if part[0][0] == "*":
+            out.append(".*")
+        elif part[0] == "?":
+            out.append(".")
+        else:
+            negated = "^" if part["negated"] else ""
+            members = _SET_SPECIAL.sub(r"\\\g<0>", part["set"])
+            # A "]" that comes first is a member of the set.
+            if members.startswith("]"):
+                members = "\\" + members
+            out.append(f"[{negated}{members}]")
+    out.append(re.escape(pattern[literal:]))
+    return "".join(out)
+
+
+def _split_literal(value: str, every: bool, anchor: str, pattern: str) -> list[str]:
+    """``value`` cut where the text ``pattern`` is, as ``${x/a/b}`` replaces
+    it (see :meth:`BashParser._substitute`)."""
+    if anchor == "#":
+        return ["", value[len(pattern) :]] if value.startswith(pattern) else [value]
+    if anchor == "%":
+        if not value.endswith(pattern):
+            return [value]
+        return [value[: len(value) - len(pattern)], ""]
+    return value.split(pattern, -1 if every else 1)
 
 
 class _Cursor:
@@ -696,6 +751,9 @@ class BashParser:
         self._line_offset = 0
         self._line_gaps: list[tuple[int, int]] = []
         self._heredocs: dict[int, HereDoc] = {}
+        # What the pattern substitutions of the command being expanded may
+        # spend on matching.
+        self._matching = matching.MatchBudget()
 
     # -- public API ---------------------------------------------------------
 
@@ -1453,6 +1511,7 @@ class BashParser:
         here-string's word with a newline appended, become a
         :class:`HereDocBody` token carrying the fd it feeds.
         """
+        self._matching = matching.MatchBudget()
         tokens: list[str] = []
         leading = True  # still in the NAME=value words before the command
         declaration = False
@@ -1676,7 +1735,7 @@ class BashParser:
         if node.data == "dollar_var" or node.data == "dollar_brace":
             return self._charge(self._expand_embedded(node))
         if node.data == "param_op":
-            return self._charge(self._expand_param_op(node))
+            return self._expand_param_op(node)
         if node.data == "arith":
             return self._charge(await self._eval_arith(node))
         if node.data == "cmdsub":
@@ -1789,10 +1848,13 @@ class BashParser:
         shortest / longest suffix; the operand is a pattern, matched like a
         ``case`` pattern. ``-`` gives the operand for an unset parameter and
         ``+`` for a set one; with a colon an empty value counts as unset.
+        ``/a/b`` replaces the first match of the pattern ``a`` with ``b``,
+        ``//a/b`` every match, ``/#a/b`` and ``/%a/b`` a match at the start or
+        the end; each match is the longest, and without ``/b`` it is removed.
         """
         body = self._leaf_value(node)[2:-1]
         if body.startswith("#"):
-            return str(len(self.context.get_variable(body[1:]) or ""))
+            return self._charge(str(len(self.context.get_variable(body[1:]) or "")))
         match = _PARAM_OP.fullmatch(body)
         assert match is not None
         name, operator, operand = match.groups()
@@ -1800,18 +1862,89 @@ class BashParser:
         if operator[-1] in "-+":
             is_set = bool(value) if operator[0] == ":" else value is not None
             if operator[-1] == "-":
-                return (value or "") if is_set else operand
-            return operand if is_set else ""
+                return self._charge((value or "") if is_set else operand)
+            return self._charge(operand if is_set else "")
         value = value or ""
+        if operator[0] == "/":
+            return self._substitute(value, operator == "//", operand)
+        return self._charge(self._trim(value, operator, operand))
+
+    def _substitute(self, value: str, every: bool, operand: str) -> str:
+        """``${x/a/b}`` (``every`` for ``${x//a/b}``) on ``value``: replace the
+        longest match of the pattern ``a`` with ``b``, in which ``&`` stands
+        for the matched text, as bash 5.2 does. A ``#`` or ``%`` before the
+        pattern of a single replacement ties it to the start or the end.
+
+        The size of the result is charged before it is built, because a short
+        replacement can make it many times as long as the value."""
+        # A "/" that comes first belongs to the pattern: ${path////_}.
+        end = operand.find("/", 1)
+        pattern, replacement = (
+            (operand, "") if end < 0 else (operand[:end], operand[end + 1 :])
+        )
+        anchor = ""
+        if not every and pattern[:1] in ("#", "%"):
+            anchor, pattern = pattern[0], pattern[1:]
+        elif not pattern:
+            return self._charge(value)
+        if any(char in pattern for char in "*?["):
+            kept, matched = self._split_glob(value, every, anchor, pattern)
+        else:
+            kept = _split_literal(value, every, anchor, pattern)
+            matched = [pattern] * (len(kept) - 1)
+
+        references = replacement.count("&")
+        fixed = len(replacement) - references
+        self.context.charge_expansion(
+            sum(map(len, kept))
+            + fixed * len(matched)
+            + references * sum(map(len, matched))
+        )
+        out = [kept[0]]
+        for text, rest in zip(matched, kept[1:], strict=True):
+            out += (replacement.replace("&", text), rest)
+        return "".join(out)
+
+    def _split_glob(
+        self, value: str, every: bool, anchor: str, pattern: str
+    ) -> tuple[list[str], list[str]]:
+        """``value`` cut at the matches of a glob pattern, and the text of
+        each match. A pattern that is malformed or has used up the command's
+        matching time matches nothing more."""
+        source = f"(?s:{_glob_regex(pattern)})"
+        if anchor == "#":
+            source = rf"\A{source}"
+        elif anchor == "%":
+            source = rf"{source}\Z"
+        kept: list[str] = []
+        matched: list[str] = []
+        position = 0
+        with contextlib.suppress(matching.error):
+            for match in self._matching.compile(source).finditer(value):
+                # Only an empty value has an empty match.
+                if value and not match[0]:
+                    continue
+                kept.append(value[position : match.start()])
+                matched.append(match[0])
+                position = match.end()
+                if not every:
+                    break
+        kept.append(value[position:])
+        return kept, matched
+
+    @staticmethod
+    def _trim(value: str, operator: str, pattern: str) -> str:
+        """``value`` without the prefix (``#``, ``##``) or the suffix (``%``,
+        ``%%``) that matches ``pattern``, the shortest or the longest."""
         cuts = range(len(value) + 1)
         if operator[0] == "#":
             # Prefix: the shortest match is the first cut that matches.
             for cut in cuts if operator == "#" else reversed(cuts):
-                if fnmatch.fnmatchcase(value[:cut], operand):
+                if fnmatch.fnmatchcase(value[:cut], pattern):
                     return value[cut:]
             return value
         for cut in reversed(cuts) if operator == "%" else cuts:
-            if fnmatch.fnmatchcase(value[cut:], operand):
+            if fnmatch.fnmatchcase(value[cut:], pattern):
                 return value[:cut]
         return value
 
