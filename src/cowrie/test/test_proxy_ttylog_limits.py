@@ -62,14 +62,35 @@ class ProxyTTYLogLimitTests(unittest.TestCase):
         self._feed(channel, DEFAULT_LIMIT + 4 * len(CHUNK))
         self.assertLessEqual(self._log_size(), DEFAULT_LIMIT + 4096)
 
+    def test_no_log_when_space_is_short_at_the_start(self) -> None:
+        """As in the emulated shell, a session that starts with less than
+        ttylog_min_free available runs unrecorded."""
+        with (
+            mock.patch.object(ttylog.LimitedRecorder, "minFree", 1000),
+            mock.patch("shutil.disk_usage", return_value=MagicMock(free=999)),
+        ):
+            channel = Term("uuid", b"session", self.ssh, 1)
+            self._feed(channel, 2 * len(CHUNK))
+            channel.channel_closed()
+        self.assertEqual(os.listdir(self.ttylog_path), [])
+
+    def test_session_runs_when_the_log_cannot_be_opened(self) -> None:
+        with mock.patch.object(
+            ttylog, "ttylog_open", side_effect=PermissionError("denied")
+        ):
+            channel = ExecTerm("uuid", b"session", self.ssh, 1, b"id")
+        self._feed(channel, 2 * len(CHUNK))
+        channel.channel_closed()
+        self.assertEqual(os.listdir(self.ttylog_path), [])
+
 
 class LimitedRecorderTests(unittest.TestCase):
     def setUp(self) -> None:
         directory = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, directory)
         self.logfile = os.path.join(directory, "session.log")
-        ttylog.ttylog_open(self.logfile, 0.0)
         self.recorder = ttylog.LimitedRecorder(self.logfile, directory)
+        self.recorder.start(0.0)
         self.recorder.sizeLimit = 100
         self.recorder.minFree = 0
 

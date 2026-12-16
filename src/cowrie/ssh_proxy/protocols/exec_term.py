@@ -50,8 +50,8 @@ class ExecTerm(base_protocol.BaseProtocol):
                 self.transportId,
                 self.channelId,
             )
-            ttylog.ttylog_open(self.ttylogFile, self.startTime)
             self.recorder = ttylog.LimitedRecorder(self.ttylogFile, self.ttylogPath)
+            self.ttylogEnabled = self.recorder.start(self.startTime)
 
     def parse_packet(self, parent: str, data: bytes) -> None:
         if self.ttylogEnabled:

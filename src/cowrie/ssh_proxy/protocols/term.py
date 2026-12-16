@@ -47,8 +47,8 @@ class Term(base_protocol.BaseProtocol):
             self.ttylogFile = "{}/{}-{}-{}i.log".format(
                 self.ttylogPath, time.strftime("%Y%m%d-%H%M%S"), uuid, self.channelId
             )
-            ttylog.ttylog_open(self.ttylogFile, self.startTime)
             self.recorder = ttylog.LimitedRecorder(self.ttylogFile, self.ttylogPath)
+            self.ttylogEnabled = self.recorder.start(self.startTime)
 
     def channel_closed(self) -> None:
         if self.ttylogEnabled:

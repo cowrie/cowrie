@@ -109,7 +109,8 @@ class LimitedRecorder:
     ttylog_min_free. Once either is reached, or the disk refuses a write,
     nothing more is recorded for the session. The proxies record through
     this; the emulated shell enforces the same limits in
-    LoggingServerProtocol and also ends the session at the size limit."""
+    LoggingServerProtocol and also ends the session at the size limit.
+    Nothing is recorded until start() has opened the log."""
 
     sizeLimit: int = CowrieConfig.getint(
         "honeypot", "ttylog_limit_size", fallback=10485760
@@ -120,7 +121,29 @@ class LimitedRecorder:
         self.logfile = logfile
         self.directory = directory
         self.written = 0
+        self.recording = False
+
+    def start(self, stamp: float) -> bool:
+        """Open the log, unless its filesystem is short of space or refuses
+        the file; the session then runs unrecorded. Returns whether the log
+        is open."""
+        if not self.space_available():
+            _log.error(
+                "Not recording TTY log {ttylog}: free space below ttylog_min_free",
+                ttylog=self.logfile,
+            )
+            return False
+        try:
+            ttylog_open(self.logfile, stamp)
+        except OSError as e:
+            _log.error(
+                "Failed to open TTY log {ttylog}: {error}",
+                ttylog=self.logfile,
+                error=e,
+            )
+            return False
         self.recording = True
+        return True
 
     def space_available(self) -> bool:
         """Whether the log's filesystem has ttylog_min_free bytes free."""
