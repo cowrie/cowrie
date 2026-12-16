@@ -100,6 +100,8 @@ class ShellEchoCommandTests(unittest.TestCase):
         for command, expected in (
             (rb"echo -e '\0101\060'", b"A0\n"),
             (rb"echo -e '\01234'", b"S4\n"),
+            (rb"echo -e '\101'", b"\\101\n"),
+            (rb"echo -e '\1234'", b"\\1234\n"),
             (rb'echo -en "\\0177\\0105\\0114\\0106"', b"\x7fELF"),
             (rb"echo -ne '\x7f\x45\x4c\x46'", b"\x7fELF"),
             (rb"echo -e '\e[1m\E[0m'", b"\x1b[1m\x1b[0m\n"),
