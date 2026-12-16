@@ -90,6 +90,20 @@ class PrometheusLabelLimitTests(unittest.TestCase):
         labels = self._labels("outbound_total", events)
         self.assertLessEqual(len(labels), prometheus.MAX_LABEL_VALUES + 1)
 
+    def test_outbound_ports_of_one_long_host(self) -> None:
+        """The client chooses the host of a direct-tcpip request. A host
+        longer than a label must not hide the port from the bound."""
+        host = "h" * (prometheus.MAX_LABEL_LENGTH + 6)
+        events = [
+            {"eventid": "cowrie.direct-tcpip.request", "dst_ip": host, "dst_port": i}
+            for i in range(self.COUNT)
+        ]
+        labels = self._labels("outbound_total", events)
+        self.assertLessEqual(len(labels), prometheus.MAX_LABEL_VALUES + 1)
+        self.assertLessEqual(
+            max(len(dst) for dst, _ in labels), prometheus.MAX_LABEL_LENGTH
+        )
+
     def test_source_addresses(self) -> None:
         events = [
             {
