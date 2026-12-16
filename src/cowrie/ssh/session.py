@@ -18,7 +18,8 @@ from twisted.logger import Logger
 # Most output a session channel holds back for a client that does not open
 # its window: twice the window OpenSSH's client offers (2 MiB). A client
 # that never sends SSH_MSG_CHANNEL_WINDOW_ADJUST otherwise makes the
-# channel keep everything the shell writes, without limit.
+# channel keep everything the shell writes, without limit. Stdout and stderr
+# count together.
 MAX_PENDING_OUTPUT = 4 << 20
 
 
@@ -36,20 +37,47 @@ class HoneyPotSSHSession(session.SSHSession):
     def write(self, data: bytes) -> None:
         """
         Twisted keeps output beyond the client's window in self.buf until
-        the client opens the window. Keep at most MAX_PENDING_OUTPUT of it;
-        the rest is dropped and the drop is logged once.
+        the client opens the window. Keep at most MAX_PENDING_OUTPUT of it,
+        counted together with held stderr; the rest is dropped and the drop
+        is logged once.
         """
         if not self.buf:
             session.SSHSession.write(self, data)
-            if len(self.buf) > MAX_PENDING_OUTPUT:
-                self.buf = self.buf[:MAX_PENDING_OUTPUT]
+            excess = self._held() - MAX_PENDING_OUTPUT
+            if excess > 0:
+                self.buf = self.buf[:-excess]
                 self._drop_output()
             return
-        room = MAX_PENDING_OUTPUT - len(self.buf)
+        room = MAX_PENDING_OUTPUT - self._held()
         if room < len(data):
             self._drop_output()
         if room > 0:
             self.buf += data[:room]
+
+    def writeExtended(self, dataType: int, data: bytes) -> None:
+        """
+        Stderr of a session without a pty goes on the extended data stream,
+        which Twisted holds in self.extBuf when the window is closed. It
+        shares MAX_PENDING_OUTPUT with stdout.
+        """
+        if not self.extBuf:
+            session.SSHSession.writeExtended(self, dataType, data)
+            excess = self._held() - MAX_PENDING_OUTPUT
+            if excess > 0:
+                # Twisted keeps each entry as a [type, data] list and appends to
+                # its data in place; the stubs type it as a tuple.
+                self.extBuf[-1][1] = self.extBuf[-1][1][:-excess]  # type: ignore[index]
+                self._drop_output()
+            return
+        room = MAX_PENDING_OUTPUT - self._held()
+        if room < len(data):
+            self._drop_output()
+        if room > 0:
+            session.SSHSession.writeExtended(self, dataType, data[:room])
+
+    def _held(self) -> int:
+        """Output held back for the client, on stdout and stderr together."""
+        return len(self.buf) + sum(len(held) for _, held in self.extBuf)
 
     def _drop_output(self) -> None:
         if not self._output_dropped:
