@@ -231,10 +231,6 @@ class LeftoverArtifactTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.tmpdir), [stored])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class StoreByHashMemoryTests(unittest.TestCase):
     """Hashing a finished file must not hold the whole file in memory: its
     size is the sender's choice."""
@@ -270,3 +266,7 @@ class StoreByHashMemoryTests(unittest.TestCase):
         self.assertEqual(stored, os.path.join(self.tmpdir, shasum))
         self.assertFalse(duplicate)
         self.assertLess(peak, self.SIZE // 8)
+
+
+if __name__ == "__main__":
+    unittest.main()
