@@ -128,8 +128,8 @@ class TelnetHandler:
             self.ttylogFile = "{}/telnet-{}.log".format(
                 self.ttylogPath, time.strftime("%Y%m%d-%H%M%S")
             )
-            ttylog.ttylog_open(self.ttylogFile, self.startTime)
             self.recorder = ttylog.LimitedRecorder(self.ttylogFile, self.ttylogPath)
+            self.ttylogEnabled = self.recorder.start(self.startTime)
 
     @property
     def authStarted(self) -> bool:
