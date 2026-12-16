@@ -63,6 +63,14 @@ class ExecCommandDecodeTests(unittest.TestCase):
 
         self.assertEqual(proto.execcmd, "id�")
 
+    def test_exec_stdin_is_not_kept_on_the_protocol(self) -> None:
+        """Nothing reads raw exec stdin here. Keeping it, one byte per
+        keystroke, cost time quadratic in the size of an upload."""
+        proto = llm_protocol.HoneyPotExecProtocol(_avatar(), b"cat")
+        for byte in b"uploaded data":
+            proto.keystrokeReceived(bytes([byte]), None)
+        self.assertEqual(getattr(proto, "input_data", b""), b"")
+
     def test_non_utf8_interactive_line(self) -> None:
         """A typed line need not be valid UTF-8."""
         proto = llm_protocol.HoneyPotBaseProtocol(_avatar())
