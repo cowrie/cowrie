@@ -40,9 +40,9 @@ definitions.
 
 Known deviations from standard bash (none are emulated yet):
 
-* A list ended by ``&`` runs in a subshell like a background job, but to its
-  end before the next command starts; there is no job table (``jobs``,
-  ``fg``, ``wait`` for a job) and no "Done" notice.
+* A list ended by ``&`` runs as a background job, and the next command
+  starts at once; there is no job table (``jobs``, ``fg``, ``wait`` for a
+  job) and no "Done" notice.
 * Brace (``{a,b}`` / ``{1..3}``) and ANSI-C quoting (``$'...'``) are passed
   through literally. Tilde expansion is done (see :meth:`BashParser._tildes`),
   except for the directory stack forms ``~+N`` / ``~-N``.

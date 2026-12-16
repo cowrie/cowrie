@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import enum
 import fnmatch
+import inspect
 import posixpath
 import re
 import time
@@ -47,6 +48,7 @@ from cowrie.shell.bashparse import (
     WhileClause,
     max_heredoc_size,
 )
+from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.parser import CommandParser
 from cowrie.shell.pipe import (
     FD_CAPTURE,
@@ -108,6 +110,78 @@ class LoopSignal(enum.Enum):
 
     BREAK = "break"
     CONTINUE = "continue"
+
+
+class JobProtocol:
+    """The protocol as a background job ("a &") sees it.
+
+    A job has a cmdstack of its own, with the shell that started it at the
+    bottom: the job's commands neither receive the lines typed at the prompt
+    nor resume the foreground shell when they end, so the prompt is back at
+    once, as in bash. Everything else (terminal, process IDs, logging) is the
+    connection's. The job keeps the login and the filesystem it started
+    with, so it runs on after the client is gone, for as long as
+    :class:`~cowrie.shell.server.BackgroundJobs` lets it, and its end never
+    ends the session.
+    """
+
+    _OWN = frozenset({"_protocol", "cmdstack", "pp", "user", "fs"})
+
+    def __init__(self, protocol: Any, starter: HoneyPotShell) -> None:
+        # A job started inside a job belongs to the same connection.
+        base = getattr(protocol, "_protocol", protocol)
+        object.__setattr__(self, "_protocol", base)
+        object.__setattr__(self, "cmdstack", [starter])
+        object.__setattr__(self, "pp", None)
+        # The login as it is now: a Telnet login drops its server, which the
+        # job goes on using, when the client disconnects.
+        object.__setattr__(self, "user", copy.copy(protocol.user))
+        object.__setattr__(self, "fs", protocol.fs)
+
+    def __getattr__(self, name: str) -> Any:
+        # A method of the protocol runs against this job, so it uses the
+        # job's cmdstack; data is read from the connection.
+        attr = getattr(type(self._protocol), name, None)
+        if inspect.isfunction(attr):
+            return attr.__get__(self)
+        return getattr(self._protocol, name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name in self._OWN:
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._protocol, name, value)
+
+    def call_command(self, pp: Any, cmd: Any, *args: str) -> None:
+        """Start a command of the job. A job has no terminal of its own, so
+        the line editing of the prompt stays as it is."""
+        from cowrie.shell.protocol import HoneyPotBaseProtocol
+
+        HoneyPotBaseProtocol.call_command(self, pp, cmd, *args)  # type: ignore[arg-type]
+
+    def end_process(self, code: int) -> None:
+        """A job that ends ends no session."""
+
+    def end_over_limit(self, limit: str) -> None:
+        """The allowance a job used up is the connection's: the session ends,
+        and the job with it."""
+        self._protocol.end_over_limit(limit)
+        self.stop()
+
+    def stop(self) -> None:
+        """End the job, whatever it is doing. Its commands stop what they have
+        scheduled, as when a client disconnects; a download under way still
+        finishes and is stored."""
+        for item in self.cmdstack:
+            if isinstance(item, HoneyPotCommand):
+                item.connectionLost()
+        self.ended()
+
+    def ended(self) -> None:
+        """The job is over: let go of its shells and of the connection's
+        filesystem."""
+        self.cmdstack.clear()
+        self.user.server.jobs.discard(self)
 
 
 @dataclass
@@ -461,6 +535,7 @@ class HoneyPotShell:
         capture_buf: bytearray | None = None,
         stdin: bytes | None = None,
         inherits_stdin: bool = False,
+        protocol: Any = None,
     ) -> Deferred[HoneyPotShell]:
         """Run ``statements`` in a child shell, as a forked process would, and
         return a Deferred that fires with the finished child -- its status in
@@ -480,8 +555,9 @@ class HoneyPotShell:
         the parent's blocking read on the pipe. When every statement completes
         synchronously the Deferred has already fired by the time this returns.
         """
+        protocol = self.protocol if protocol is None else protocol
         shell = HoneyPotShell(
-            self.protocol, interactive=False, ppid=self.pid, comm=self.comm
+            protocol, interactive=False, ppid=self.pid, comm=self.comm
         )
         shell.shell_pid = self.shell_pid
         shell.fds = fds
@@ -490,7 +566,7 @@ class HoneyPotShell:
         shell.inherits_stdin = inherits_stdin
         done: Deferred[HoneyPotShell] = Deferred()
         shell.done = done
-        self.protocol.cmdstack.append(shell)
+        protocol.cmdstack.append(shell)
         shell._queue_statements(statements)
         shell._advance()
         return done
@@ -830,19 +906,20 @@ class HoneyPotShell:
             if self.protocol.cmdstack:
                 self.protocol.cmdstack[-1].resume()
 
-    def _abandon_line(self) -> None:
-        """Drop what is left of the line in this shell and finish, undoing
-        the state the dropped entries would have restored. Used when the line
-        has run MAX_COMMANDS_PER_LINE commands (a parent waiting on this shell
-        then reaches the same limit and drops its rest too) and, as bash
-        discards the line, when functions nest too deeply."""
+    def _abandon_line(self, code: int = 1) -> None:
+        """Drop what is left of the line in this shell and finish with status
+        ``code``, undoing the state the dropped entries would have restored.
+        Used when the line has run MAX_COMMANDS_PER_LINE commands (a parent
+        waiting on this shell then reaches the same limit and drops its rest
+        too) and, as bash discards the line, when functions nest too deeply or
+        a job cannot be started."""
         pending, self.cmdpending = self.cmdpending, []
         for node in pending:
             if isinstance(node, _Continuation) and node.on_discard is not None:
                 node.on_discard()
         self._loop_depth = 0
         self._loop_signal = None
-        self.last_exit_code = 1
+        self.last_exit_code = code
         self._finish()
 
     def _statement_failed(self, failure: Failure) -> None:
@@ -1352,11 +1429,8 @@ class HoneyPotShell:
         table, so it writes where this shell writes (terminal, file, or the
         shared capture sink)."""
         if command.background:
-            # An interactive bash names the job and its process ID.
-            self.jobs += 1
-            if self.interactive:
-                notice = f"[{self.jobs}] {self.protocol.next_pid()}\n"
-                self._write_shell_error(notice.encode())
+            self._start_job(command)
+            return
         stdin, self.stdin = self.stdin, None
         self.run_child(
             command.statements,
@@ -1364,14 +1438,49 @@ class HoneyPotShell:
             capture_buf=self._capture,
             stdin=stdin,
             inherits_stdin=True,
-        ).addCallback(self._child_finished, command.background)
+        ).addCallback(self._child_finished)
 
-    def _child_finished(self, child: HoneyPotShell, background: bool = False) -> None:
+    def _start_job(self, command: Subshell) -> None:
+        """Start "a &" as a background job and carry on at once: bash does
+        not wait for it, and starting it succeeds whatever the job does. The
+        job reads no input; it runs on a cmdstack of its own. A connection
+        that has as many jobs as it may gets the error of a fork that fails,
+        which ends the line."""
+        job = self._new_job()
+        if job is None:
+            self._write_shell_error(
+                f"{self.error_prefix()}fork: Resource temporarily "
+                "unavailable\n".encode()
+            )
+            self._abandon_line(254)
+            return
+        # An interactive bash names the job and its process ID.
+        self.jobs += 1
+        if self.interactive:
+            notice = f"[{self.jobs}] {self.protocol.next_pid()}\n"
+            self._write_shell_error(notice.encode())
+        self._run_job(job, command.statements)
+        self.last_exit_code = 0
+        self._advance()
+
+    def _new_job(self) -> JobProtocol | None:
+        """A job this shell may start, or None when the connection has as many
+        as it may."""
+        job = JobProtocol(self.protocol, self)
+        return job if job.user.server.jobs.add(job) else None
+
+    def _run_job(
+        self, job: JobProtocol, statements: Sequence[Statement | _Continuation]
+    ) -> None:
+        self.run_child(
+            statements, fds=dict(self.fds), capture_buf=self._capture, protocol=job
+        ).addCallback(lambda _child: job.ended())
+
+    def _child_finished(self, child: HoneyPotShell) -> None:
         """A "(...)" group's child shell is done: take its status and carry on.
         Its output went straight to this shell's fds (terminal, file or the
-        shared capture sink), so there is nothing to fold in here. Starting a
-        background job ("a &") succeeds whatever the job does."""
-        self.last_exit_code = 0 if background else child.last_exit_code
+        shared capture sink), so there is nothing to fold in here."""
+        self.last_exit_code = child.last_exit_code
         self._advance()
 
     def _run_redirected(self, command: Statement, redirections: Command) -> None:

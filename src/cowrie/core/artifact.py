@@ -47,8 +47,9 @@ if TYPE_CHECKING:
 
 _log = Logger()
 
-# The names tempfile.NamedTemporaryFile gives an artifact's temp file.
-_TEMP_NAME = re.compile(r"tmp[a-z0-9_]{8}")
+# The names tempfile.NamedTemporaryFile gives an artifact's temp file, and
+# temp_download_path the file behind a redirect.
+_TEMP_NAME = re.compile(r"tmp[a-z0-9_]{8}|redir_[0-9a-f]{32}")
 
 
 def temp_download_path(prefix: str) -> str:
