@@ -12,17 +12,23 @@ import sys
 import tempfile
 import types
 import unittest
-from typing import Any
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import Mock, patch
 
-from twisted.internet import defer
+from twisted.internet import defer, task
+from twisted.logger import ILogObserver, Logger
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
 os.environ["COWRIE_SHELL_FILESYSTEM"] = "src/cowrie/data/fs.pickle"
 os.environ.setdefault("COWRIE_OUTPUT_DISCORD_URL", "https://example.invalid/hook")
 
-from cowrie.core.sendlimit import MAX_ACTIVE, MAX_QUEUED, SendLimit
+from cowrie.core import sendlimit
+from cowrie.core.sendlimit import MAX_ACTIVE, MAX_QUEUED, SEND_TIMEOUT, SendLimit
 
 try:
     import slack
@@ -33,6 +39,16 @@ except ImportError:
     sys.modules["slack"] = _slack
 
 from cowrie.output import datadog, discord, graylog, signal, slack, splunk, telegram
+
+
+@contextmanager
+def capture_log() -> Iterator[list[dict[str, Any]]]:
+    """The events the send limit logs while the block runs."""
+    events: list[dict[str, Any]] = []
+    observer = cast("ILogObserver", events.append)
+    with patch.object(sendlimit, "_log", Logger(observer=observer)):
+        yield events
+
 
 # More events than the limits hold, as one shell line produces them.
 BURST = MAX_ACTIVE + MAX_QUEUED + 500
@@ -58,7 +74,16 @@ def _event(n: int) -> dict[str, Any]:
     }
 
 
-class SendLimitTests(unittest.TestCase):
+class OwnClockTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        # Many sends here never finish. Their timeouts go on a clock of the
+        # test's own, not on the reactor a later test may run.
+        clock = patch.object(sendlimit, "reactor", task.Clock())
+        clock.start()
+        self.addCleanup(clock.stop)
+
+
+class SendLimitTests(OwnClockTestCase):
     def test_sends_past_the_limits_are_dropped(self) -> None:
         limit = SendLimit("test")
         started: list[defer.Deferred[Any]] = []
@@ -94,8 +119,48 @@ class SendLimitTests(unittest.TestCase):
         first.errback(RuntimeError("refused"))
         second.assert_called_once()
 
+    def test_send_that_never_finishes_is_cancelled(self) -> None:
+        """A service that accepts the connection and then goes silent must
+        not hold a place for good; with all places held, every later event
+        would wait and then be dropped."""
+        clock = task.Clock()
+        limit = SendLimit("test", max_active=1, clock=clock)
+        cancelled: list[defer.Deferred[Any]] = []
+        limit.submit(lambda: defer.Deferred(cancelled.append))
+        second = Mock(return_value=_pending())
+        limit.submit(second)
+        with capture_log() as events:
+            clock.advance(SEND_TIMEOUT)
+        self.assertEqual(len(cancelled), 1)
+        second.assert_called_once()
+        self.assertEqual(
+            [e["log_format"] for e in events],
+            ["Output {name}: a send took longer than {timeout} seconds; cancelled"],
+        )
 
-class PluginLimitTests(unittest.TestCase):
+    def test_send_that_finishes_in_time_is_not_cancelled(self) -> None:
+        clock = task.Clock()
+        limit = SendLimit("test", clock=clock)
+        request: defer.Deferred[Any] = defer.Deferred(lambda d: self.fail("cancelled"))
+        limit.submit(lambda: request)
+        clock.advance(SEND_TIMEOUT - 1)
+        request.callback(None)
+        clock.advance(SEND_TIMEOUT)
+        self.assertEqual(limit.active, 0)
+
+    def test_failure_a_send_does_not_handle_is_logged(self) -> None:
+        limit = SendLimit("test")
+        with capture_log() as events:
+            limit.submit(lambda: defer.fail(RuntimeError("refused")))
+        self.assertEqual(
+            [e["log_format"] for e in events],
+            ["Output {name}: send failed: {error}"],
+        )
+        self.assertEqual(events[0]["error"], "refused")
+        self.assertEqual(limit.active, 0)
+
+
+class PluginLimitTests(OwnClockTestCase):
     def _agent_plugin(self, module: Any, **attrs: Any) -> tuple[Any, Mock]:
         out = _make(module)
         out.agent = Mock()

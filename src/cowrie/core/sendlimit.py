@@ -10,11 +10,14 @@ from __future__ import annotations
 from collections import deque
 from typing import TYPE_CHECKING, Any
 
-from twisted.internet import defer
+from twisted.internet import defer, reactor
 from twisted.logger import Logger
+from twisted.python.failure import Failure
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from twisted.internet.interfaces import IReactorTime
 
 # Sends one plugin has in progress at once, and sends waiting behind them.
 # One shell line can produce thousands of events in a moment; without these
@@ -22,6 +25,9 @@ if TYPE_CHECKING:
 # the service caught up.
 MAX_ACTIVE = 8
 MAX_QUEUED = 1000
+# Longest one send may take, in seconds. A service that accepts the
+# connection and then goes silent would otherwise hold a place for good.
+SEND_TIMEOUT = 30.0
 
 # Log the first dropped event and then every DROP_LOG_INTERVAL'th.
 DROP_LOG_INTERVAL = 1000
@@ -35,15 +41,23 @@ class SendLimit:
     ``max_queued`` more waiting; a send past that is dropped and counted.
     A send is a function that starts the request and returns a Deferred
     that fires when it is done; it handles its own errors. The Deferred's
-    result is discarded.
+    result is discarded. A send still running after ``timeout`` seconds is
+    cancelled, and a failure the send left unhandled is logged.
     """
 
     def __init__(
-        self, name: str, max_active: int = MAX_ACTIVE, max_queued: int = MAX_QUEUED
+        self,
+        name: str,
+        max_active: int = MAX_ACTIVE,
+        max_queued: int = MAX_QUEUED,
+        timeout: float = SEND_TIMEOUT,
+        clock: IReactorTime | None = None,
     ) -> None:
         self.name = name
         self.max_active = max_active
         self.max_queued = max_queued
+        self.timeout = timeout
+        self.clock: IReactorTime = clock if clock is not None else reactor
         self.active = 0
         self.dropped = 0
         self.queue: deque[Callable[[], Any]] = deque()
@@ -72,10 +86,25 @@ class SendLimit:
             while self.queue and self.active < self.max_active:
                 send = self.queue.popleft()
                 self.active += 1
-                defer.maybeDeferred(send).addBoth(self._done)
+                d = defer.maybeDeferred(send)
+                d.addTimeout(self.timeout, self.clock)
+                d.addBoth(self._done)
         finally:
             self._pumping = False
 
-    def _done(self, _result: Any) -> None:
+    def _done(self, result: Any) -> None:
+        if isinstance(result, Failure):
+            if result.check(defer.TimeoutError):
+                _log.warn(
+                    "Output {name}: a send took longer than {timeout} seconds; cancelled",
+                    name=self.name,
+                    timeout=self.timeout,
+                )
+            else:
+                _log.warn(
+                    "Output {name}: send failed: {error}",
+                    name=self.name,
+                    error=result.getErrorMessage(),
+                )
         self.active -= 1
         self._pump()
