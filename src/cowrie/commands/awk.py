@@ -40,7 +40,8 @@ _COMPARE = {
     ">=": operator.ge,
 }
 # What awk takes for a number when it stands in a field.
-_LOOKS_NUMERIC = re.compile(r"\s*[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?\s*$")
+# Matched against the field without its surrounding blanks.
+_LOOKS_NUMERIC = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 
 
 def _unescape(text: str) -> str:
@@ -196,7 +197,7 @@ class Command_awk(HoneyPotCommand):
                 index = int(left[1:])
                 values = [line, *fields]
                 text = values[index] if index < len(values) else ""
-            numeric = _LOOKS_NUMERIC.match(text) is not None
+            numeric = _LOOKS_NUMERIC.fullmatch(text.strip()) is not None
         right = rule["right"]
         compare = _COMPARE[rule["op"]]
         if right.startswith('"'):

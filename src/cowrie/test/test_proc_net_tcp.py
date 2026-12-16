@@ -50,7 +50,8 @@ class ProcNetTcpTests(ShellTestCase):
         self.assertEqual(listener[1:4], [b"00000000:0016", b"00000000:0000", b"0A"])
         local = procfs.hex_address(self.proto.kippoIP)
         remote = procfs.hex_address(self.proto.clientIP)
-        assert local is not None and remote is not None
+        assert local is not None
+        assert remote is not None
         self.assertEqual(
             connection[1:4],
             [
