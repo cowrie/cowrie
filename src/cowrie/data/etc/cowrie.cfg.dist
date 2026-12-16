@@ -256,6 +256,15 @@ timezone = UTC
 #boot_offset = 1209600
 
 
+# The contents of /etc/machine-id: 32 lowercase hexadecimal digits that name
+# one installed system. Scripts read it to tell machines apart, so two
+# honeypots should not share a value. systemd writes a version 4 UUID: the
+# 13th digit is 4, the 17th is 8, 9, a or b.
+#
+# (default: derived from hostname and the sensor UUID in state_path)
+#machine_id = 4c8b3a5e0f1d4b7a9e6c2d1f0a3b5c7d
+
+
 
 # ============================================================================
 # Authentication Specific Options
