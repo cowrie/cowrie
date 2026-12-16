@@ -128,7 +128,7 @@ Release 3.1.11 (2026-12-07)
 
 **SECURITY AND HARDENING:**
 
-* A connection may use at most 10 seconds of CPU time running shell
+* A connection may use at most 30 seconds of CPU time running shell
   commands, set by the new ``[honeypot] session_cpu_limit`` option.
   The allowance refills at a tenth of a second per second, and waiting
   in ``sleep`` or for input costs nothing. A connection that uses it up
