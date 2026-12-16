@@ -7,7 +7,6 @@ from __future__ import annotations
 import getopt
 
 from cowrie.shell.command import HoneyPotCommand
-from cowrie.shell.pipe import PipeProtocol
 
 commands = {}
 
@@ -131,17 +130,7 @@ class Command_sudo(HoneyPotCommand):
             if cmdclass:
                 # sudo execs the command in its own place, with sudo's stdin,
                 # stdout and redirections.
-                pp = PipeProtocol(
-                    self.protocol,
-                    cmdclass,
-                    parsed_arguments[1:],
-                    self.input_data,
-                    self.pp.targets,
-                    cwd=self.cwd,
-                    user=self.user,
-                )
-                pp.stdin_from_pipe = self.pp.stdin_from_pipe
-                self.exec_command(pp, cmdclass, *parsed_arguments[1:])
+                self.exec_program(cmdclass, parsed_arguments[1:], stdin=self.input_data)
             else:
                 self.short_help()
         else:

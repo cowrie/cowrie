@@ -87,29 +87,19 @@ class RunsCommand(HoneyPotCommand):
         """Start ``argv`` in this command's place, with its stdin, stdout and
         redirections; ``redirections`` are applied on top. A name that is no
         command ends with ``not_found`` and status 127."""
-        cmdclass = self.protocol.getCommand(
-            argv[0], self.environ.get("PATH", "").split(":"), self.cwd
-        )
+        cmdclass = self.find_command(argv)
         if not cmdclass:
             self.errorWrite(not_found)
             self.exit(127)
             return
-        pp = PipeProtocol(
-            self.protocol,
+        if not self.exec_program(
             cmdclass,
             argv[1:],
-            stdin,
-            self.pp.targets,
-            redirections,
-            cwd=self.cwd,
-            user=self.user,
-        )
-        pp.stdin_from_pipe = self.pp.stdin_from_pipe
-        pp.argv0 = argv[0]
-        if pp.has_redirection_error:
+            argv0=argv[0],
+            stdin=stdin,
+            redirections=redirections,
+        ):
             self.exit(125)
-            return
-        self.exec_command(pp, cmdclass, *argv[1:])
 
 
 class Command_nohup(RunsCommand):
@@ -220,8 +210,6 @@ class Command_setsid(RunsCommand):
         return flags, argv
 
     def start(self) -> None:
-        # -c, -f and -w change nothing here: the command runs to its end
-        # before the shell goes on.
         parsed = self.options()
         if parsed is None:
             return
@@ -242,12 +230,48 @@ class Command_setsid(RunsCommand):
             )
             self.exit(1)
             return
+        # setsid forks when it leads a process group, as a command does that
+        # was started at a prompt, or with -f, and then waits only with -w.
+        if "wait" not in flags and (self.shell.interactive or "fork" in flags):
+            self.fork(argv)
+        else:
+            self.run_program(argv)
+
+    def run_program(self, argv: list[str]) -> None:
         self.run(
             argv,
             f"setsid: failed to execute {argv[0]}: No such file or directory\n",
             None,
             self.input_data,
         )
+
+    def fork(self, argv: list[str]) -> None:
+        """Leave the command to a child in the background and end at once."""
+
+        def child(protocol: Any) -> None:
+            pp = PipeProtocol(
+                protocol,
+                SetsidChild,
+                argv,
+                self.input_data,
+                self.pp.targets,
+                cwd=self.cwd,
+                user=self.user,
+            )
+            protocol.call_command(pp, SetsidChild, *argv)
+
+        if self.shell.run_detached(child):
+            self.exit(0)
+            return
+        self.errorWrite("setsid: fork: Resource temporarily unavailable\n")
+        self.exit(1)
+
+
+class SetsidChild(Command_setsid):
+    """The child of a setsid that has forked: it runs the command."""
+
+    def start(self) -> None:
+        self.run_program(self.args)
 
 
 commands["/usr/bin/nohup"] = Command_nohup

@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from cowrie.shell.command import HoneyPotCommand
-from cowrie.shell.pipe import PipeProtocol
 
 commands = {}
 
@@ -91,17 +90,7 @@ class Command_busybox(HoneyPotCommand):
             "Command found: %(input)s",
             input=line,
         )
-        pp = PipeProtocol(
-            self.protocol,
-            cmdclass,
-            self.args[1:],
-            self.input_data,
-            self.pp.targets,
-            cwd=self.cwd,
-            user=self.user,
-        )
-        pp.stdin_from_pipe = self.pp.stdin_from_pipe
-        self.exec_command(pp, cmdclass, *self.args[1:])
+        self.exec_program(cmdclass, self.args[1:], stdin=self.input_data)
 
 
 commands["/bin/busybox"] = Command_busybox

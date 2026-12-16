@@ -1476,6 +1476,16 @@ class HoneyPotShell:
             statements, fds=dict(self.fds), capture_buf=self._capture, protocol=job
         ).addCallback(lambda _child: job.ended())
 
+    def run_detached(self, start: Callable[[JobProtocol], None]) -> bool:
+        """Run a command that has forked itself into the background: ``start``
+        calls it with the protocol of a job. False when the connection has as
+        many jobs as it may."""
+        job = self._new_job()
+        if job is None:
+            return False
+        self._run_job(job, [_Continuation(lambda: start(job))])
+        return True
+
     def _child_finished(self, child: HoneyPotShell) -> None:
         """A "(...)" group's child shell is done: take its status and carry on.
         Its output went straight to this shell's fds (terminal, file or the

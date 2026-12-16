@@ -11,8 +11,13 @@ from __future__ import annotations
 
 import os
 import unittest
+from unittest.mock import patch
 
+from twisted.internet.task import Clock
+
+from cowrie.shell import command
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
+from cowrie.test.eventcapture import events_of
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
 
@@ -150,7 +155,13 @@ class SetsidTests(RunsCommandTests):
         self.check(
             {
                 b"setsid echo hello; echo status=$?": b"hello\nstatus=0\n",
-                b'setsid sh -c "echo a; exit 3"; echo status=$?': b"a\nstatus=3\n",
+                b'setsid -w sh -c "echo a; exit 3"; echo status=$?': b"a\nstatus=3\n",
+                # At a prompt setsid forks and does not wait, in a script it
+                # does not fork unless told to.
+                b'setsid sh -c "exit 3"; echo status=$?': b"status=0\n",
+                b"sh -c 'setsid sh -c \"exit 3\"; echo status=$?'": b"status=3\n",
+                b"sh -c 'setsid -f sh -c \"exit 3\"; echo status=$?'": b"status=0\n",
+                b"echo x | setsid sh -c 'exit 4'; echo status=$?": b"status=4\n",
                 b'setsid -w sh -c "exit 5"; echo status=$?': b"status=5\n",
                 b"setsid -f echo x": b"x\n",
                 b"setsid -- echo dd": b"dd\n",
@@ -186,14 +197,32 @@ class SetsidTests(RunsCommandTests):
                 ),
                 b"setsid nosuchcommand arg; echo status=$?": (
                     b"setsid: failed to execute nosuchcommand: "
-                    b"No such file or directory\nstatus=127\n"
+                    b"No such file or directory\nstatus=0\n"
                 ),
-                b"setsid /nonexistent; echo status=$?": (
+                b"setsid -w /nonexistent; echo status=$?": (
                     b"setsid: failed to execute /nonexistent: "
                     b"No such file or directory\nstatus=127\n"
                 ),
             }
         )
+
+    def test_missing_command_is_reported_as_failed(self) -> None:
+        for line in (b"setsid nosuch a", b"setsid -w nosuch a", b"nohup nosuch a"):
+            with self.subTest(line=line):
+                self.tr.dispatchedEvents.clear()
+                self.run_line(line)
+                failed = events_of(self.tr.dispatchedEvents, "cowrie.command.failed")
+                self.assertEqual([event["input"] for event in failed], ["nosuch a"])
+
+    def test_prompt_is_back_while_the_command_runs(self) -> None:
+        with patch.object(command, "reactor", Clock()) as clock:
+            self.assertEqual(
+                self.run_line(b"setsid sh -c 'sleep 5; echo late'; echo next"),
+                b"next\n",
+            )
+            self.tr.clear()
+            clock.advance(5)
+            self.assertEqual(self.tr.value(), b"late\n")
 
     def test_help_and_version(self) -> None:
         self.assertTrue(
