@@ -67,8 +67,10 @@ MAX_FOR_ITEMS = 10000
 # without a bound a recursive function, or loops nested in loops, would hold
 # the reactor, and with it every session, indefinitely.
 MAX_COMMANDS_PER_LINE = 100000
-# Longest a line may run without pausing, in seconds. The count above bounds
-# simple commands; this bounds a line whose commands are each expensive.
+# Most CPU time, in seconds, a line may use without pausing. The count above
+# bounds simple commands; this bounds a line whose commands are each
+# expensive. It is CPU time of the reactor thread, not wall-clock time, so a
+# busy host does not cut a line short.
 MAX_SECONDS_PER_TURN = 5.0
 # Deepest nesting of function calls, as bash enforces with FUNCNEST. Without
 # it a recursive function grows the command queue with every call, and each
@@ -114,7 +116,8 @@ class _CommandBudget:
     parent's."""
 
     used: int = 0
-    # When the shells of the session started running without pausing, and
+    # The reactor thread's CPU time when the shells of the session started
+    # running without pausing (see MAX_SECONDS_PER_TURN), and
     # how many of their command loops are running now (a child shell runs
     # its own inside its parent's).
     turn_start: float = 0.0
@@ -852,7 +855,7 @@ class HoneyPotShell:
         self._advancing = True
         budget = self._budget
         if not budget.active:
-            budget.turn_start = time.monotonic()
+            budget.turn_start = time.thread_time()
         budget.active += 1
         try:
             with self.protocol.user.server.cpu.charged():
@@ -1183,7 +1186,7 @@ class HoneyPotShell:
         budget.used += 1
         if budget.used > MAX_COMMANDS_PER_LINE or (
             budget.active
-            and time.monotonic() - budget.turn_start > MAX_SECONDS_PER_TURN
+            and time.thread_time() - budget.turn_start > MAX_SECONDS_PER_TURN
         ):
             if budget.used <= MAX_COMMANDS_PER_LINE + 1:
                 self._log.info(

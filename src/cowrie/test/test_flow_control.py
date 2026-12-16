@@ -461,7 +461,7 @@ class WorkLimitTests(unittest.TestCase):
     def setUp(self) -> None:
         # The clock stands still, so only the limit a test is about can end
         # its line, however slow the machine is.
-        clock = patch("cowrie.shell.honeypot.time.monotonic", lambda: 0.0)
+        clock = patch("time.thread_time", lambda: 0.0)
         clock.start()
         self.addCleanup(clock.stop)
         # The CPU allowance of the connection would end a line on a slow
@@ -513,9 +513,17 @@ class WorkLimitTests(unittest.TestCase):
         """Expensive commands reach the time limit before the count. The
         fake clock moves ten seconds per reading: past the limit at once."""
         clock = itertools.count(0.0, 10.0)
-        with patch("cowrie.shell.honeypot.time.monotonic", lambda: next(clock)):
+        with patch("time.thread_time", lambda: next(clock)):
             self.assertEqual(self._run("echo 1; echo 2"), b"")
         self.assertEqual(self._run("echo next"), b"next\n")
+
+    def test_time_other_processes_use_does_not_count(self) -> None:
+        """Only the CPU time this thread uses counts. On a busy host the
+        wall clock runs on while other processes have the CPU; that time
+        must not end a line."""
+        clock = itertools.count(0.0, 10.0)
+        with patch("time.monotonic", lambda: next(clock)):
+            self.assertEqual(self._run("echo 1; echo 2"), b"1\n2\n")
 
     def test_long_loop_within_the_limit_runs_in_full(self) -> None:
         digits = "0 1 2 3 4 5 6 7 8 9"
