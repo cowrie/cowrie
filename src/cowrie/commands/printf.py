@@ -94,7 +94,7 @@ def expand_escapes(
 ) -> tuple[bytes, bool]:
     """Expand backslash escapes as printf does in its format (``in_b`` False)
     or in a %b argument (``in_b`` True). ``in_echo`` is for ``echo -e``, which
-    takes what %b does but leaves \\", \\' and \\? alone. Returns the bytes and
+    takes what %b does but leaves \\", \\', \\? and \\NNN without the 0 alone. Returns the bytes and
     whether a \\c in a %b or echo argument ended the output."""
     in_b = in_b or in_echo
     out = bytearray()
@@ -111,8 +111,9 @@ def expand_escapes(
             i += 2
         elif in_b and nxt == "c":
             return bytes(out), True
-        elif nxt in _OCTAL:
-            # The format takes \NNN; %b takes \0NNN (and \NNN without the 0).
+        elif nxt in _OCTAL and not (in_echo and nxt != "0"):
+            # The format takes \NNN; %b takes \0NNN (and \NNN without the 0);
+            # echo -e takes only \0NNN.
             start = i + 2 if in_b and nxt == "0" else i + 1
             digits = _take(text, start, _OCTAL, 3)
             out.append(int(digits or "0", 8) & 0xFF)
