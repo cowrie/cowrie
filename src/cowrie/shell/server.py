@@ -40,7 +40,7 @@ class CpuAllowance:
     input uses no CPU time.
     """
 
-    limit: float = CowrieConfig.getfloat("honeypot", "session_cpu_limit", fallback=10.0)
+    limit: float = CowrieConfig.getfloat("honeypot", "session_cpu_limit", fallback=30.0)
     refill_rate: float = 0.1
 
     def __init__(

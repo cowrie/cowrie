@@ -86,8 +86,8 @@ txtcmds_path = txtcmds
 # reaches the limit; time spent waiting, in 'sleep' or for input, is free.
 # A value of 0 means no limit.
 #
-# (default: 10)
-#session_cpu_limit = 10
+# (default: 30)
+#session_cpu_limit = 30
 
 
 # Maximum file size (in bytes) for downloaded files to be stored in 'download_path'.
