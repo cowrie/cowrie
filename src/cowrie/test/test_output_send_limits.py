@@ -247,6 +247,26 @@ class PluginLimitTests(OwnClockTestCase):
             out.write({**_event(0), "eventid": "cowrie.command.failed"})
         content.assert_called_once_with(response)
 
+    def test_splunk_reads_a_successful_response(self) -> None:
+        """A connection whose response body was not read stays open, and the
+        send would count as done while it does."""
+        out, request = self._agent_plugin(
+            splunk,
+            token="t",
+            index="main",
+            source="cowrie",
+            sourcetype="cowrie",
+            host=None,
+        )
+        response = Mock(code=200)
+        request.side_effect = None
+        request.return_value = defer.succeed(response)
+        with patch(
+            "twisted.web.client.readBody", return_value=defer.succeed(b"{}")
+        ) as read_body:
+            out.write(_event(0))
+        read_body.assert_called_once_with(response)
+
     def test_slack_posts_outside_the_reactor_thread(self) -> None:
         out = _make(slack)
         out.sc = Mock()
