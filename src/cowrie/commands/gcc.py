@@ -8,11 +8,14 @@
 
 from __future__ import annotations
 
+import errno
 import getopt
+import os
 import random
 
 from cowrie.core.artifact import temp_download_path
 from cowrie.shell.command import HoneyPotCommand
+from cowrie.shell.fs import FileNotFound, PermissionDenied
 
 commands = {}
 
@@ -141,8 +144,10 @@ class Command_gcc(HoneyPotCommand):
             self.exit()
 
     def finish_compile(self, outfile: str) -> None:
-        self.generate_file(outfile)
-        self.exit()
+        if self.generate_file(outfile):
+            self.exit()
+        else:
+            self.exit(1)
 
     def no_files(self) -> None:
         """
@@ -179,10 +184,8 @@ gcc version {version} (Debian {version}-5)"""
         # Write
         self.write(f"{data}\n")
 
-    def generate_file(self, outfile: str) -> None:
+    def generate_file(self, outfile: str) -> bool:
         data = b""
-        # TODO: make sure it is written to temp file, not downloads
-        safeoutfile = temp_download_path("gcc")
 
         # Data contains random garbage from an actual file, so when
         # catting the file, you'll see some 'real' compiled data
@@ -192,16 +195,33 @@ gcc version {version} (Debian {version}-5)"""
             else:
                 data = data + Command_gcc.RANDOM_DATA
 
-        # Write random data
+        path = self.fs.resolve_path(outfile, self.cwd)
+        reason: str | None = None
+        if self.fs.isdir(path):
+            reason = os.strerror(errno.EISDIR)
+        else:
+            try:
+                self.fs.mkfile(
+                    path, self.user["uid"], self.user["gid"], len(data), 33188
+                )
+            except FileNotFound:
+                reason = os.strerror(errno.ENOENT)
+            except PermissionDenied:
+                reason = os.strerror(errno.EACCES)
+            except OSError as e:
+                reason = e.strerror
+        if reason is not None:
+            self.errorWrite(
+                f"/usr/bin/ld: cannot open output file {outfile}: {reason}\n"
+                "collect2: error: ld returned 1 exit status\n"
+            )
+            return False
+
+        # TODO: make sure it is written to temp file, not downloads
+        safeoutfile = temp_download_path("gcc")
         with open(safeoutfile, "wb") as f:
             f.write(data)
-
-        # Output file
-        outfile = self.fs.resolve_path(outfile, self.cwd)
-
-        # Create file for the protocol
-        self.fs.mkfile(outfile, self.user["uid"], self.user["gid"], len(data), 33188)
-        self.fs.update_realfile(self.fs.getfile(outfile), safeoutfile)
+        self.fs.update_realfile(self.fs.getfile(path), safeoutfile)
 
         # Segfault command
         class segfault_command(HoneyPotCommand):
@@ -209,7 +229,8 @@ gcc version {version} (Debian {version}-5)"""
                 self.write("Segmentation fault\n")
 
         # Trick the 'new compiled file' as an segfault
-        self.protocol.commands[outfile] = segfault_command
+        self.protocol.commands[path] = segfault_command
+        return True
 
     def arg_missing(self, arg: str) -> None:
         """

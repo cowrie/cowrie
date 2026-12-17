@@ -34,6 +34,9 @@ class _StubFilesystem:
     def resolve_path(self, path: str, cwd: str) -> str:
         return path
 
+    def isdir(self, path: str) -> bool:
+        return False
+
     def mkfile(self, path: str, uid: int, gid: int, size: int, mode: int) -> bool:
         return True
 
