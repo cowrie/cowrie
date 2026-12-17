@@ -45,7 +45,6 @@ from cowrie.shell.bashparse import (
     Subshell,
     SyntaxError_,
     WhileClause,
-    exceeds_input_limit,
     max_heredoc_size,
 )
 from cowrie.shell.parser import CommandParser
@@ -503,12 +502,6 @@ class HoneyPotShell:
             self._pending.append(line)
             text = self._pending_text()
             first_line = self._lines_fed + 1
-            # The newline _pending_text adds is not part of what was sent.
-            if self._reject_oversized(text[:-1]):
-                self._discard_pending()
-                if run:
-                    self._advance()
-                return
             statements = self.bashparser.parse(text, first_line=first_line)
             incomplete = self._incomplete(statements)
             if incomplete:
@@ -519,10 +512,6 @@ class HoneyPotShell:
             self._discard_pending()
             queued: Sequence[Statement | _Continuation] = statements
         else:
-            if self._reject_oversized(line):
-                if run:
-                    self._advance()
-                return
             text, first_line = line, 1
             queued = self._resolve_eof(self.bashparser.parse(line), line, 1)
         self._queue_statements(queued, text, first_line)
@@ -595,9 +584,6 @@ class HoneyPotShell:
         stand, reporting the unexpected end of file as bash does."""
         text = self._pending_text()
         first_line = self._lines_fed + 1
-        if self._reject_oversized(text[:-1]):
-            self._discard_pending()
-            return
         statements = self.bashparser.parse(text, first_line=first_line)
         self._discard_pending()
         self._queue_statements(
@@ -649,18 +635,6 @@ class HoneyPotShell:
             f"{label}warning: here-document at line {heredoc.lineno} delimited "
             f"by end-of-file (wanted `{heredoc.delimiter}')\n".encode()
         )
-
-    def _reject_oversized(self, line: str) -> bool:
-        """Refuse input longer than max_input_size before it reaches the
-        parser, reporting it like a syntax error. Here-document bodies do
-        not count, as the grammar never sees them (see exceeds_input_limit).
-        The input is still dispatched as a cowrie.command.input event: what
-        the attacker sent is worth logging even when it is not worth
-        parsing."""
-        if not exceeds_input_limit(line):
-            return False
-        self._report_syntax_error(SyntaxError_(token=""))
-        return True
 
     def _queue_statements(
         self,

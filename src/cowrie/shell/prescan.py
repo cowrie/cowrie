@@ -114,7 +114,9 @@ class ScanResult:
     together ran past the size cap and lines were lost. ``open_bodies``
     lists the here-documents whose body started and ran to the end of the
     input: the lines that come next belong to them, whatever else is still
-    open around them (a ``$(`` or a ``(``).
+    open around them (a ``$(`` or a ``(``). ``too_long`` is set when the
+    stripped text is longer than the ``max_kept`` given to :func:`scan`; the
+    other fields are then empty.
     """
 
     stripped: str
@@ -122,6 +124,7 @@ class ScanResult:
     cuts: list[tuple[int, int]] = field(default_factory=list)
     line_gaps: list[tuple[int, int]] = field(default_factory=list)
     open_bodies: list[HereDoc] = field(default_factory=list)
+    too_long: bool = False
     incomplete: str | None = None
     incomplete_line: int = 0
     truncated: bool = False
@@ -485,20 +488,18 @@ def ends_body(line: str, delimiter: str, strip_tabs: bool) -> bool:
     return (line.lstrip("\t") if strip_tabs else line) == delimiter
 
 
-def scan(text: str, *, max_heredoc: int) -> ScanResult:
+def scan(text: str, *, max_heredoc: int, max_kept: int = sys.maxsize) -> ScanResult:
     """Scan ``text`` in one pass: lift out here-document bodies (together
     capped at ``max_heredoc`` characters) and report whether the input is still
-    lexically open. See :class:`ScanResult`."""
-    return _Scanner(text, max_heredoc).run()
+    lexically open. See :class:`ScanResult`.
 
-
-def kept_exceeds(text: str, limit: int, *, max_heredoc: int) -> bool:
-    """Whether ``text`` is longer than ``limit`` once its here-document
-    bodies are lifted out. The scan stops as soon as it is: text outside a
-    body costs far more to scan than a body does, and none of it past
-    ``limit`` changes the answer."""
+    With ``max_kept``, the scan stops as soon as the text left once the
+    bodies are lifted out is longer than that, and the result says only
+    ``too_long``: text outside a body costs far more to scan than a body
+    does, and none of it past ``max_kept`` changes that answer."""
     try:
-        scanned = _Scanner(text, max_heredoc, max_kept=limit).run()
+        scanned = _Scanner(text, max_heredoc, max_kept).run()
     except _KeptTooLong:
-        return True
-    return len(scanned.stripped) > limit
+        return ScanResult(stripped="", too_long=True)
+    scanned.too_long = len(scanned.stripped) > max_kept
+    return scanned

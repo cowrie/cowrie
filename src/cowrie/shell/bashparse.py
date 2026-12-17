@@ -106,7 +106,7 @@ from twisted.logger import Logger
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import arithmetic
 from cowrie.shell.parser import Field, HereDocBody
-from cowrie.shell.prescan import ARITH_BODY, HereDoc, kept_exceeds, scan
+from cowrie.shell.prescan import ARITH_BODY, HereDoc, scan
 
 # Grammar for the supported bash subset. Whitespace is significant as a word
 # separator, so it is matched explicitly rather than ignored: adjacent atoms
@@ -304,11 +304,12 @@ def exceeds_input_limit(text: str) -> bool:
     ``base64 -d << EOF`` is fine while the same number of characters of
     commands is not. The scan stops once the text left for the grammar
     passes the limit, so refusing a large file costs little.
+    :meth:`BashParser.parse` applies the same limit to what it parses.
     """
     limit = max_input_size()
     if len(text) <= limit:
         return False
-    return kept_exceeds(text, limit, max_heredoc=max_heredoc_size())
+    return scan(text, max_heredoc=max_heredoc_size(), max_kept=limit).too_long
 
 
 def gc_collect_threshold() -> int:
@@ -703,10 +704,20 @@ class BashParser:
         ``incomplete`` flag is set (see the module docstring). ``first_line``
         is the line number of the text's first line, so a shell fed line by
         line can number its errors from the start of its input.
+
+        Text longer than ``max_input_size`` once its here-document bodies are
+        lifted out (see :func:`exceeds_input_limit`) comes back as that
+        single :class:`SyntaxError_`, unparsed: the grammar's cost grows
+        faster than its input.
         """
         self._line_offset = first_line - 1
         self._line_gaps = []
-        scanned = scan(text, max_heredoc=max_heredoc_size())
+        # The newline that ends the last line is not counted: a shell fed
+        # line by line adds it to what was sent.
+        limit = max_input_size() + text.endswith("\n")
+        scanned = scan(text, max_heredoc=max_heredoc_size(), max_kept=limit)
+        if scanned.too_long:
+            return [SyntaxError_(token="")]
         if scanned.incomplete in ('"', "'", "`", ")", "}"):
             return [
                 SyntaxError_(

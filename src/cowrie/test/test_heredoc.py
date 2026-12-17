@@ -15,6 +15,7 @@ from unittest import mock
 
 from twisted.internet.protocol import connectionDone
 
+from cowrie.shell import prescan
 from cowrie.shell.bashparse import BashParser, Command, SyntaxError_
 from cowrie.shell.parser import CommandParser, HereDocBody
 from cowrie.shell.prescan import scan
@@ -362,6 +363,17 @@ class HereDocShellTests(unittest.TestCase):
             self.assertEqual(self.line(b")"), PROMPT)
         self.assertLessEqual(parse.call_count, 4)
         self.assertEqual(self.line(b"echo $x"), f"{len(raw)}\n".encode() + PROMPT)
+
+    def test_a_line_after_a_large_body_scans_the_input_once(self) -> None:
+        # Each line of an open construct is parsed with all the lines before
+        # it; the size check and the parse share one scan of them.
+        self.feed(b"if true; then", b"cat <<E >/dev/null", *[b"y" * 76] * 1000, b"E")
+        with mock.patch.object(
+            prescan._Scanner, "run", autospec=True, side_effect=prescan._Scanner.run
+        ) as run:
+            self.assertEqual(self.line(b":"), PS2)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(self.line(b"fi"), PROMPT)
 
     def test_bodies_inside_open_groups(self) -> None:
         # bash: a ")" in a body does not close the "$(", and a line inside a
