@@ -106,7 +106,7 @@ from twisted.logger import Logger
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import arithmetic
 from cowrie.shell.parser import Field, HereDocBody
-from cowrie.shell.prescan import ARITH_BODY, HereDoc, scan
+from cowrie.shell.prescan import ARITH_BODY, HereDoc, ScanResult, scan
 
 # Grammar for the supported bash subset. Whitespace is significant as a word
 # separator, so it is matched explicitly rather than ignored: adjacent atoms
@@ -718,6 +718,17 @@ class BashParser:
         scanned = scan(text, max_heredoc=max_heredoc_size(), max_kept=limit)
         if scanned.too_long:
             return [SyntaxError_(token="")]
+        statements = self._parse_scanned(text, scanned)
+        last = statements[-1] if statements else None
+        if isinstance(last, SyntaxError_) and last.incomplete:
+            # Whatever is still open (a quote, "$(", "if", a loop), the
+            # lines that come next belong to these bodies first.
+            last.heredocs = scanned.open_bodies
+        return statements
+
+    def _parse_scanned(self, text: str, scanned: ScanResult) -> list[Statement]:
+        """Parse ``text`` as :meth:`parse` does, once the pre-scanner has
+        lifted its here-document bodies out into ``scanned``."""
         if scanned.incomplete in ('"', "'", "`", ")", "}"):
             return [
                 SyntaxError_(
@@ -725,18 +736,12 @@ class BashParser:
                     lineno=scanned.incomplete_line + self._line_offset,
                     incomplete=True,
                     opener=scanned.incomplete,
-                    heredocs=scanned.open_bodies,
                 )
             ]
         if scanned.incomplete == "(":
             # bash reports an open "(" group like any unfinished compound.
             return [
-                SyntaxError_(
-                    token="",
-                    lineno=self._end_line(text),
-                    incomplete=True,
-                    heredocs=scanned.open_bodies,
-                )
+                SyntaxError_(token="", lineno=self._end_line(text), incomplete=True)
             ]
         if scanned.truncated:
             self._log.info(
@@ -779,7 +784,6 @@ class BashParser:
                     lineno=self._end_line(line),
                     incomplete=True,
                     opener=scanned.incomplete,
-                    heredocs=[h for h in self._heredocs.values() if not h.terminated],
                 )
             )
         return statements

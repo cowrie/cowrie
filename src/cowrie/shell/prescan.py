@@ -186,8 +186,11 @@ class _Scanner:
                 self._in_command()
         self.pieces.append(text[self.kept_from :])
         # A "<<WORD" with no newline after it yet: its body is still to come.
+        # The next line starts it, unless the input ends inside a quote,
+        # backtick or ${, where the newline belongs to that instead.
+        in_command = not self.stack or self.stack[-1][0] in (_PAREN, _CMDSUB)
         for spec in self.pending:
-            self.heredocs[spec.pos] = HereDoc(
+            heredoc = HereDoc(
                 body="",
                 expand=spec.expand,
                 delimiter=spec.delimiter,
@@ -195,6 +198,9 @@ class _Scanner:
                 terminated=False,
                 strip_tabs=spec.strip_tabs,
             )
+            self.heredocs[spec.pos] = heredoc
+            if in_command:
+                self.open_bodies.append(heredoc)
         self.pending.clear()
 
         incomplete: str | None = None

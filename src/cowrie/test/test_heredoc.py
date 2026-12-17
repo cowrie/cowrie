@@ -364,6 +364,28 @@ class HereDocShellTests(unittest.TestCase):
         self.assertLessEqual(parse.call_count, 4)
         self.assertEqual(self.line(b"echo $x"), f"{len(raw)}\n".encode() + PROMPT)
 
+    def test_large_body_in_an_open_compound_is_read_in_one_parse(self) -> None:
+        # The grammar, not the scanner, sees that an "if", a loop or a
+        # function is still open; the body inside is buffered all the same.
+        raw, lines = self.payload(1500)
+        real_parse = BashParser.parse
+        for opening, closing in (
+            (b"if true; then", b"fi"),
+            (b"for i in 1; do", b"done"),
+            (b"f() {", b"}; f"),
+        ):
+            with self.subTest(opening=opening):
+                self.line(b"rm -f out.bin")
+                with mock.patch.object(
+                    BashParser, "parse", autospec=True, side_effect=real_parse
+                ) as parse:
+                    self.feed(opening, b"base64 -d > out.bin << 'E'", *lines, b"E")
+                    self.assertEqual(self.line(closing), PROMPT)
+                self.assertLessEqual(parse.call_count, 5)
+                self.assertIn(
+                    f" root {len(raw)} ".encode(), self.line(b"ls -l out.bin")
+                )
+
     def test_a_line_after_a_large_body_scans_the_input_once(self) -> None:
         # Each line of an open construct is parsed with all the lines before
         # it; the size check and the parse share one scan of them.
