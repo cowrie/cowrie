@@ -269,6 +269,10 @@ class HoneyPotShell:
             self.syntax_label = None if interactive else "-c"
             self.line_base = 0
         self.current_line: int = self.line_base + 1
+        # The file an interactive shell is reading with `.` or `source`, named
+        # in its syntax errors ("-bash: ./x: line 3: "). A non-interactive
+        # shell takes the file's name as its own instead.
+        self.sourced_file: str | None = None
         # A shell fed one line at a time (interactive, or reading live stdin)
         # keeps the lines of a construct still being written until the input
         # completes; ``stdin_eof`` is set once the live stdin feeding a
@@ -681,14 +685,15 @@ class HoneyPotShell:
             text = f"syntax error near unexpected token `{statement.token}'"
         else:
             text = "syntax error: unexpected end of file"
+        numbered = self.line_numbers or self.sourced_file is not None
         if statement.opener:
             matching = f"unexpected EOF while looking for matching `{statement.opener}'"
-            text = matching if self.line_numbers else f"{matching}\n{self.name}: {text}"
-        if self.line_numbers:
+            text = matching if numbered else f"{matching}\n{self.name}: {text}"
+        if numbered:
             # A non-interactive bash also quotes the offending line.
             label = f"{self.name}: "
-            if self.syntax_label:
-                label += f"{self.syntax_label}: "
+            if self.sourced_file or self.syntax_label:
+                label += f"{self.sourced_file or self.syntax_label}: "
             label += f"line {self.current_line}: "
             message = f"{label}{text}\n"
             if statement.token:
@@ -1138,6 +1143,91 @@ class HoneyPotShell:
             [self.environ.get(str(i), "") for i in range(count + 1, total + 1)]
         )
         return True
+
+    def run_in_place(
+        self,
+        text: str,
+        *,
+        file: str | None = None,
+        args: list[str] | None = None,
+        fds: dict[int, tuple[str, Any]] | None = None,
+    ) -> None:
+        """Queue ``text`` to run next in this shell itself, for the ``eval``
+        builtin and, with the ``file`` it was read from, for ``.`` and
+        ``source``: variables, functions, ``cd`` and ``exit`` in it take
+        effect here. ``args``, if any, are the positional parameters while it
+        runs, and ``fds`` the fd table when the builtin was redirected.
+
+        A file is closed by a function-end marker, so ``return`` ends it, and
+        it counts towards MAX_FUNCTION_DEPTH, so a file that reads itself
+        comes to an end."""
+        leave = self._enter_text(file, args, fds)
+
+        def finish() -> None:
+            leave()
+            self._advance()
+
+        pending, self.cmdpending = self.cmdpending, []
+        self._queue_statements(
+            self._resolve_eof(self.bashparser.parse(text), text, 1), text
+        )
+        self.cmdpending += [
+            _Continuation(finish, is_function_end=file is not None, on_discard=leave),
+            *pending,
+        ]
+
+    def _enter_text(
+        self,
+        file: str | None,
+        args: list[str] | None,
+        fds: dict[int, tuple[str, Any]] | None,
+    ) -> Callable[[], None]:
+        """Set up this shell for the text of run_in_place: how its errors are
+        named, its parameters and its fds. Returns what undoes that."""
+        saved: dict[str, Any] = {
+            name: getattr(self, name)
+            for name in ("name", "line_base", "syntax_label", "sourced_file")
+        }
+        if fds is not None:
+            # Without redirections on the builtin, an `exec 2>/dev/null` in
+            # the text stays in force.
+            saved["fds"] = self.fds
+            self.fds = fds
+        params = self._positional_params() if args else None
+        if args:
+            self.replace_positional_params(args)
+        depth = 0 if file is None else 1
+        self._function_depth += depth
+        self._name_text(file)
+
+        def leave() -> None:
+            for name, value in saved.items():
+                setattr(self, name, value)
+            self._function_depth -= depth
+            if params is not None:
+                for key in self._positional_params():
+                    del self.environ[key]
+                self.environ.update(params)
+
+        return leave
+
+    def _name_text(self, file: str | None) -> None:
+        """Name the text of run_in_place in the errors this shell reports."""
+        if file is None:
+            self.syntax_label = "eval"
+            self.line_base = self.current_line - 1
+            return
+        self.syntax_label = None
+        self.line_base = 0
+        if self.line_numbers:
+            self.name = file
+        else:
+            self.sourced_file = file
+
+    def may_nest(self) -> bool:
+        """Whether one more file may be read on top of the functions and
+        files this shell is in."""
+        return self._function_depth < MAX_FUNCTION_DEPTH
 
     def _strip_exec(self, tokens: list[str]) -> tuple[bool, bool]:
         """Consume a leading ``exec`` and its options from ``tokens`` in place.

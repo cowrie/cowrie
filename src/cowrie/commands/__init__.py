@@ -64,6 +64,7 @@ command_modules = [
     "shutdown",
     "sleep",
     "sort",
+    "source",
     "ssh",
     "su",
     "sudo",
