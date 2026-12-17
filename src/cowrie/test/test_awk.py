@@ -182,6 +182,42 @@ class ShellEchoCommandTests(unittest.TestCase):
             b"40G\n",
         )
 
+    def test_printf(self) -> None:
+        self.run_line(b"printf 'a 2400.5 3.7x\\nb 7 65\\n' > /tmp/p")
+        cases = {
+            b'{printf "%s-%s\\n", $1, $3}': b"a-3.7x\nb-65\n",
+            b'{printf "%.3f|%d|%05d\\n", $2, $3, $2}': b"2400.500|3|02400\n7.000|65|00007\n",
+            b'{printf("%-3s|%3s|%x|%c%%\\n", $1, $1, 255, $3)}': b"a  |  a|ff|3%\n"
+            b"b  |  b|ff|A%\n",
+            b'{printf "%s;", $1 NR}': b"a1;b2;",
+            b"{printf $1}": b"ab",
+            b'{printf "%*d|", 4, $2; print NR}': b"2400|1\n   7|2\n",
+            b'NR == 1 {printf "%s %s\\n", $1}': b"a \n",
+        }
+        for program, expected in cases.items():
+            with self.subTest(program=program):
+                self.assertEqual(
+                    self.run_line(b"awk '" + program + b"' /tmp/p"), expected
+                )
+
+    def test_printf_width_is_bounded(self) -> None:
+        output = self.run_line(b"echo 7 | awk '{printf \"%999999999d\", $1}'")
+        self.assertEqual(len(output), 4096)
+        output = self.run_line(
+            b"printf '%1000s' | tr ' ' '\\n' | awk '{printf \"%4096d\", 1}' | wc -c"
+        )
+        self.assertEqual(output, b"1052672\n")
+
+    def test_printf_of_the_clock_rate(self) -> None:
+        # Seen on a sensor, in a line that describes the machine.
+        self.assertRegex(
+            self.run_line(
+                b"cat /proc/cpuinfo | grep 'cpu MHz' | uniq | "
+                b"awk -F: '{printf \" %.3f\\n\", $2}'"
+            ),
+            rb"^ \d+\.\d{3}\n$",
+        )
+
     def test_awk_command_005(self) -> None:
         self.proto.lineReceived(b"echo \"test test\" | awk '{ print $1$2 }'\n")
         self.assertEqual(self.tr.value(), b"testtest\n" + PROMPT)
