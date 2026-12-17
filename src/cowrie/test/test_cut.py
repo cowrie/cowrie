@@ -245,6 +245,32 @@ class ShellCutCommandTests(unittest.TestCase):
             b"Try 'cut --help' for more information.\n1\n" + PROMPT,
         )
 
+    def test_cut_second_list_is_refused(self) -> None:
+        """-b, -c and -f each give the list; only one may be given."""
+        for line in (
+            b"echo abcdef | cut -c1 -f1; echo $?\n",
+            b"echo abcdef | cut -f1 -b1; echo $?\n",
+            b"echo abcdef | cut -c1 -c2; echo $?\n",
+        ):
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line)
+                self.assertEqual(
+                    self.tr.value(),
+                    b"cut: only one list may be specified\n"
+                    b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+                )
+
+    def test_cut_options_are_checked_in_order(self) -> None:
+        """cut stops at the first wrong option on the line, as GNU cut reads
+        them one by one."""
+        self.proto.lineReceived(b"echo a | cut -d,, -c1 -f1; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"cut: the delimiter must be a single character\n"
+            b"Try 'cut --help' for more information.\n1\n" + PROMPT,
+        )
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")

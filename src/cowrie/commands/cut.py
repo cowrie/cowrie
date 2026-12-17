@@ -50,6 +50,9 @@ class Command_cut(HoneyPotCommand):
         field_spec = None
         suppress = False
         by_byte = False
+        # GNU cut reads its options in order and stops at the first one it
+        # refuses: a second list, or a delimiter longer than one character.
+        usage_error = None
 
         for opt, val in optlist:
             if opt == "--help":
@@ -61,31 +64,33 @@ class Command_cut(HoneyPotCommand):
                 self.exit()
                 return
             elif opt in ("-d", "--delimiter"):
+                if len(val) > 1:
+                    usage_error = "the delimiter must be a single character"
+                    break
                 delimiter = val
-            elif opt in ("-f", "--fields"):
-                field_spec = val
             elif opt == "-s":
                 suppress = True
-            elif opt in ("-b", "-c", "--bytes", "--characters"):
+            elif opt in ("-b", "-c", "-f", "--bytes", "--characters", "--fields"):
+                if field_spec is not None:
+                    usage_error = "only one list may be specified"
+                    break
+                field_spec = val
                 # -c selects bytes, as -b does: GNU cut 9.1 does not know
                 # multi-byte characters.
-                field_spec = val
-                by_byte = True
+                by_byte = opt not in ("-f", "--fields")
 
-        usage_error = None
-        if delimiter is not None and len(delimiter) > 1:
-            usage_error = "the delimiter must be a single character"
-        elif field_spec is None:
-            usage_error = "you must specify a list of bytes, characters, or fields"
-        elif by_byte and delimiter is not None:
-            usage_error = (
-                "an input delimiter may be specified only when operating on fields"
-            )
-        elif by_byte and suppress:
-            usage_error = (
-                "suppressing non-delimited lines makes sense\n"
-                "\tonly when operating on fields"
-            )
+        if usage_error is None:
+            if field_spec is None:
+                usage_error = "you must specify a list of bytes, characters, or fields"
+            elif by_byte and delimiter is not None:
+                usage_error = (
+                    "an input delimiter may be specified only when operating on fields"
+                )
+            elif by_byte and suppress:
+                usage_error = (
+                    "suppressing non-delimited lines makes sense\n"
+                    "\tonly when operating on fields"
+                )
         if field_spec is None or usage_error is not None:
             self.errorWrite(f"cut: {usage_error}\n")
             self.errorWrite("Try 'cut --help' for more information.\n")
