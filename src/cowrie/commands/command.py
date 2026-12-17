@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 from cowrie.shell.command import HoneyPotCommand
-from cowrie.shell.pipe import BASH_BUILTINS, PipeProtocol
+from cowrie.shell.pipe import BASH_BUILTINS
 
 commands = {}
 
@@ -110,32 +110,12 @@ class Command_command(HoneyPotCommand):
         self.exit(0 if found else 1)
 
     def run(self, args: list[str]) -> None:
-        cmd = args[0]
-        cmdclass = self.protocol.getCommand(
-            cmd, self.environ.get("PATH", "").split(":"), self.cwd
-        )
+        cmdclass = self.find_command(args)
         if not cmdclass:
-            self.protocol.events.dispatch(
-                "cowrie.command.failed",
-                "Command not found: %(input)s",
-                input=" ".join(args),
-            )
-            self.errorWrite(self.shell.command_not_found_message(cmd))
+            self.errorWrite(self.shell.command_not_found_message(args[0]))
             self.exit(127)
             return
-
-        pp = PipeProtocol(
-            self.protocol,
-            cmdclass,
-            args[1:],
-            self.input_data,
-            self.pp.targets,
-            cwd=self.cwd,
-            user=self.user,
-        )
-        pp.stdin_from_pipe = self.pp.stdin_from_pipe
-        pp.argv0 = cmd
-        self.exec_command(pp, cmdclass, *args[1:])
+        self.exec_program(cmdclass, args[1:], argv0=args[0], stdin=self.input_data)
 
 
 commands["command"] = Command_command

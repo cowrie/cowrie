@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
+import time
 import unittest
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 from lark import Lark
 from twisted.internet.defer import Deferred, ensureDeferred, succeed
@@ -28,6 +30,10 @@ from cowrie.shell.bashparse import (
     SyntaxError_,
     WhileClause,
 )
+from cowrie.shell.matching import MatchBudget
+
+if TYPE_CHECKING:
+    from twisted.python.failure import Failure
 
 
 class FakeContext:
@@ -36,6 +42,7 @@ class FakeContext:
     def __init__(self, env: dict[str, str] | None = None) -> None:
         self.env = env or {}
         self.substitutions: list[str] = []
+        self.charged: list[int] = []
         self.status = "0"
 
     def get_variable(self, name: str) -> str | None:
@@ -48,7 +55,7 @@ class FakeContext:
         return "4242"
 
     def charge_expansion(self, size: int) -> None:
-        pass
+        self.charged.append(size)
 
     def command_substitution(self, source: str) -> Deferred[str]:
         self.substitutions.append(source)
@@ -203,6 +210,116 @@ class BashParseVariableTests(unittest.TestCase):
         self.assertEqual(self._tokens("echo a${p%%/*}b"), ["echo", "ab"])
         self.assertEqual(self._tokens("echo ${p%.so}"), ["echo", "/proc/123/exe"])
 
+    def test_pattern_substitution(self) -> None:
+        # Each match is the longest; without a replacement it is removed.
+        self.ctx.env["p"] = "a:b::c"
+        for line, expected in (
+            ("echo ${p/:/-}", ["echo", "a-b::c"]),
+            ("echo ${p//:/-}", ["echo", "a-b--c"]),
+            ("echo ${p//:}", ["echo", "abc"]),
+            ("echo ${p/#a/X} ${p/#b/X}", ["echo", "X:b::c", "a:b::c"]),
+            ("echo ${p/%c/Y} ${p/%b/Y}", ["echo", "a:b::Y", "a:b::c"]),
+            ("echo ${p/*:/>} ${p//[ab]/_}", ["echo", ">c", "_:_::c"]),
+            ("echo x${nosuch//a/b}y", ["echo", "xy"]),
+        ):
+            self.assertEqual(self._tokens(line), expected, line)
+
+    def test_pattern_substitution_as_bash_5_2(self) -> None:
+        # The output of GNU bash 5.2.15 on Debian 12.
+        self.ctx.env.update(
+            {"x": "abc", "p": "/usr/bin:/bin", "e": "", "l": "aXbXc", "s": "a[b]c"}
+        )
+        self.ctx.env.update({"d": "a-b]c^d&e", "n": "a\nb", "h": "a#b%c"})
+        for expansion, expected in {
+            # "&" is the matched text.
+            "${x/b/[&]}": "a[b]c",
+            "${x//?/<&>}": "<a><b><c>",
+            "${x/%c/-&-}": "ab-c-",
+            "${l//X/&&}": "aXXbXXc",
+            "${x//b*/&&}": "abcbc",
+            # "*" takes as much as it can, and only an empty value has an
+            # empty match.
+            "${x//*/[&]}": "[abc]",
+            "${e//*/x}": "x",
+            "${e/a/x}": "",
+            "${p//:*b/X}": "/usr/binXin",
+            "${p/%:*/X}": "/usr/binX",
+            "${p/#*:/X}": "X/bin",
+            "${n/a*b/X}": "X",
+            # An empty pattern matches at the anchor; after "//" there is none.
+            "${x/#/[&]}": "[]abc",
+            "${x/%/[&]}": "abc[]",
+            "${x//#a/Z}": "abc",
+            "${h//#/Z}": "aZb%c",
+            # Bracket expressions, and a "[" that opens none.
+            "${p//[!a-z]/_}": "_usr_bin__bin",
+            "${l//[^a]/_}": "a____",
+            "${l//[[:upper:]]/_}": "a_b_c",
+            "${s//[[]/X}": "aXb]c",
+            "${s/[b/X}": "aX]c",
+            "${d//[]-]/.}": "a.b.c^d&e",
+            "${d//[b^]/.}": "a-.]c.d&e",
+            "${d//[&^]/.}": "a-b]c.d.e",
+            "${x//[c-a]/_}": "abc",
+            # A "/" that comes first belongs to the pattern.
+            "${p////_}": "_usr_bin:_bin",
+            "${x/b/a/b}": "aa/bc",
+        }.items():
+            with self.subTest(expansion=expansion):
+                self.assertEqual(
+                    self._tokens(f'echo "{expansion}"'), ["echo", expected]
+                )
+
+    def test_pattern_substitution_takes_linear_time(self) -> None:
+        self.ctx.env["x"] = "a" * 100_000
+        for expansion in ("${x//b/c}", "${x//a/c}", "${x/%b/c}"):
+            with self.subTest(expansion=expansion):
+                started = time.thread_time()
+                self._tokens(f"echo {expansion}")
+                self.assertLess(time.thread_time() - started, 1)
+
+    @patch.object(MatchBudget, "seconds", 0.01)
+    def test_glob_patterns_of_a_command_share_one_matching_time(self) -> None:
+        value = self.ctx.env["x"] = "a" * 4000
+        started = time.monotonic()
+        tokens = self._tokens("echo" + " ${x//a*a*a*b/c}" * 20)
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertEqual(tokens, ["echo"] + [value] * 20)
+        # The next command has a budget of its own.
+        self.assertEqual(self._tokens("echo ${x//a*a/c}"), ["echo", "c"])
+
+    def test_size_of_a_substitution_is_charged_before_it_is_built(self) -> None:
+        self.ctx.env["x"] = "a" * 1000
+        for expansion, size in (
+            ("${x//a/bb}", 2000),
+            ("${x//?/&&&}", 3000),
+            ("${x/*/&&}", 2000),
+            ("${x//a}", 0),
+            ("${x//b/c}", 1000),
+        ):
+            with self.subTest(expansion=expansion):
+                self.ctx.charged.clear()
+                self._tokens(f"echo {expansion}")
+                self.assertEqual(self.ctx.charged, [size])
+        # 10 GB, were it built.
+        self.ctx.env["x"] = "a" * 1_000_000
+        statement = self.parser.parse("echo ${x//a/" + "&" * 10_000 + "}")[0]
+        assert isinstance(statement, Command)
+        failures: list[Failure] = []
+        with patch.object(self.ctx, "charge_expansion", side_effect=OverflowError):
+            ensureDeferred(self.parser.evaluate(statement)).addErrback(failures.append)
+        self.assertIsNotNone(failures[0].check(OverflowError))
+
+    def test_pattern_substitution_with_a_space_is_split(self) -> None:
+        # A cleaner script walks the directories of PATH with "${PATH//:/ }".
+        self.ctx.env["d"] = "/usr/local/bin:/bin"
+        self.assertEqual(
+            self._tokens("find ${d//:/ }"), ["find", "/usr/local/bin", "/bin"]
+        )
+        self.assertEqual(
+            self._tokens('echo "${d//:/ }"'), ["echo", "/usr/local/bin /bin"]
+        )
+
     def test_removal_operand_may_hold_a_space(self) -> None:
         # The operand is part of the "${...}", not a word boundary.
         self.ctx.env["m"] = "123 / rw 0 0"
@@ -233,7 +350,7 @@ class BashParseVariableTests(unittest.TestCase):
         self.assertEqual(self._tokens('echo "${empty+set}"'), ["echo", "set"])
 
     def test_operators_not_emulated_stay_a_syntax_error(self) -> None:
-        for line in ("echo ${x:=y}", "echo ${x/h/j}", 'echo ${x#"h"}', "echo ${x:-$y}"):
+        for line in ("echo ${x:=y}", "echo ${x:1:2}", 'echo ${x#"h"}', "echo ${x:-$y}"):
             with self.subTest(line=line):
                 self.assertIsInstance(self.parser.parse(line)[0], SyntaxError_)
 

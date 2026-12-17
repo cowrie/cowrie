@@ -24,7 +24,7 @@ from twisted.internet import error, reactor
 from twisted.logger import Logger
 from twisted.python import failure
 
-from cowrie.shell.pipe import BASH_BUILTINS
+from cowrie.shell.pipe import BASH_BUILTINS, PipeProtocol
 
 if TYPE_CHECKING:
     from twisted.internet.interfaces import IDelayedCall
@@ -254,13 +254,58 @@ class HoneyPotCommand:
     def exec_command(self, pp: Any, cmdclass: Any, *args: str) -> None:
         """Replace this command with another, as exec(2) does: leave the
         cmdstack and start the new command in this one's place, so its exit
-        status goes to the shell that ran this command. The wrappers that
-        dispatch to a real command (busybox, sudo) use this."""
+        status goes to the shell that ran this command."""
         self.exited = True
         self._cancel_delayed_calls()
         if self in self.protocol.cmdstack:
             self.protocol.cmdstack.remove(self)
         self.protocol.call_command(pp, cmdclass, *args)
+
+    def find_command(self, argv: list[str]) -> Any:
+        """The command class ``argv`` names, looked up as the shell does, or
+        None. A name that is no command is reported as a failed command."""
+        cmdclass = self.protocol.getCommand(
+            argv[0], self.environ.get("PATH", "").split(":"), self.cwd
+        )
+        if not cmdclass:
+            self.protocol.events.dispatch(
+                "cowrie.command.failed",
+                "Command not found: %(input)s",
+                input=" ".join(argv),
+            )
+        return cmdclass
+
+    def exec_program(
+        self,
+        cmdclass: Any,
+        args: list[str],
+        *,
+        argv0: str | None = None,
+        stdin: bytes | None = None,
+        redirections: list[dict[str, Any]] | None = None,
+    ) -> bool:
+        """Replace this command with ``cmdclass`` (see :meth:`exec_command`),
+        which takes over its stdout and redirections and reads ``stdin``;
+        ``redirections`` are applied on top. Returns False when one of those
+        failed: the error is written and this command still runs. The
+        commands that run another one (busybox, command, nohup, setsid, sudo)
+        use this."""
+        pp = PipeProtocol(
+            self.protocol,
+            cmdclass,
+            args,
+            stdin,
+            self.pp.targets,
+            redirections,
+            cwd=self.cwd,
+            user=self.user,
+        )
+        pp.stdin_from_pipe = self.pp.stdin_from_pipe
+        pp.argv0 = argv0
+        if pp.has_redirection_error:
+            return False
+        self.exec_command(pp, cmdclass, *args)
+        return True
 
     def handle_CTRL_C(self) -> None:
         self._log.info("Received CTRL-C, exiting..")

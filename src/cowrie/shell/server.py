@@ -9,13 +9,15 @@ import configparser
 import json
 import os
 import random
+import shutil
 import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
+from twisted.internet import reactor
 from twisted.logger import Logger
 
-from cowrie.core.artifact import store_by_hash
+from cowrie.core.artifact import store_by_hash, temp_download_path
 from cowrie.core.config import CowrieConfig
 from cowrie.core.resources import open_data_binary
 from cowrie.shell import fs
@@ -24,8 +26,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from twisted.cred.portal import IRealm
+    from twisted.internet.interfaces import IDelayedCall
 
     from cowrie.core.events import EventLog
+    from cowrie.shell.honeypot import JobProtocol
 
 
 class CpuAllowance:
@@ -120,6 +124,59 @@ class ExpansionAllowance:
         return bool(self.limit) and self.used > self.limit
 
 
+class BackgroundJobs:
+    """
+    The background jobs ("a &") of one connection that are still running.
+
+    A job outlives the client, so that what it downloads is still captured,
+    but a job that waits (``sleep 100000 &``) would keep the connection's
+    filesystem for as long as it likes. A job therefore runs for at most
+    ``linger`` seconds after the connection has closed, and a connection has
+    at most ``limit`` jobs at a time.
+    """
+
+    limit: int = 20
+    linger: float = 120.0
+
+    def __init__(self) -> None:
+        self.running: set[JobProtocol] = set()
+        # Set while the connection is closed and jobs are still running: what
+        # to do once the last one has ended, and the call that ends them all.
+        self._when_done: Callable[[], None] | None = None
+        self._deadline: IDelayedCall | None = None
+
+    def add(self, job: JobProtocol) -> bool:
+        """Count a new job. False when the connection has as many as it may."""
+        if len(self.running) >= self.limit:
+            return False
+        self.running.add(job)
+        return True
+
+    def discard(self, job: JobProtocol) -> None:
+        """The job has ended."""
+        self.running.discard(job)
+        if not self.running and self._when_done is not None:
+            when_done, self._when_done = self._when_done, None
+            if self._deadline is not None and self._deadline.active():
+                self._deadline.cancel()
+            self._deadline = None
+            when_done()
+
+    def connection_closed(self, when_done: Callable[[], None]) -> None:
+        """Call ``when_done`` once no job is running: now, when the last one
+        ends, or after ``linger`` seconds, when those left are ended."""
+        if not self.running:
+            when_done()
+            return
+        self._when_done = when_done
+        self._deadline = reactor.callLater(self.linger, self.stop)
+
+    def stop(self) -> None:
+        """End every job that is still running."""
+        for job in list(self.running):
+            job.stop()
+
+
 class CowrieServer:
     """
     The emulated machine of one connection. Every channel and SFTP
@@ -132,6 +189,9 @@ class CowrieServer:
         self.fs: fs.HoneyPotFilesystem | None = None
         self.cpu = CpuAllowance()
         self.expansion = ExpansionAllowance()
+        self.jobs = BackgroundJobs()
+        # The hash each backing file was last reported with.
+        self._reported: dict[str, str] = {}
         self.process = None
         # The connection's sshd process and the last process ID one of its
         # channels handed out; the first channel chooses them.
@@ -154,18 +214,23 @@ class CowrieServer:
         )
 
     def logout(self, events: EventLog | None) -> None:
+        """The connection has closed: store what it wrote. Its background
+        jobs go on with the same files, so as long as one is running this
+        stores copies, and what the jobs changed is stored when they end."""
+        if self.jobs.running:
+            self._store_files(events, keep=True)
+        self.jobs.connection_closed(lambda: self._store_files(events))
+
+    def _store_files(self, events: EventLog | None, keep: bool = False) -> None:
         """Store what the connection wrote, each file once with its final
-        content, and report it on ``events``. Empty files are deleted."""
+        content, and report it on ``events``. Empty files are deleted. With
+        ``keep`` the files stay in use and copies of them are stored; a file
+        that is the same the next time is not reported again."""
         if self.fs is None:
             return
-        download_path = CowrieConfig.get("honeypot", "download_path", fallback=".")
-        paths = self.fs.backing_file_paths()
-        for realfile, destfile in paths.items():
+        for realfile, destfile in self.fs.backing_file_paths().items():
             try:
-                if os.path.getsize(realfile) == 0:
-                    os.remove(realfile)
-                    continue
-                shasum, stored, duplicate = store_by_hash(realfile, download_path)
+                result = self._store_file(realfile, keep)
             except FileNotFoundError:
                 continue
             except OSError as e:
@@ -175,6 +240,10 @@ class CowrieServer:
                     error=e,
                 )
                 continue
+            if result is None or self._reported.get(realfile) == result[0]:
+                continue
+            shasum, stored, duplicate = result
+            self._reported[realfile] = shasum
             if events is not None:
                 events.dispatch(
                     "cowrie.session.file_download",
@@ -184,7 +253,23 @@ class CowrieServer:
                     shasum=shasum,
                     destfile=destfile,
                 )
-        self.fs.backing_files.clear()
+        if not keep:
+            self.fs.backing_files.clear()
+
+    @staticmethod
+    def _store_file(realfile: str, keep: bool) -> tuple[str, str, bool] | None:
+        """Store one backing file, or with ``keep`` a copy of it, and return
+        what store_by_hash does, or None for an empty file."""
+        if os.path.getsize(realfile) == 0:
+            if not keep:
+                os.remove(realfile)
+            return None
+        source = realfile
+        if keep:
+            source = temp_download_path("redir")
+            shutil.copyfile(realfile, source)
+        download_path = CowrieConfig.get("honeypot", "download_path", fallback=".")
+        return store_by_hash(source, download_path)
 
     def initFileSystem(self, home: str) -> None:
         """
