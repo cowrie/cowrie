@@ -271,6 +271,13 @@ class ShellCutCommandTests(unittest.TestCase):
             b"Try 'cut --help' for more information.\n1\n" + PROMPT,
         )
 
+    def test_cut_only_delimited_long_option(self) -> None:
+        """--only-delimited is the long form of -s."""
+        self.proto.lineReceived(
+            b"printf 'a:b\\nc\\n' | cut -d: -f2 --only-delimited; echo $?\n"
+        )
+        self.assertEqual(self.tr.value(), b"b\n0\n" + PROMPT)
+
     def test_cut_missing_field_spec(self) -> None:
         """cut without -f or -b or -c should produce an error."""
         self.proto.lineReceived(b"echo 'test' | cut -d,\n")

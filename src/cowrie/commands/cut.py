@@ -38,6 +38,7 @@ class Command_cut(HoneyPotCommand):
                     "fields=",
                     "bytes=",
                     "characters=",
+                    "only-delimited",
                 ],
             )
         except getopt.GetoptError as err:
@@ -68,7 +69,7 @@ class Command_cut(HoneyPotCommand):
                     usage_error = "the delimiter must be a single character"
                     break
                 delimiter = val
-            elif opt == "-s":
+            elif opt in ("-s", "--only-delimited"):
                 suppress = True
             elif opt in ("-b", "-c", "-f", "--bytes", "--characters", "--fields"):
                 if field_spec is not None:
