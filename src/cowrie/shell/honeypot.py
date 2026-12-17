@@ -240,9 +240,10 @@ class HoneyPotShell:
         self._pending: list[str] = []
         self._lines_fed: int = 0
         # While a here-document body is being read, the here-documents whose
-        # delimiter is still awaited (in order), the characters of the
-        # current body kept so far, and the body lines dropped past
-        # max_heredoc_size. Nothing inside a body can change what the
+        # delimiter is still awaited (in order), the characters of all bodies
+        # kept so far in the pending input, and the body lines dropped past
+        # max_heredoc_size. The bodies share the limit: one line can open
+        # any number of here-documents. Nothing inside a body can change what the
         # parser makes of the input, so such lines are only buffered until
         # the delimiter line arrives (see _buffer_heredoc_line).
         self._heredoc_wait: list[HereDoc] = []
@@ -531,7 +532,6 @@ class HoneyPotShell:
         """Note, after a parse that came back incomplete, which here-document
         delimiters it is waiting for: none unless the input ended inside a
         body."""
-        self._heredoc_size = 0
         if incomplete.opener == "heredoc":
             self._heredoc_wait = list(incomplete.heredocs)
         else:
@@ -547,15 +547,15 @@ class HoneyPotShell:
         the delimiter line, found by the scanner's own rule (the whole
         line, after leading tabs for ``<<-``), can. So lines are only stored
         until then, and the buffer is parsed once when the last awaited
-        delimiter arrives (returns False: the caller parses). Past
-        max_heredoc_size body lines are dropped, as the scanner would drop
-        them, so the buffer stays bounded; the input was logged already.
+        delimiter arrives (returns False: the caller parses). Body lines
+        past max_heredoc_size, counted over all bodies of the pending input,
+        are dropped, so the buffer stays bounded however many here-documents
+        are open; the input was logged already.
         """
         awaited = self._heredoc_wait[0]
         candidate = line.lstrip("\t") if awaited.strip_tabs else line
         if candidate == awaited.delimiter:
             del self._heredoc_wait[0]
-            self._heredoc_size = 0
             if not self._heredoc_wait:
                 return False
         elif self._heredoc_size + len(line) + 1 > max_heredoc_size():

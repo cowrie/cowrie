@@ -372,6 +372,27 @@ class HereDocShellTests(unittest.TestCase):
         self.assertEqual(shell._heredoc_dropped, 0)
         self.assertEqual(self.line(b"echo next"), b"next\n" + PROMPT)
 
+    def test_bodies_of_one_input_share_max_heredoc_size(self) -> None:
+        # One line can open many here-documents: their bodies together are
+        # held to max_heredoc_size, or the buffer would grow with each one.
+        override_option(self, "shell", "max_heredoc_size", "200")
+        line = b"z" * 49
+        self.assertEqual(
+            self.feed(b"cat <<A; cat <<B", *[line] * 3, b"A", *[line] * 3, b"B"),
+            (line + b"\n") * 4 + PROMPT,
+        )
+        self.line(b"cat <<A <<B <<C <<D")
+        for delimiter in (b"A", b"B", b"C"):
+            for _ in range(1000):
+                self.proto.lineReceived(line)
+            self.proto.lineReceived(delimiter)
+        shell = self.proto.cmdstack[-1]
+        self.assertLess(len(shell._pending), 10)
+        self.tr.clear()
+        self.proto.lineReceived(b"D")
+        self.assertEqual(self.tr.value(), PROMPT)
+        self.assertEqual(self.line(b"echo next"), b"next\n" + PROMPT)
+
     def test_delimiters_of_several_heredocs_are_awaited_in_turn(self) -> None:
         self.assertEqual(
             self.feed(b"cat <<A <<B", b"a1", b"B", b"A", b"b1", b"B"),
