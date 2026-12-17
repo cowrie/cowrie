@@ -691,7 +691,8 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 # a memory cap only: a body never reaches the parser unexpanded (an unquoted
 # body larger than max_input_size is used literally), so lines beyond the cap
 # are dropped while the delimiter is still awaited, and the input is still
-# logged.
+# logged. Input typed or piped into a shell holds all its bodies to this
+# limit together, as one line can open any number of here-documents.
 # (default: 1048576)
 #max_heredoc_size = 1048576
 
