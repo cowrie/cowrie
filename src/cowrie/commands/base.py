@@ -208,19 +208,76 @@ commands["yes"] = Command_yes
 
 
 class Command_chattr(HoneyPotCommand):
+    """
+    Accept the attribute changes e2fsprogs accepts and report what it reports.
+    The attributes themselves are not kept.
+    """
+
+    USAGE = (
+        "Usage: chattr [-RVf] [-+=aAcCdDeijPsStTuFx] [-p project] "
+        "[-v version] files...\n"
+    )
+    FLAGS = frozenset("aAcCdDeijPsStTuFx")
+
     def call(self) -> None:
-        if len(self.args) < 1:
-            self.write("Usage: chattr [-RVf] [-+=AacDdeijsSu] [-v version] files...\n")
+        self.options: set[str] = set()
+        self.modes: dict[str, set[str]] = {"+": set(), "-": set(), "=": set()}
+        files = self.parse()
+        error = self.USAGE if not files else self.check_modes()
+        if files is None or error:
+            self.errorWrite(error or self.USAGE)
+            self.exit_code = 1
             return
-        elif len(self.args) < 2:
-            self.write("Must use '-v', =, - or +'\n")
-            return
-        if not self.fs.exists(self.args[1]):
-            self.write(
-                "chattr: No such file or directory while trying to stat "
-                + self.args[1]
-                + "\n"
-            )
+        for name in files:
+            error = self.change(name)
+            if error:
+                self.exit_code = 1
+                if "f" not in self.options:
+                    self.errorWrite(f"chattr: {error} {name}\n")
+
+    def parse(self) -> list[str] | None:
+        """Read the options into ``options`` and the flags to add, remove and
+        set into ``modes``. Returns the files, or None for an argument chattr
+        rejects."""
+        args = list(self.args)
+        while args and args[0][:1] in self.modes and len(args[0]) > 1:
+            sign, *letters = args.pop(0)
+            if not all(self.take(sign, letter, args) for letter in letters):
+                return None
+        return args
+
+    def take(self, sign: str, letter: str, args: list[str]) -> bool:
+        """Note one letter of an argument, with the number that -p and -v take
+        from ``args``. Returns False when chattr does not know it."""
+        if letter in self.FLAGS:
+            self.modes[sign].add(letter)
+            return True
+        if sign != "-" or letter not in "RVfpv":
+            return False
+        self.options.add(letter)
+        return letter not in "pv" or bool(args and args.pop(0).isdigit())
+
+    def check_modes(self) -> str | None:
+        """The error for a combination of changes chattr rejects."""
+        add, remove, replace = (self.modes[sign] for sign in "+-=")
+        if replace and (add or remove):
+            return "= is incompatible with - and +\n"
+        if add & remove:
+            return "Can't both set and unset same flag.\n"
+        if not (add or remove or replace or self.options & {"p", "v"}):
+            return "Must use '-v', =, - or +\n"
+        return None
+
+    def change(self, name: str) -> str | None:
+        """The error for changing one file, or None when it works."""
+        path = self.fs.resolve_path(name, self.cwd)
+        if not self.fs.exists(path):
+            return "No such file or directory while trying to stat"
+        if path.startswith(("/proc/", "/sys/")):
+            return "Operation not supported while reading flags on"
+        if self.user["uid"] != 0:
+            return "Operation not permitted while setting flags on"
+        return None
 
 
 commands["/usr/bin/chattr"] = Command_chattr
