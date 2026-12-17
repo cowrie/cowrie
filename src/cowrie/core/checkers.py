@@ -124,6 +124,24 @@ class HoneypotPasswordChecker:
         conchcredentials.IPluggableAuthenticationModulesIP,
     )
 
+    def __init__(self) -> None:
+        # The class is looked up once, when cowrie starts, so a dotted name
+        # that names nothing stops cowrie there instead of failing each login.
+        authclass = CowrieConfig.get("honeypot", "auth_class", fallback="UserDB")
+
+        # A dotted name selects a class from any importable module; a plain
+        # name is looked up in the auth module, falling back to UserDB
+        if "." in authclass:
+            self.auth_class = namedAny(authclass)
+        elif hasattr(auth, authclass):
+            self.auth_class = getattr(auth, authclass)
+        else:
+            self._log.info(
+                "auth_class: {authclass} not found in cowrie.core.auth, using UserDB",
+                authclass=authclass,
+            )
+            self.auth_class = auth.UserDB
+
     def requestAvatarId(self, credentials):
         if hasattr(credentials, "password"):
             if self.checkUserPass(
@@ -160,23 +178,9 @@ class HoneypotPasswordChecker:
         ip: str,
         events: EventLog | None,
     ) -> bool:
-        # Is the auth_class defined in the config file?
-        authclass = CowrieConfig.get("honeypot", "auth_class", fallback="UserDB")
-
-        # A dotted name selects a class from any importable module; a plain
-        # name is looked up in the auth module, falling back to UserDB
-        if "." in authclass:
-            authname = namedAny(authclass)
-        elif hasattr(auth, authclass):
-            authname = getattr(auth, authclass)
-        else:
-            self._log.info(
-                "auth_class: {authclass} not found in cowrie.core.auth, using UserDB",
-                authclass=authclass,
-            )
-            authname = auth.UserDB
-
-        theauth = authname()
+        # A new instance for each attempt, so UserDB reads the current
+        # userdb.txt.
+        theauth = self.auth_class()
 
         if is_possible_username(theusername) and theauth.checklogin(
             theusername, thepassword, ip
