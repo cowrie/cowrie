@@ -299,6 +299,12 @@ Release 3.1.6 (2026-11-06)
 * The new ``[honeypot] ttylog_min_free`` option keeps a minimum of free
   space on the filesystem that holds the TTY logs. Below it, sessions
   run without a TTY log. The default is 0, which turns the check off.
+* The new ``[honeypot] download_quota_size`` option caps the total size
+  of the files stored in ``download_path``. A download or upload that does not
+  fit is discarded and reported with the new events
+  ``cowrie.session.file_download.quota_exceeded`` and
+  ``cowrie.session.file_upload.quota_exceeded``. The default is 0, which
+  turns the quota off. Requested by Tobi (@2Friendly4You) in #40756.
 * Behind the telnet proxy, the attacker's password is no longer
   logged as a command, and the backend gets the configured password
   instead of its first bytes followed by it.
