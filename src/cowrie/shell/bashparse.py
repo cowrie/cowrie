@@ -85,6 +85,7 @@ plain syntax error.
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import fnmatch
 import gc
@@ -92,6 +93,7 @@ import re
 import signal
 import threading
 from dataclasses import dataclass, field
+from operator import itemgetter
 from typing import TYPE_CHECKING, Protocol, Self
 
 if TYPE_CHECKING:
@@ -104,7 +106,7 @@ from twisted.logger import Logger
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import arithmetic
 from cowrie.shell.parser import Field, HereDocBody
-from cowrie.shell.prescan import ARITH_BODY, HereDoc, scan
+from cowrie.shell.prescan import ARITH_BODY, HereDoc, ScanResult, scan
 
 # Grammar for the supported bash subset. Whitespace is significant as a word
 # separator, so it is matched explicitly rather than ignored: adjacent atoms
@@ -291,6 +293,23 @@ def max_heredoc_size() -> int:
     literally), so this is a memory cap only: lines beyond it are dropped
     while the delimiter is still awaited, and the input is still logged."""
     return CowrieConfig.getint("shell", "max_heredoc_size", fallback=1048576)
+
+
+def exceeds_input_limit(text: str) -> bool:
+    """Whether ``text`` is too large to be handed to the parser.
+
+    The limit is ``max_input_size``, but it bounds what the Earley grammar
+    sees, not what the attacker sent: the pre-scanner lifts here-document
+    bodies out before the grammar runs, so a large base64 payload fed to
+    ``base64 -d << EOF`` is fine while the same number of characters of
+    commands is not. The scan stops once the text left for the grammar
+    passes the limit, so refusing a large file costs little.
+    :meth:`BashParser.parse` applies the same limit to what it parses.
+    """
+    limit = max_input_size()
+    if len(text) <= limit:
+        return False
+    return scan(text, max_heredoc=max_heredoc_size(), max_kept=limit).too_long
 
 
 def gc_collect_threshold() -> int:
@@ -545,9 +564,12 @@ class SyntaxError_:
     # The input ended before the construct did. ``opener`` names what is
     # still open: the closing quote, backtick, ``)`` or ``}`` bash reports in
     # "unexpected EOF while looking for matching `X'", ``\\`` for a trailing
-    # backslash, ``heredoc`` for a body without its delimiter (``heredocs``
-    # lists them, for the warning), or empty for a compound command or
-    # operator still waiting for more words ("unexpected end of file").
+    # backslash, ``heredoc`` for a body without its delimiter, or empty for
+    # a compound command or operator still waiting for more words
+    # ("unexpected end of file"). ``heredocs`` lists the bodies still
+    # awaiting their delimiter, also inside an open ``$(`` or ``(``: a shell
+    # fed line by line stores the next lines for them, and bash warns about
+    # them when the input ends.
     incomplete: bool = False
     opener: str = ""
     heredocs: list[HereDoc] = field(default_factory=list)
@@ -672,6 +694,7 @@ class BashParser:
         # here-documents the pre-scanner lifted out of it, by the position
         # of their "<<" in the stripped text.
         self._line_offset = 0
+        self._line_gaps: list[tuple[int, int]] = []
         self._heredocs: dict[int, HereDoc] = {}
 
     # -- public API ---------------------------------------------------------
@@ -686,9 +709,31 @@ class BashParser:
         ``incomplete`` flag is set (see the module docstring). ``first_line``
         is the line number of the text's first line, so a shell fed line by
         line can number its errors from the start of its input.
+
+        Text longer than ``max_input_size`` once its here-document bodies are
+        lifted out (see :func:`exceeds_input_limit`) comes back as that
+        single :class:`SyntaxError_`, unparsed: the grammar's cost grows
+        faster than its input.
         """
         self._line_offset = first_line - 1
-        scanned = scan(text, max_heredoc=max_heredoc_size())
+        self._line_gaps = []
+        # The newline that ends the last line is not counted: a shell fed
+        # line by line adds it to what was sent.
+        limit = max_input_size() + text.endswith("\n")
+        scanned = scan(text, max_heredoc=max_heredoc_size(), max_kept=limit)
+        if scanned.too_long:
+            return [SyntaxError_(token="")]
+        statements = self._parse_scanned(text, scanned)
+        last = statements[-1] if statements else None
+        if isinstance(last, SyntaxError_) and last.incomplete:
+            # Whatever is still open (a quote, "$(", "if", a loop), the
+            # lines that come next belong to these bodies first.
+            last.heredocs = scanned.open_bodies
+        return statements
+
+    def _parse_scanned(self, text: str, scanned: ScanResult) -> list[Statement]:
+        """Parse ``text`` as :meth:`parse` does, once the pre-scanner has
+        lifted its here-document bodies out into ``scanned``."""
         if scanned.incomplete in ('"', "'", "`", ")", "}"):
             return [
                 SyntaxError_(
@@ -712,13 +757,14 @@ class BashParser:
         if scanned.cuts:
             line = SourceText(scanned.stripped, text, scanned.cuts)
         self._heredocs = scanned.heredocs
+        self._line_gaps = scanned.line_gaps
         try:
             tree = self._lark_parse(line, "start")
         except UnexpectedCharacters as error:
             return [
                 SyntaxError_(
                     token=self._unexpected_char(line, error),
-                    lineno=error.line + self._line_offset,
+                    lineno=self._source_line(error.line) + self._line_offset,
                 )
             ]
         except UnexpectedEOF:
@@ -743,7 +789,6 @@ class BashParser:
                     lineno=self._end_line(line),
                     incomplete=True,
                     opener=scanned.incomplete,
-                    heredocs=[h for h in self._heredocs.values() if not h.terminated],
                 )
             )
         return statements
@@ -771,14 +816,23 @@ class BashParser:
     def _end_line(self, line: str) -> int:
         """The line bash reports an unexpected end of input on: the one after
         the last."""
-        return len(line.rstrip("\n").split("\n")) + 1 + self._line_offset
+        last = len(line.rstrip("\n").split("\n"))
+        return self._source_line(last) + 1 + self._line_offset
+
+    def _source_line(self, line: int) -> int:
+        """The line in the original text of ``line`` of the stripped one, which
+        lacks the lines of here-document bodies."""
+        gaps = self._line_gaps
+        at = bisect.bisect_right(gaps, line, key=itemgetter(0))
+        return line + gaps[at - 1][1] if at else line
 
     def _node_line(self, node: Tree[Token] | Token | None) -> int:
         """The 1-based source line a grammar node starts on, or 0."""
         if isinstance(node, Token):
-            return node.line + self._line_offset if node.line else 0
+            line = self._source_line(node.line) if node.line else 0
+            return line + self._line_offset if line else 0
         if isinstance(node, Tree) and not node.meta.empty:
-            return node.meta.line + self._line_offset
+            return self._source_line(node.meta.line) + self._line_offset
         return 0
 
     @staticmethod
