@@ -210,6 +210,15 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
             return
         terminal.transport.processEnded(command.process_status(code))
 
+    def end_over_limit(self, limit: str) -> None:
+        """End the session's process because the connection used up the
+        allowance named ``limit``, with the status of a killed process."""
+        if not self._process_ended:
+            self._log.info(
+                "Session {limit} limit reached, closing session", limit=limit
+            )
+        self.end_process(137)
+
     def timeoutConnection(self) -> None:
         """
         this logs out when connection times out
@@ -385,13 +394,14 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         another synchronously during ``start()`` (``su -c``, ``sh -c``, a
         nested shell, busybox) reaches back here and executes it inline.
 
-        A connection that has used up its CPU allowance is ended instead, as
-        a process over its CPU limit is killed. The command does not start,
-        so the line it belongs to stops there."""
+        A connection that has used up its CPU or expansion allowance is
+        ended instead, as a process over a resource limit is killed. The
+        command does not start, so the line it belongs to stops there."""
         if self.user.server.cpu.spent():
-            if not self._process_ended:
-                self._log.info("Session CPU limit reached, closing session")
-            self.end_process(137)
+            self.end_over_limit("CPU")
+            return
+        if self.user.server.expansion.spent():
+            self.end_over_limit("expansion")
             return
         self.pp = pp
         obj = cmd(self, *args)
@@ -461,9 +471,6 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
 class HoneyPotExecProtocol(HoneyPotBaseProtocol):
     _log = Logger()
 
-    # input_data is static buffer for stdin received from remote client
-    input_data = b""
-
     # Longest accepted stdin line in line mode, bash's per-argument limit
     # (MAX_ARG_STRLEN). Bytes beyond it are dropped so an endless
     # unterminated stream cannot grow memory without bound.
@@ -504,7 +511,10 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
 
     def keystrokeReceived(self, keyID, modifier):
         if not self.stdin_line_mode:
-            self.input_data += keyID
+            # Raw stdin of an exec command is already in the stdin log, where
+            # the commands read it. Keeping a second copy here, grown by one
+            # byte per keystroke, cost time quadratic in the size of an upload
+            # and stalled the reactor for every other session.
             return
         if not isinstance(keyID, bytes):
             # A function key parsed from an escape sequence has no place in a

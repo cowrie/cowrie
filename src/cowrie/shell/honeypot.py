@@ -61,6 +61,21 @@ from cowrie.shell.pipe import (
 # ceilings are far above that yet keep a `while true` from running forever.
 MAX_WHILE_ITERATIONS = 1000
 MAX_FOR_ITEMS = 10000
+# Most commands one line of input may run, counting everything it starts:
+# loop passes, function calls, subshells, substitutions and scripts. Commands
+# that finish at once run one after another in a single reactor turn, so
+# without a bound a recursive function, or loops nested in loops, would hold
+# the reactor, and with it every session, indefinitely.
+MAX_COMMANDS_PER_LINE = 100000
+# Most CPU time, in seconds, a line may use without pausing. The count above
+# bounds simple commands; this bounds a line whose commands are each
+# expensive. It is CPU time of the reactor thread, not wall-clock time, so a
+# busy host does not cut a line short.
+MAX_SECONDS_PER_TURN = 5.0
+# Deepest nesting of function calls, as bash enforces with FUNCNEST. Without
+# it a recursive function grows the command queue with every call, and each
+# call costs time in proportion to that queue.
+MAX_FUNCTION_DEPTH = 1000
 
 # A word is a variable assignment only when a valid shell identifier precedes
 # the =; bash treats words like "=", "=foo" or "1x=5" as command names.
@@ -78,6 +93,11 @@ def _single_line(command: str) -> str:
     return printable(command)
 
 
+class ExpansionLimitReached(Exception):
+    """The connection's expansion allowance is used up: the expansion under
+    way stops, and with it the statement it belongs to."""
+
+
 class LoopSignal(enum.Enum):
     """A pending ``break`` / ``continue`` for the innermost running loop.
 
@@ -87,6 +107,21 @@ class LoopSignal(enum.Enum):
 
     BREAK = "break"
     CONTINUE = "continue"
+
+
+@dataclass
+class _CommandBudget:
+    """How many commands the current line of input has run so far. One
+    budget is shared by a session's shells: a child shell spends its
+    parent's."""
+
+    used: int = 0
+    # The reactor thread's CPU time when the shells of the session started
+    # running without pausing (see MAX_SECONDS_PER_TURN), and
+    # how many of their command loops are running now (a child shell runs
+    # its own inside its parent's).
+    turn_start: float = 0.0
+    active: int = 0
 
 
 @dataclass
@@ -146,6 +181,10 @@ class HoneyPotShell:
         # subshell stays a single unit here so its &&/|| gate covers the whole
         # group; runCommand splices its statements in only when it runs.
         self.cmdpending: list[Statement | _Continuation] = []
+        root = protocol.cmdstack[0] if protocol.cmdstack else None
+        self._budget: _CommandBudget = getattr(root, "_budget", None) or (
+            _CommandBudget()
+        )
         # A nested shell (e.g. a command substitution) inherits the live
         # environment, working directory and user identity of whichever shell
         # or command is currently running, as a forked shell process inherits
@@ -355,6 +394,14 @@ class HoneyPotShell:
     def get_pid(self) -> str:
         """Return $$ -- this shell's process ID as a string."""
         return str(self.shell_pid)
+
+    def charge_expansion(self, size: int) -> None:
+        """Count ``size`` characters of expansion against the connection's
+        allowance; raise :class:`ExpansionLimitReached` once it is used up."""
+        allowance = self.protocol.user.server.expansion
+        allowance.charge(size)
+        if allowance.spent():
+            raise ExpansionLimitReached
 
     @property
     def captured(self) -> bytes:
@@ -706,11 +753,13 @@ class HoneyPotShell:
         capture subshell removes itself and completes its substitution.
         """
         if self.interactive:
+            # The line is done; the next one gets a fresh budget.
+            self._budget.used = 0
             self.showPrompt()
         elif self.reads_stdin:
             if not self.stdin_eof:
                 # Idle, not done: the channel will deliver more lines or EOF.
-                pass
+                self._budget.used = 0
             elif self._pending:
                 # EOF arrived while a command held the terminal, with the
                 # lines typed after it still open: run them as they stand.
@@ -742,6 +791,21 @@ class HoneyPotShell:
             if self.protocol.cmdstack:
                 self.protocol.cmdstack[-1].resume()
 
+    def _abandon_line(self) -> None:
+        """Drop what is left of the line in this shell and finish, undoing
+        the state the dropped entries would have restored. Used when the line
+        has run MAX_COMMANDS_PER_LINE commands (a parent waiting on this shell
+        then reaches the same limit and drops its rest too) and, as bash
+        discards the line, when functions nest too deeply."""
+        pending, self.cmdpending = self.cmdpending, []
+        for node in pending:
+            if isinstance(node, _Continuation) and node.on_discard is not None:
+                node.on_discard()
+        self._loop_depth = 0
+        self._loop_signal = None
+        self.last_exit_code = 1
+        self._finish()
+
     def _statement_failed(self, failure: Failure) -> None:
         """An error escaped a statement's expansion or setup: log it, give the
         statement bash's generic failure status, and carry on with the queue --
@@ -749,7 +813,13 @@ class HoneyPotShell:
 
         A rejected ``$((...))`` is the user's error, not ours: it is reported
         the way bash reports it, and only that statement fails (bash also
-        discards the rest of the line)."""
+        discards the rest of the line).
+
+        A connection whose expansions used up its allowance is ended; the
+        rest of the queue does not run."""
+        if failure.check(ExpansionLimitReached):
+            self.protocol.end_over_limit("expansion")
+            return
         if failure.check(ArithmeticExpansionError):
             self._write_shell_error(f"{self.error_prefix()}{failure.value}\n".encode())
         else:
@@ -783,6 +853,10 @@ class HoneyPotShell:
             self._advance_pending = True
             return
         self._advancing = True
+        budget = self._budget
+        if not budget.active:
+            budget.turn_start = time.thread_time()
+        budget.active += 1
         try:
             with self.protocol.user.server.cpu.charged():
                 running = True
@@ -802,6 +876,7 @@ class HoneyPotShell:
                     running = self._advance_pending
         finally:
             self._advancing = False
+            budget.active -= 1
 
     def _busy(self) -> bool:
         """Whether something this shell started is still on the cmdstack above
@@ -1025,6 +1100,13 @@ class HoneyPotShell:
     def _call_function(self, name: str, args: list[str]) -> None:
         """Run a function body with $1.. , $#, $@ and $* bound to ``args``
         alone, as bash does, and give the caller its own back afterwards."""
+        if self._function_depth >= MAX_FUNCTION_DEPTH:
+            self._write_shell_error(
+                f"{self.error_prefix()}{name}: maximum function nesting level "
+                f"exceeded ({MAX_FUNCTION_DEPTH})\n".encode()
+            )
+            self._abandon_line()
+            return
         body = self.functions[name]
         saved = self._positional_params()
         self.replace_positional_params(args)
@@ -1033,15 +1115,21 @@ class HoneyPotShell:
         saved_loop_depth, self._loop_depth = self._loop_depth, 0
         self._function_depth += 1
 
-        def restore() -> None:
+        def restore_state() -> None:
             for key in self._positional_params():
                 del self.environ[key]
             self.environ.update(saved)
             self._loop_depth = saved_loop_depth
             self._function_depth -= 1
+
+        def restore() -> None:
+            restore_state()
             self._advance()
 
-        self.cmdpending[0:0] = [*body, _Continuation(restore, is_function_end=True)]
+        self.cmdpending[0:0] = [
+            *body,
+            _Continuation(restore, is_function_end=True, on_discard=restore_state),
+        ]
         self._advance()
 
     def return_from_function(self) -> bool:
@@ -1094,6 +1182,22 @@ class HoneyPotShell:
         return True, bool(tokens)
 
     def runCommand(self):
+        budget = self._budget
+        budget.used += 1
+        if budget.used > MAX_COMMANDS_PER_LINE or (
+            budget.active
+            and time.thread_time() - budget.turn_start > MAX_SECONDS_PER_TURN
+        ):
+            if budget.used <= MAX_COMMANDS_PER_LINE + 1:
+                self._log.info(
+                    "Line stopped after {count} commands", count=budget.used - 1
+                )
+                # Count the line as spent, so the shells still working on
+                # it stop at their next command.
+                budget.used = MAX_COMMANDS_PER_LINE + 2
+            self._abandon_line()
+            return
+
         # A pending break / continue: drop the rest of the current loop body up
         # to the innermost loop continuation, which consumes the signal.
         if self._loop_signal is not None:

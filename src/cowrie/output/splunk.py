@@ -65,7 +65,7 @@ class Output(cowrie.core.output.Output):
         else:
             splunkentry["host"] = event["sensor"]
         splunkentry["event"] = event
-        self.postentry(splunkentry)
+        self.send_limited(lambda: self.postentry(splunkentry))
 
     def postentry(self, entry):
         """
@@ -93,7 +93,12 @@ class Output(cowrie.core.output.Output):
 
         def cbResponse(response):
             if response.code == 200:
-                return
+                # Read the body even though nothing uses it: until it is read
+                # the connection stays open, and the send is not done. A body
+                # without a Content-Length arrives as a partial download.
+                d = client.readBody(response)
+                d.addErrback(lambda failure: failure.trap(client.PartialDownloadError))
+                return d
             else:
                 self._log.info(
                     "SplunkHEC response: {code} {phrase}",

@@ -67,6 +67,13 @@ def temp_download_path(prefix: str) -> str:
     )
 
 
+def sha256_file(path: str) -> str:
+    """The SHA-256 of a file, read in blocks: the file's size is the sender's
+    choice, so it is never held in memory as a whole."""
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
 class QuotaExceededError(Exception):
     """A file did not fit in download_quota_size and was discarded."""
 
@@ -151,8 +158,7 @@ def store_by_hash(path: str, artifact_dir: str) -> tuple[str, str, bool]:
 
     Raises QuotaExceededError when the file does not fit in
     download_quota_size. The file is deleted and what is stored stays."""
-    with open(path, "rb") as f:
-        shasum = hashlib.sha256(f.read()).hexdigest()
+    shasum = sha256_file(path)
     stored = os.path.join(artifact_dir, shasum)
     if os.path.exists(stored):
         os.remove(path)

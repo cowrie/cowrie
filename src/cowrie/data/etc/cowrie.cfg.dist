@@ -86,8 +86,19 @@ txtcmds_path = txtcmds
 # reaches the limit; time spent waiting, in 'sleep' or for input, is free.
 # A value of 0 means no limit.
 #
-# (default: 10)
-#session_cpu_limit = 10
+# (default: 30)
+#session_cpu_limit = 30
+
+
+# Text (in characters) one connection may produce by shell expansion before
+# it is disconnected: the values of variables and the output of command
+# substitutions, added up over the whole connection. Without a limit a
+# variable assigned from itself (x=$x$x) doubles with every statement and
+# exhausts the memory of the host. Text the client types is not counted.
+# A value of 0 means no limit.
+#
+# (default: 1048576)
+#session_expansion_limit = 1048576
 
 
 # Maximum file size (in bytes) for downloaded files to be stored in 'download_path'.
@@ -124,9 +135,11 @@ ttylog = true
 # (default: ttylog_path = %(state_path)s/tty)
 ttylog_path = ${honeypot:state_path}/tty
 
-# Maximum size (in bytes) of one session's TTY log. A session that fills it
-# is disconnected, since a session producing this much terminal traffic is
-# flooding rather than being observed. A value of 0 means no limit.
+# Maximum size (in bytes) of one session's TTY log. A session of the emulated
+# shell that fills it is disconnected, since a session producing this much
+# terminal traffic is flooding rather than being observed. In the proxies the
+# log stops growing there and the session goes on. A value of 0 means no
+# limit.
 # (default: 10485760)
 #ttylog_limit_size = 10485760
 

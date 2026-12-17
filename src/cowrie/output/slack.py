@@ -9,6 +9,7 @@ import time
 from typing import Any
 
 from slack import WebClient
+from twisted.internet import threads
 from twisted.logger import Logger
 
 import cowrie.core.output
@@ -21,6 +22,10 @@ class Output(cowrie.core.output.Output):
     """
 
     _log = Logger()
+    # Each post holds a thread of the reactor's pool, which DNS lookups and
+    # other plugins share, and Slack limits how fast one may post: one at a
+    # time.
+    max_active_sends = 1
 
     def start(self) -> None:
         self.name = "slack output engine"
@@ -182,7 +187,15 @@ class Output(cowrie.core.output.Output):
             # Original JSON format for backward compatibility
             message = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {json.dumps(event, indent=4, sort_keys=True)}"
 
-        self.sc.chat_postMessage(
-            channel=self.slack_channel,
-            text=message,
+        # WebClient waits for Slack's answer; in a thread, so the reactor,
+        # and every session with it, does not wait too.
+        self.send_limited(
+            lambda: threads.deferToThread(
+                self.sc.chat_postMessage,
+                channel=self.slack_channel,
+                text=message,
+            ).addErrback(self._post_failed)
         )
+
+    def _post_failed(self, failure: Any) -> None:
+        self._log.info("Slack request failed: {error}", error=failure.getErrorMessage())

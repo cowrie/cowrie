@@ -17,6 +17,11 @@ from cowrie.core.config import CowrieConfig
 from cowrie.core.utils import escape_nonprintable
 from cowrie.ssh_proxy.protocols import base_protocol
 
+# Longest SFTP message the parser waits for, OpenSSH's SFTP_MAX_MSG_LENGTH:
+# its sftp-server refuses anything longer. The length is the client's to
+# choose, up to 4 GiB, and the message is buffered until it is complete.
+MAX_MESSAGE_LENGTH = 256 * 1024
+
 # PACKETLAYOUT = {
 #     1: "SSH_FXP_INIT",
 #     # ['uint32', 'version'], [['string', 'extension_name'], ['string', 'extension_data']]]
@@ -63,8 +68,13 @@ class SFTP(base_protocol.BaseProtocol):
     command: bytes = b""
     payloadSize: int = 0
     payloadOffset: int = 0
-    theFile: bytes = b""
+    theFile: bytearray
     parentPacket: base_protocol.BaseProtocol
+    # An upload larger than download_limit_size is not captured.
+    uploadLimit: int = CowrieConfig.getint(
+        "honeypot", "download_limit_size", fallback=0
+    )
+    uploadTooLarge: bool = False
 
     def __init__(self, uuid, chan_name, ssh):
         super().__init__(uuid, chan_name, ssh)
@@ -77,6 +87,9 @@ class SFTP(base_protocol.BaseProtocol):
 
         self.parent: str
         self.offset: int = 0
+        self.theFile = bytearray()
+        # Directions whose stream the parser has given up on.
+        self.stopped: set[str] = set()
 
     def parse_packet(self, parent: str, data: bytes) -> None:
         self.parent = parent
@@ -93,11 +106,26 @@ class SFTP(base_protocol.BaseProtocol):
         # accumulate until a whole one is present and then take every whole
         # message the buffer holds. Anything left over stays for the next call
         # rather than being read as though it belonged to this message.
+        if parent in self.stopped:
+            return
         packet = self.parentPacket
         packet.buffer += data
 
         while len(packet.buffer) >= 4:
             length = int.from_bytes(packet.buffer[:4], byteorder="big")
+            if length > MAX_MESSAGE_LENGTH:
+                # No SFTP server takes this message; the stream cannot be
+                # followed any further, and waiting for it would buffer
+                # whatever the client sends.
+                self._log.info(
+                    "{parent}[SFTP] Message of {length} bytes is too long, "
+                    "no longer parsing this direction",
+                    parent=parent,
+                    length=length,
+                )
+                self.stopped.add(parent)
+                packet.buffer = b""
+                return
             if len(packet.buffer) - 4 < length:
                 # The body has not all arrived yet.
                 return
@@ -106,6 +134,24 @@ class SFTP(base_protocol.BaseProtocol):
             packet.packetSize = length
             packet.buffer = packet.buffer[4 + length :]
             self.handle_packet(parent)
+
+    def _capture_write(self, offset: int, chunk: bytes) -> None:
+        """Copy one SFTP write into the captured upload, in place, so each
+        write costs its own length rather than the length of the file so far.
+        A write past download_limit_size ends the capture."""
+        if self.uploadTooLarge:
+            return
+        end = offset + len(chunk)
+        if self.uploadLimit and end > self.uploadLimit:
+            self.uploadTooLarge = True
+            self.theFile = bytearray()
+            return
+        if offset >= len(self.theFile):
+            # A write at or past the end is appended, as it always was here;
+            # padding a gap would cost memory the client never sent.
+            self.theFile += chunk
+        else:
+            self.theFile[offset:end] = chunk
 
     def handle_packet(self, parent: str) -> None:
         self.packetSize: int = self.parentPacket.packetSize
@@ -137,7 +183,8 @@ class SFTP(base_protocol.BaseProtocol):
 
             if pflags[6] == "1":
                 self.command = b"put " + self.path
-                self.theFile = b""
+                self.theFile = bytearray()
+                self.uploadTooLarge = False
                 # self.out.download_started(self.uuid, self.path)
             elif pflags[7] == "1":
                 self.command = b"get " + self.path
@@ -163,7 +210,7 @@ class SFTP(base_protocol.BaseProtocol):
         elif sftp_num == filetransfer.FXP_WRITE:
             if self.handle == self.extract_string():
                 self.offset = self.extract_int(8)
-                self.theFile = self.theFile[: self.offset] + self.extract_data()
+                self._capture_write(self.offset, self.extract_data())
 
         elif sftp_num == filetransfer.FXP_HANDLE:
             if self.packetID == self.prevID:
@@ -219,6 +266,15 @@ class SFTP(base_protocol.BaseProtocol):
                         parent=parent,
                         path=escape_nonprintable(self.path),
                     )
+
+                    if self.uploadTooLarge:
+                        self._log.info(
+                            "{parent} [SFTP] Upload larger than "
+                            "download_limit_size, not stored: {path}",
+                            parent=parent,
+                            path=escape_nonprintable(self.path),
+                        )
+                        return
 
                     # TODO: should use artifact functions
                     shasum = hashlib.sha256(self.theFile).hexdigest()

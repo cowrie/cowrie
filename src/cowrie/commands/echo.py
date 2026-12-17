@@ -5,13 +5,10 @@
 
 from __future__ import annotations
 
-import codecs
 import getopt
-import re
 from typing import TYPE_CHECKING, Any
 
-from twisted.logger import Logger
-
+from cowrie.commands.printf import expand_escapes
 from cowrie.shell.command import HoneyPotCommand
 
 if TYPE_CHECKING:
@@ -21,8 +18,6 @@ commands: dict[str, Callable[..., Any]] = {}
 
 
 class Command_echo(HoneyPotCommand):
-    _log = Logger()
-
     def call(self) -> None:
         newline = True
         escape_decode = False
@@ -39,31 +34,15 @@ class Command_echo(HoneyPotCommand):
         except Exception:
             args = self.args
 
-        try:
-            # replace r'\\x' with r'\x'
-            string = " ".join(args).replace(r"\\x", r"\x")
-
-            # replace single character escape \x0 with \x00
-            string = re.sub(
-                r"(?<=\\)x([0-9a-fA-F])(?=\\|\"|\'|\s|$)", r"x0\g<1>", string
-            )
-
-            # if the string ends with \c escape, strip it and set newline flag to False
-            if string.endswith("\\c"):
-                string = string[:-2]
-                newline = False
-
-            if newline is True:
-                string += "\n"
-
-            if escape_decode:
-                data: bytes = codecs.escape_decode(string)[0]
-                self.writeBytes(data)
-            else:
-                self.write(string)
-
-        except ValueError:
-            self._log.info("echo command received Python incorrect hex escape")
+        string = " ".join(args)
+        if escape_decode:
+            data, stopped = expand_escapes(string, in_echo=True)
+            # \c ends the output there, the newline included.
+            if newline and not stopped:
+                data += b"\n"
+            self.writeBytes(data)
+        else:
+            self.write(string + "\n" if newline else string)
 
 
 commands["/bin/echo"] = Command_echo

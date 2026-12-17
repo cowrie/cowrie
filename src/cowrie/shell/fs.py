@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import copy
 import errno
-import hashlib
 import os
 import posixpath
 import stat
@@ -24,6 +23,7 @@ from cowrie.core import honeyfs
 from cowrie.core.artifact import (
     report_upload_discarded,
     reserve_quota,
+    sha256_file,
     temp_download_path,
 )
 from cowrie.core.config import CowrieConfig
@@ -623,8 +623,7 @@ class HoneyPotFilesystem:
         os.close(fd)
         hostfile: str = self.tempfiles.pop(fd)
         filename: str = self.filenames.pop(fd)
-        with open(hostfile, "rb") as f:
-            shasum: str = hashlib.sha256(f.read()).hexdigest()
+        shasum: str = sha256_file(hostfile)
         download_path: str = CowrieConfig.get("honeypot", "download_path")
         shasumfile: str = download_path + "/" + shasum
         size: int = os.path.getsize(hostfile)

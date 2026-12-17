@@ -89,10 +89,14 @@ def _take(text: str, i: int, digits: str, limit: int) -> str:
     return text[i:end]
 
 
-def expand_escapes(text: str, *, in_b: bool = False) -> tuple[bytes, bool]:
+def expand_escapes(
+    text: str, *, in_b: bool = False, in_echo: bool = False
+) -> tuple[bytes, bool]:
     """Expand backslash escapes as printf does in its format (``in_b`` False)
-    or in a %b argument (``in_b`` True). Returns the bytes and whether a \\c
-    in a %b argument ended the output."""
+    or in a %b argument (``in_b`` True). ``in_echo`` is for ``echo -e``, which
+    takes what %b does but leaves \\", \\', \\? and \\NNN without the 0 alone. Returns the bytes and
+    whether a \\c in a %b or echo argument ended the output."""
+    in_b = in_b or in_echo
     out = bytearray()
     i = 0
     while i < len(text):
@@ -102,13 +106,14 @@ def expand_escapes(text: str, *, in_b: bool = False) -> tuple[bytes, bool]:
             i += 1
             continue
         nxt = text[i + 1]
-        if nxt in _SIMPLE_ESCAPES:
+        if nxt in _SIMPLE_ESCAPES and not (in_echo and nxt in "\"'?"):
             out += _SIMPLE_ESCAPES[nxt]
             i += 2
         elif in_b and nxt == "c":
             return bytes(out), True
-        elif nxt in _OCTAL:
-            # The format takes \NNN; %b takes \0NNN (and \NNN without the 0).
+        elif nxt in _OCTAL and not (in_echo and nxt != "0"):
+            # The format takes \NNN; %b takes \0NNN (and \NNN without the 0);
+            # echo -e takes only \0NNN.
             start = i + 2 if in_b and nxt == "0" else i + 1
             digits = _take(text, start, _OCTAL, 3)
             out.append(int(digits or "0", 8) & 0xFF)
@@ -155,7 +160,9 @@ class Command_printf(HoneyPotCommand):
         except _Stop:
             pass
         if var is not None:
-            self.environ[var] = out.decode("utf-8", errors="replace")
+            value = out.decode("utf-8", errors="replace")
+            self.protocol.user.server.expansion.charge(len(value))
+            self.environ[var] = value
         else:
             self.writeBytes(bytes(out))
         self.exit_code = self.status

@@ -27,6 +27,14 @@ from cowrie.core.artifact import (
 )
 from cowrie.core.download import report_download
 
+try:
+    import tracemalloc
+
+    _HAS_TRACEMALLOC = True
+except ImportError:
+    # PyPy has no tracemalloc.
+    _HAS_TRACEMALLOC = False
+
 
 class ArtifactDuplicateTests(unittest.TestCase):
     """close() must record whether the content already existed on disk."""
@@ -365,6 +373,43 @@ class ArtifactQuotaTests(unittest.TestCase):
             events.dispatch.call_args.args[0], "cowrie.session.file_download"
         )
         self.assertEqual(events.dispatch.call_args.kwargs["outfile"], a.shasumFilename)
+
+
+class StoreByHashMemoryTests(unittest.TestCase):
+    """Hashing a finished file must not hold the whole file in memory: its
+    size is the sender's choice."""
+
+    SIZE = 64 * 1024 * 1024
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+
+    def tearDown(self) -> None:
+        for name in os.listdir(self.tmpdir):
+            os.remove(os.path.join(self.tmpdir, name))
+        os.rmdir(self.tmpdir)
+
+    @unittest.skipUnless(_HAS_TRACEMALLOC, "requires tracemalloc")
+    def test_large_file_is_hashed_in_blocks(self) -> None:
+        path = os.path.join(self.tmpdir, "large")
+        with open(path, "wb") as f:
+            # A hole: takes no space on disk, reads back as zeros.
+            f.truncate(self.SIZE)
+        expected = hashlib.sha256()
+        for _ in range(self.SIZE // (1024 * 1024)):
+            expected.update(bytes(1024 * 1024))
+
+        tracemalloc.start()
+        try:
+            shasum, stored, duplicate = store_by_hash(path, self.tmpdir)
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        self.assertEqual(shasum, expected.hexdigest())
+        self.assertEqual(stored, os.path.join(self.tmpdir, shasum))
+        self.assertFalse(duplicate)
+        self.assertLess(peak, self.SIZE // 8)
 
 
 if __name__ == "__main__":

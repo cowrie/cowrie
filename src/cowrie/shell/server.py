@@ -44,7 +44,7 @@ class CpuAllowance:
     input uses no CPU time.
     """
 
-    limit: float = CowrieConfig.getfloat("honeypot", "session_cpu_limit", fallback=10.0)
+    limit: float = CowrieConfig.getfloat("honeypot", "session_cpu_limit", fallback=30.0)
     refill_rate: float = 0.1
 
     def __init__(
@@ -94,6 +94,36 @@ class CpuAllowance:
         return self.available <= 0
 
 
+class ExpansionAllowance:
+    """
+    The text one connection may produce by shell expansion, in characters.
+
+    Expansions are not input, so the input limits do not bound them: a
+    variable assigned from itself (``x=$x$x``) doubles with every statement,
+    and a short line can fill many variables from one large one. Every
+    variable, arithmetic and command-substitution result of the connection
+    is charged here, in whichever shell or subshell it happens. The
+    allowance never refills, so the expanded text a connection holds in
+    memory cannot pass ``limit``.
+    """
+
+    limit: int = CowrieConfig.getint(
+        "honeypot", "session_expansion_limit", fallback=1048576
+    )
+
+    def __init__(self) -> None:
+        # All the characters charged so far.
+        self.used = 0
+
+    def charge(self, size: int) -> None:
+        """Charge ``size`` characters to the allowance."""
+        self.used += size
+
+    def spent(self) -> bool:
+        """Whether the allowance is used up. A limit of 0 means no limit."""
+        return bool(self.limit) and self.used > self.limit
+
+
 class CowrieServer:
     """
     The emulated machine of one connection. Every channel and SFTP
@@ -105,6 +135,7 @@ class CowrieServer:
     def __init__(self, realm: IRealm) -> None:
         self.fs: fs.HoneyPotFilesystem | None = None
         self.cpu = CpuAllowance()
+        self.expansion = ExpansionAllowance()
         self.process = None
         # The connection's sshd process and the last process ID one of its
         # channels handed out; the first channel chooses them.

@@ -77,6 +77,15 @@ outbound_total = Counter(
     ["dst_ip", "dst_port"],
 )
 
+# Label values taken from what the client sends (usernames, commands,
+# addresses) are bounded: every distinct value is a time series the client
+# library keeps, and serves on every scrape, for the life of the process.
+# Past MAX_LABEL_VALUES distinct values per metric, new ones count as
+# OTHER_LABEL; each value is cut to MAX_LABEL_LENGTH characters.
+MAX_LABEL_VALUES = 1000
+MAX_LABEL_LENGTH = 64
+OTHER_LABEL = "other"
+
 loop_lag_hist = Histogram("cowrie_event_loop_lag_seconds", "Twisted reactor lag (s)")
 py_exceptions = Counter(
     "cowrie_python_exceptions_total", "Uncaught Python exceptions", ["exception"]
@@ -103,6 +112,7 @@ class Output(cowrie.core.output.Output):
 
         # Helper structures
         self._start_times: dict[str, float] = {}
+        self._label_values: dict[str, set[str | tuple[str, str]]] = {}
         self._srcip_seen_5m: set[str] = set()
         self._srcip_seen_60m: set[str] = set()
 
@@ -162,9 +172,9 @@ class Output(cowrie.core.output.Output):
         sessions_active.labels(transport, sensor).inc()
         self._start_times[sid] = ev["time"] if "time" in ev else time.time()
 
-        ip = ev.get("src_ip", "unknown")
-        asn = ev.get("src_persist_as", "UNK")
-        source_ip_total.labels(ip, asn).inc()
+        ip = str(ev.get("src_ip", "unknown"))
+        asn = str(ev.get("src_persist_as", "UNK"))
+        source_ip_total.labels(*self._label_pair("source_ip", ip, asn)).inc()
 
     def _on_session_closed(self, ev: dict[str, Any]) -> None:
         sid = ev["session"]
@@ -179,14 +189,16 @@ class Output(cowrie.core.output.Output):
 
     def _on_login(self, ev: dict[str, Any], *, success: bool) -> None:
         res = "success" if success else "fail"
-        user = ev.get("username", "unknown")
+        user = self._label("username", str(ev.get("username", "unknown")))
         passwd = ev.get("password", "")
         login_attempts.labels(res, user).inc()
         if passwd:
             password_length.observe(len(str(passwd)))
 
     def _on_command(self, ev: dict[str, Any]) -> None:
-        cmd = ev.get("input", "").strip().split(" ")[0][:30]  # first token
+        cmd = self._label(
+            "command", ev.get("input", "").strip().split(" ")[0][:30]
+        )  # first token
         commands_total.labels(cmd, self.host_label).inc()
 
     def _on_download(self, ev: dict[str, Any]) -> None:
@@ -197,9 +209,32 @@ class Output(cowrie.core.output.Output):
         dl_time_hist.labels(proto).observe(dtime)
 
     def _on_outbound(self, ev: dict[str, Any]) -> None:
-        dst_ip = ev.get("dst_ip", "unknown")
+        dst_ip = str(ev.get("dst_ip", "unknown"))
         dst_port = str(ev.get("dst_port", "0"))
-        outbound_total.labels(dst_ip, dst_port).inc()
+        outbound_total.labels(*self._label_pair("outbound", dst_ip, dst_port)).inc()
+
+    def _label(self, metric: str, value: str) -> str:
+        """The label value to use for ``value`` (see MAX_LABEL_VALUES)."""
+        value = value[:MAX_LABEL_LENGTH]
+        return value if self._admit(metric, value) else OTHER_LABEL
+
+    def _label_pair(self, metric: str, first: str, second: str) -> tuple[str, str]:
+        """The two label values to use for a series with two client-chosen
+        labels. Each is cut before the pair is counted, so a long first value
+        cannot hide the second from the bound."""
+        pair = (first[:MAX_LABEL_LENGTH], second[:MAX_LABEL_LENGTH])
+        return pair if self._admit(metric, pair) else (OTHER_LABEL, OTHER_LABEL)
+
+    def _admit(self, metric: str, key: str | tuple[str, str]) -> bool:
+        """Whether ``key`` gets a series of its own: it has one already, or
+        the metric has fewer than MAX_LABEL_VALUES."""
+        seen = self._label_values.setdefault(metric, set())
+        if key in seen:
+            return True
+        if len(seen) >= MAX_LABEL_VALUES:
+            return False
+        seen.add(key)
+        return True
 
     def _report_loop_lag(self) -> None:
         before = time.time()

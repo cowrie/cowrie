@@ -7,11 +7,14 @@
 
 from __future__ import annotations
 
+import itertools
 import os
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
+from cowrie.shell.server import CpuAllowance
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
 
@@ -448,3 +451,85 @@ class FlowControlTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WorkLimitTests(unittest.TestCase):
+    """Commands that finish at once run in one reactor turn, so the work one
+    line may start is bounded: a recursive function or loops nested in loops
+    must give the prompt back instead of holding every session."""
+
+    def setUp(self) -> None:
+        # The clock stands still, so only the limit a test is about can end
+        # its line, however slow the machine is.
+        clock = patch("time.thread_time", lambda: 0.0)
+        clock.start()
+        self.addCleanup(clock.stop)
+        # The CPU allowance of the connection would end a line on a slow
+        # interpreter first; it is not what these tests are about.
+        allowance = patch.object(CpuAllowance, "limit", 0.0)
+        allowance.start()
+        self.addCleanup(allowance.stop)
+        self.proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+        self.tr = FakeTransport("", "31337")
+        self.proto.makeConnection(self.tr)
+        self.tr.clear()
+
+    def tearDown(self) -> None:
+        self.proto.connectionLost()
+
+    def _run(self, line: str) -> bytes:
+        self.tr.clear()
+        self.proto.lineReceived(line.encode())
+        value = bytes(self.tr.value())
+        self.assertTrue(value.endswith(PROMPT), value[-200:])
+        return value[: -len(PROMPT)]
+
+    def test_recursive_function_stops_at_the_nesting_limit(self) -> None:
+        """As bash with FUNCNEST: the error, and the rest of the line is
+        discarded."""
+        self.assertEqual(
+            self._run("f() { f; }; f; echo after"),
+            b"-bash: f: maximum function nesting level exceeded (1000)\n",
+        )
+
+    def test_caller_state_is_restored_after_the_nesting_limit(self) -> None:
+        self._run("set -- a b")
+        self._run("f() { f x y z; }; f")
+        self.assertEqual(self._run("echo $1 $#"), b"a 2\n")
+
+    def test_nested_loops_stop_at_the_command_limit(self) -> None:
+        self.assertEqual(
+            self._run(
+                "while :; do while :; do while :; do :; done; done; done; echo after"
+            ),
+            b"",
+        )
+
+    def test_next_line_runs_after_a_stopped_line(self) -> None:
+        self._run("while :; do while :; do while :; do :; done; done; done")
+        self.assertEqual(self._run("echo next"), b"next\n")
+
+    def test_line_stops_when_it_runs_too_long(self) -> None:
+        """Expensive commands reach the time limit before the count. The
+        fake clock moves ten seconds per reading: past the limit at once."""
+        clock = itertools.count(0.0, 10.0)
+        with patch("time.thread_time", lambda: next(clock)):
+            self.assertEqual(self._run("echo 1; echo 2"), b"")
+        self.assertEqual(self._run("echo next"), b"next\n")
+
+    def test_time_other_processes_use_does_not_count(self) -> None:
+        """Only the CPU time this thread uses counts. On a busy host the
+        wall clock runs on while other processes have the CPU; that time
+        must not end a line."""
+        clock = itertools.count(0.0, 10.0)
+        with patch("time.monotonic", lambda: next(clock)):
+            self.assertEqual(self._run("echo 1; echo 2"), b"1\n2\n")
+
+    def test_long_loop_within_the_limit_runs_in_full(self) -> None:
+        digits = "0 1 2 3 4 5 6 7 8 9"
+        line = (
+            f"n=0; for a in {digits}; do for b in {digits}; do "
+            f"for c in {digits}; do for d in {digits}; do n=$((n+1)); "
+            "done; done; done; done; echo $n"
+        )
+        self.assertEqual(self._run(line), b"10000\n")
