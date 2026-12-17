@@ -58,9 +58,9 @@ class TestHoneypotPasswordChecker(unittest.TestCase):
 
     def test_unknown_auth_class_falls_back_to_userdb(self) -> None:
         CowrieConfig.set("honeypot", "auth_class", "NoSuchAuthClass")
-        checker = HoneypotPasswordChecker()
         with patch.object(auth, "UserDB") as mock_userdb:
             mock_userdb.return_value.checklogin.return_value = False
+            checker = HoneypotPasswordChecker()
             result = checker.checkUserPass(b"root", b"toor", "1.2.3.4", self.events)
         self.assertFalse(result)
         mock_userdb.assert_called_once()
@@ -76,16 +76,17 @@ class TestHoneypotPasswordChecker(unittest.TestCase):
         mock_userdb.assert_not_called()
 
     def test_missing_dotted_auth_class_is_an_error(self) -> None:
+        """A dotted name that names nothing stops the checker from being made,
+        so cowrie fails at startup instead of at each login."""
         CowrieConfig.set("honeypot", "auth_class", "no_such_module.NoSuchAuth")
-        checker = HoneypotPasswordChecker()
         with self.assertRaises(ObjectNotFound):
-            checker.checkUserPass(b"root", b"toor", "1.2.3.4", self.events)
+            HoneypotPasswordChecker()
 
     def test_credentials_with_control_bytes_are_escaped(self) -> None:
         """Attacker-controlled username/password must not log raw control bytes."""
-        checker = HoneypotPasswordChecker()
         with patch.object(auth, "UserDB") as mock_userdb:
             mock_userdb.return_value.checklogin.return_value = False
+            checker = HoneypotPasswordChecker()
             checker.checkUserPass(b"ro\x00ot", b"pa\r\nss", "1.2.3.4", self.events)
 
         events = login_events(self.dispatched)
@@ -97,10 +98,10 @@ class TestHoneypotPasswordChecker(unittest.TestCase):
     def test_login_event_carries_session_identity(self) -> None:
         """Login events must arrive attributed through the credentials'
         EventLog, not reconstructed from the log context."""
-        checker = HoneypotPasswordChecker()
         creds = UsernamePasswordIP(b"root", b"toor", "1.2.3.4", events=self.events)
         with patch.object(auth, "UserDB") as mock_userdb:
             mock_userdb.return_value.checklogin.return_value = True
+            checker = HoneypotPasswordChecker()
             checker.requestAvatarId(creds)
 
         events = login_events(self.dispatched)
