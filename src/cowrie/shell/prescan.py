@@ -111,13 +111,17 @@ class ScanResult:
     ``heredoc`` for a body without its delimiter. ``incomplete_line`` is
     where bash reports it: the opener's line for quotes, backticks and
     ``${``, the last line for the others. ``truncated`` is set when the bodies
-    together ran past the size cap and lines were lost.
+    together ran past the size cap and lines were lost. ``open_bodies``
+    lists the here-documents whose body started and ran to the end of the
+    input: the lines that come next belong to them, whatever else is still
+    open around them (a ``$(`` or a ``(``).
     """
 
     stripped: str
     heredocs: dict[int, HereDoc] = field(default_factory=dict)
     cuts: list[tuple[int, int]] = field(default_factory=list)
     line_gaps: list[tuple[int, int]] = field(default_factory=list)
+    open_bodies: list[HereDoc] = field(default_factory=list)
     incomplete: str | None = None
     incomplete_line: int = 0
     truncated: bool = False
@@ -153,6 +157,7 @@ class _Scanner:
         self.heredocs: dict[int, HereDoc] = {}
         self.cuts: list[tuple[int, int]] = []
         self.line_gaps: list[tuple[int, int]] = []
+        self.open_bodies: list[HereDoc] = []
         self.lines_removed = 0  # lines of bodies and delimiters cut so far
         self.pieces: list[str] = []  # the stripped text, in order
         self.kept_from = 0  # start of the original text not yet copied out
@@ -213,6 +218,7 @@ class _Scanner:
             heredocs=self.heredocs,
             cuts=self.cuts,
             line_gaps=self.line_gaps,
+            open_bodies=self.open_bodies,
             incomplete=incomplete,
             incomplete_line=incomplete_line,
             truncated=self.truncated,
@@ -459,7 +465,7 @@ class _Scanner:
                 self.line_gaps.append(
                     (self.line - self.lines_removed, self.lines_removed)
                 )
-            self.heredocs[spec.pos] = HereDoc(
+            heredoc = HereDoc(
                 body="".join(lines),
                 expand=spec.expand,
                 delimiter=spec.delimiter,
@@ -467,6 +473,9 @@ class _Scanner:
                 terminated=terminated,
                 strip_tabs=spec.strip_tabs,
             )
+            self.heredocs[spec.pos] = heredoc
+            if not terminated:
+                self.open_bodies.append(heredoc)
         self.pending.clear()
 
 

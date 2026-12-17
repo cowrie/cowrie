@@ -350,6 +350,33 @@ class HereDocShellTests(unittest.TestCase):
         self.assertIn(f" root {len(raw)} ".encode(), self.line(b"ls -l big.bin"))
         self.assertEqual(self.line(b"echo next"), b"next\n" + PROMPT)
 
+    def test_large_body_in_a_substitution_is_read_in_one_parse(self) -> None:
+        # The open "$(" is what the input still needs first, but the body
+        # inside it is buffered all the same.
+        raw, lines = self.payload(1500)
+        real_parse = BashParser.parse
+        with mock.patch.object(
+            BashParser, "parse", autospec=True, side_effect=real_parse
+        ) as parse:
+            self.feed(b"x=$(base64 -d << '__B64__' | wc -c", *lines, b"__B64__")
+            self.assertEqual(self.line(b")"), PROMPT)
+        self.assertLessEqual(parse.call_count, 4)
+        self.assertEqual(self.line(b"echo $x"), f"{len(raw)}\n".encode() + PROMPT)
+
+    def test_bodies_inside_open_groups(self) -> None:
+        # bash: a ")" in a body does not close the "$(", and a line inside a
+        # quote that spans lines is no body line, even when it reads like
+        # the delimiter.
+        self.feed(b"x=$(cat <<E", b"a)b", b"E", b")")
+        self.assertEqual(self.line(b'echo "[$x]"'), b"[a)b]\n" + PROMPT)
+        self.assertEqual(
+            self.feed(b"( cat <<E", b"in group", b"E", b")"), b"in group\n" + PROMPT
+        )
+        self.assertEqual(
+            self.feed(b'cat <<E "x', b"E", b'"', b"body", b"E"),
+            b"cat: x\nE\n: No such file or directory\n" + PROMPT,
+        )
+
     def test_body_does_not_count_against_max_input_size(self) -> None:
         override_option(self, "shell", "max_input_size", "100")
         body = [b"y" * 60] * 5

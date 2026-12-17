@@ -558,9 +558,12 @@ class SyntaxError_:
     # The input ended before the construct did. ``opener`` names what is
     # still open: the closing quote, backtick, ``)`` or ``}`` bash reports in
     # "unexpected EOF while looking for matching `X'", ``\\`` for a trailing
-    # backslash, ``heredoc`` for a body without its delimiter (``heredocs``
-    # lists them, for the warning), or empty for a compound command or
-    # operator still waiting for more words ("unexpected end of file").
+    # backslash, ``heredoc`` for a body without its delimiter, or empty for
+    # a compound command or operator still waiting for more words
+    # ("unexpected end of file"). ``heredocs`` lists the bodies still
+    # awaiting their delimiter, also inside an open ``$(`` or ``(``: a shell
+    # fed line by line stores the next lines for them, and bash warns about
+    # them when the input ends.
     incomplete: bool = False
     opener: str = ""
     heredocs: list[HereDoc] = field(default_factory=list)
@@ -711,12 +714,18 @@ class BashParser:
                     lineno=scanned.incomplete_line + self._line_offset,
                     incomplete=True,
                     opener=scanned.incomplete,
+                    heredocs=scanned.open_bodies,
                 )
             ]
         if scanned.incomplete == "(":
             # bash reports an open "(" group like any unfinished compound.
             return [
-                SyntaxError_(token="", lineno=self._end_line(text), incomplete=True)
+                SyntaxError_(
+                    token="",
+                    lineno=self._end_line(text),
+                    incomplete=True,
+                    heredocs=scanned.open_bodies,
+                )
             ]
         if scanned.truncated:
             self._log.info(

@@ -243,8 +243,8 @@ class HoneyPotShell:
         # While a here-document body is being read, the here-documents whose
         # delimiter is still awaited (in order), the characters of all bodies
         # kept so far in the pending input, and the body lines dropped past
-        # max_heredoc_size. The bodies share the limit: one line can open
-        # any number of here-documents. Nothing inside a body can change what the
+        # max_heredoc_size. The bodies share the limit: one line can open any
+        # number of here-documents. Nothing inside a body can change what the
         # parser makes of the input, so such lines are only buffered until
         # the delimiter line arrives (see _buffer_heredoc_line).
         self._heredoc_wait: list[HereDoc] = []
@@ -532,11 +532,8 @@ class HoneyPotShell:
     def _await_heredocs(self, incomplete: SyntaxError_) -> None:
         """Note, after a parse that came back incomplete, which here-document
         delimiters it is waiting for: none unless the input ended inside a
-        body."""
-        if incomplete.opener == "heredoc":
-            self._heredoc_wait = list(incomplete.heredocs)
-        else:
-            self._heredoc_wait = []
+        body, which may also sit inside an open ``$(`` or ``(``."""
+        self._heredoc_wait = list(incomplete.heredocs)
 
     def _buffer_heredoc_line(self, line: str) -> bool:
         """Take a line that arrives while a here-document body is open.
