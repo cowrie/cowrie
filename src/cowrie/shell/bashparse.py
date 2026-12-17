@@ -106,7 +106,7 @@ from twisted.logger import Logger
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import arithmetic
 from cowrie.shell.parser import Field, HereDocBody
-from cowrie.shell.prescan import ARITH_BODY, HereDoc, scan
+from cowrie.shell.prescan import ARITH_BODY, HereDoc, kept_exceeds, scan
 
 # Grammar for the supported bash subset. Whitespace is significant as a word
 # separator, so it is matched explicitly rather than ignored: adjacent atoms
@@ -302,16 +302,13 @@ def exceeds_input_limit(text: str) -> bool:
     sees, not what the attacker sent: the pre-scanner lifts here-document
     bodies out before the grammar runs, so a large base64 payload fed to
     ``base64 -d << EOF`` is fine while the same number of characters of
-    commands is not. A text longer than ``max_input_size`` plus one
-    maximal body is refused without scanning it.
+    commands is not. The scan stops once the text left for the grammar
+    passes the limit, so refusing a large file costs little.
     """
     limit = max_input_size()
     if len(text) <= limit:
         return False
-    heredoc_cap = max_heredoc_size()
-    if len(text) > limit + heredoc_cap:
-        return True
-    return len(scan(text, max_heredoc=heredoc_cap).stripped) > limit
+    return kept_exceeds(text, limit, max_heredoc=max_heredoc_size())
 
 
 def gc_collect_threshold() -> int:

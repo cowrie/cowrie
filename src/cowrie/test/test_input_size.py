@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from typing import ClassVar
 
@@ -172,10 +173,22 @@ class HeredocBodyTests(unittest.TestCase):
         text = "cat <<EOF\n" + "x\n" * 5000 + "EOF\n"
         self.assertFalse(exceeds_input_limit(text))
 
-    def test_text_past_the_limit_plus_one_body_is_refused_unscanned(self) -> None:
-        override_option(self, "shell", "max_heredoc_size", "50")
-        text = "cat <<EOF\n" + "B" * 200 + "\nEOF\n"
+    def test_bodies_together_may_pass_max_heredoc_size(self) -> None:
+        # Each body is held to max_heredoc_size on its own; two that are
+        # longer together still leave a short text for the grammar.
+        body = ("B" * 59 + "\n") * 10
+        text = f"cat <<A >a\n{body}A\ncat <<B >b\n{body}B\n"
+        self.assertGreater(len(text), 100 + 1000)
+        self.assertFalse(exceeds_input_limit(text))
+
+    def test_long_text_is_refused_without_reading_all_of_it(self) -> None:
+        # The scan stops once the text left for the grammar passes the
+        # limit, so a large file that is no script costs little to refuse.
+        # Scanning all 5 MB of it takes over a second.
+        text = "echo 'a' \"b\" $(c)\n" * 250_000
+        start = time.process_time()
         self.assertTrue(exceeds_input_limit(text))
+        self.assertLess(time.process_time() - start, 0.5)
 
 
 class _HoldTerminal(HoneyPotCommand):

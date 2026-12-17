@@ -29,6 +29,7 @@ the cross-references in the code): where the two disagree, a line could be
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 
 # Frames of the context stack, named by the character that closes each
@@ -133,10 +134,17 @@ class _Pending:
     lineno: int
 
 
+class _KeptTooLong(Exception):
+    """The text left after lifting out the bodies passed ``max_kept``."""
+
+
 class _Scanner:
-    def __init__(self, text: str, max_heredoc: int) -> None:
+    def __init__(
+        self, text: str, max_heredoc: int, max_kept: int = sys.maxsize
+    ) -> None:
         self.text = text
         self.max_heredoc = max_heredoc
+        self.max_kept = max_kept
         self.n = len(text)
         self.i = 0
         self.line = 1
@@ -155,7 +163,11 @@ class _Scanner:
 
     def run(self) -> ScanResult:
         text, n = self.text, self.n
+        # Most scans have no limit; they skip the check.
+        limited = self.max_kept < n
         while self.i < n:
+            if limited and self.i - self.removed > self.max_kept:
+                raise _KeptTooLong
             frame = self.stack[-1][0] if self.stack else None
             if frame == _DQ:
                 self._in_double_quotes()
@@ -462,3 +474,15 @@ def scan(text: str, *, max_heredoc: int) -> ScanResult:
     at ``max_heredoc`` characters) and report whether the input is still
     lexically open. See :class:`ScanResult`."""
     return _Scanner(text, max_heredoc).run()
+
+
+def kept_exceeds(text: str, limit: int, *, max_heredoc: int) -> bool:
+    """Whether ``text`` is longer than ``limit`` once its here-document
+    bodies are lifted out. The scan stops as soon as it is: text outside a
+    body costs far more to scan than a body does, and none of it past
+    ``limit`` changes the answer."""
+    try:
+        scanned = _Scanner(text, max_heredoc, max_kept=limit).run()
+    except _KeptTooLong:
+        return True
+    return len(scanned.stripped) > limit
