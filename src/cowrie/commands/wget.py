@@ -19,9 +19,13 @@ from twisted.protocols.ftp import CommandFailed, FTPClient
 from twisted.python import failure
 from twisted.web.iweb import UNKNOWN_LENGTH
 
+from cowrie.core import download_options
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
 from cowrie.core.download import (
+    NOT_ALLOWED,
+    ONLY_FIRST_URL,
+    RATE_LIMITED,
     BlockedAddress,
     UnreachableAddress,
     capture_download,
@@ -29,6 +33,7 @@ from cowrie.core.download import (
     fetch,
     outbound_rate_limiter,
     report_download_failure,
+    report_download_refused,
 )
 from cowrie.core.network import (
     DownloadLimitExceeded,
@@ -170,6 +175,20 @@ class Command_wget(HoneyPotCommand):
     @inlineCallbacks
     def start(self):
         url: str
+        # Accept what the real wget accepts, keep what is implemented here.
+        try:
+            parsed = download_options.parse("wget", list(self.args))
+        except download_options.OptionError as err:
+            self.errorWrite(download_options.message("wget", err))
+            self.exit(2)
+            return
+        self.args = parsed.args
+        for unfetched in parsed.more_urls:
+            report_download_refused(
+                self,
+                unfetched if "://" in unfetched else f"http://{unfetched}",
+                ONLY_FIRST_URL,
+            )
         try:
             optlist, args = getopt.getopt(
                 self.args,
@@ -202,6 +221,9 @@ class Command_wget(HoneyPotCommand):
             self.print_usage_error("missing URL")
             self.exit()
             return
+
+        if parsed.notice:
+            self.write(parsed.notice.format(pid=self.pid))
 
         self.outfile = None
         self.quiet = False
@@ -261,6 +283,7 @@ class Command_wget(HoneyPotCommand):
                 "wget: rate limit exceeded for host: {host}. Simulating connection timeout",
                 host=self.host,
             )
+            report_download_refused(self, url, RATE_LIMITED)
 
             # Simulate connection timeout
             self.report(f"Connecting to {self.host}:{self.port}... ")
@@ -273,6 +296,7 @@ class Command_wget(HoneyPotCommand):
         allowed = yield communication_allowed(self.host)
         if not allowed:
             self._log.info("Attempt to access blocked network address")
+            report_download_refused(self, url, NOT_ALLOWED)
             if not self.quiet:
                 tm = time.strftime("%Y-%m-%d %H:%M:%S")
                 self.errorWrite(f"--{tm}--  {url}\n")
