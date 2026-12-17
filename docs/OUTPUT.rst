@@ -476,12 +476,18 @@ Attributes:
 cowrie.session.file_download.failed
 ===================================
 
-A download the attacker attempted did not complete.
+A download the attacker attempted did not complete. This includes a download
+Cowrie itself declined to attempt: the per-host rate limit was reached, the
+address is one Cowrie will not contact, or the name did not resolve.
 
 Attributes:
 
     * `url`: the URL that failed
-    * `error`: the failure reason (where available)
+    * `error`: the failure reason (where available); `rate limit exceeded`,
+      `address not allowed` or `name not resolved` for a download that was
+      not attempted. Only `tftp` reports `name not resolved`; `wget`, `curl`
+      and `ftpget` report `address not allowed` for a name that did not
+      resolve as well
 
 cowrie.session.file_upload
 ==========================
