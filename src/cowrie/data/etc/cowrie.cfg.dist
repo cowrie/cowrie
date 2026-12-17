@@ -687,12 +687,13 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 # (default: 16384)
 #max_input_size = 16384
 
-# Maximum characters kept of one here-document body (cat <<EOF ... EOF). This is
-# a memory cap only: a body never reaches the parser unexpanded (an unquoted
-# body larger than max_input_size is used literally), so lines beyond the cap
-# are dropped while the delimiter is still awaited, and the input is still
-# logged. Input typed or piped into a shell holds all its bodies to this
-# limit together, as one line can open any number of here-documents.
+# Maximum characters kept of the here-document bodies (cat <<EOF ... EOF) of
+# one input: a command line, a script, or the lines typed or piped into a shell
+# until they form whole commands. All bodies count together, as one line can
+# open any number of here-documents. This is a memory cap only: a body never
+# reaches the parser unexpanded (an unquoted body larger than max_input_size is
+# used literally), so lines beyond the cap are dropped, and the input is still
+# logged.
 # (default: 1048576)
 #max_heredoc_size = 1048576
 

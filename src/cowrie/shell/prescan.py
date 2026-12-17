@@ -110,8 +110,8 @@ class ScanResult:
     unfinished compound command; ``\\`` for a trailing backslash; or
     ``heredoc`` for a body without its delimiter. ``incomplete_line`` is
     where bash reports it: the opener's line for quotes, backticks and
-    ``${``, the last line for the others. ``truncated`` is set when a body
-    ran past the size cap and lost lines.
+    ``${``, the last line for the others. ``truncated`` is set when the bodies
+    together ran past the size cap and lines were lost.
     """
 
     stripped: str
@@ -157,6 +157,7 @@ class _Scanner:
         self.pieces: list[str] = []  # the stripped text, in order
         self.kept_from = 0  # start of the original text not yet copied out
         self.removed = 0  # characters cut so far: stripped pos = pos - removed
+        self.body_size = 0  # characters kept of all bodies so far
         self.word_start = True
         self.trailing_backslash = False
         self.truncated = False
@@ -427,7 +428,6 @@ class _Scanner:
         text, n = self.text, self.n
         for spec in self.pending:
             lines: list[str] = []
-            size = 0
             terminated = False
             consumed = 0
             while self.i < n:
@@ -449,9 +449,9 @@ class _Scanner:
                 if ends:
                     terminated = True
                     break
-                if size + len(line) + 1 <= self.max_heredoc:
+                if self.body_size + len(line) + 1 <= self.max_heredoc:
                     lines.append(line + "\n")
-                    size += len(line) + 1
+                    self.body_size += len(line) + 1
                 else:
                     self.truncated = True
             if consumed:
@@ -477,8 +477,8 @@ def ends_body(line: str, delimiter: str, strip_tabs: bool) -> bool:
 
 
 def scan(text: str, *, max_heredoc: int) -> ScanResult:
-    """Scan ``text`` in one pass: lift out here-document bodies (each capped
-    at ``max_heredoc`` characters) and report whether the input is still
+    """Scan ``text`` in one pass: lift out here-document bodies (together
+    capped at ``max_heredoc`` characters) and report whether the input is still
     lexically open. See :class:`ScanResult`."""
     return _Scanner(text, max_heredoc).run()
 

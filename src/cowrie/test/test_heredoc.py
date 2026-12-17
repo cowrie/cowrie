@@ -132,6 +132,15 @@ class HereDocParserTests(unittest.TestCase):
         self.assertEqual(scanned.stripped, "cat <<A <<B\nz\n")
         self.assertEqual(scanned.line_gaps, [(2, 2), (2, 5)])
 
+    def test_bodies_of_one_text_share_max_heredoc(self) -> None:
+        # The limit covers all bodies of the text together, as it does for
+        # input fed to the shell line by line.
+        first = ("a" * 49 + "\n") * 2
+        scanned = scan(f"cat <<A; cat <<B\n{first}A\nbbbb\nB\n", max_heredoc=100)
+        bodies = [h.body for h in scanned.heredocs.values()]
+        self.assertEqual(bodies, [first, ""])
+        self.assertTrue(scanned.truncated)
+
     def test_line_numbers_after_a_large_body(self) -> None:
         body = "x\n" * 500
         statements = self.parser.parse(f"cat <<EOF\n{body}EOF\necho a\n\necho b\n")
