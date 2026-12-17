@@ -15,6 +15,7 @@ from typing import ClassVar
 
 from cowrie.shell.bashparse import exceeds_input_limit
 from cowrie.shell.command import HoneyPotCommand
+from cowrie.shell.fs import A_SIZE
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.test.configoverride import override_option
 from cowrie.test.fake_server import FakeAvatar, FakeServer
@@ -87,6 +88,19 @@ class OversizedScriptFileTests(InputSizeTestCase):
         output = self.tr.value()
         self.assertIn(b"cannot execute binary file", output)
         self.assertNotIn(b"OVERSIZED", output)
+
+    def test_script_with_a_large_heredoc_runs(self) -> None:
+        # A dropper script carrying its payload in a here-document: the body
+        # does not count against max_input_size, as on a command line.
+        body = b"QUJD" * 19 + b"\n"
+        script = b"base64 -d > /tmp/payload << 'E'\n" + body * 300 + b"E\necho ran\n"
+        self.assertGreater(len(script), LIMIT)
+        self.plant_file("/tmp/dropper.sh", script)
+        self.proto.lineReceived(b"sh /tmp/dropper.sh")
+        output = self.tr.value()
+        self.assertNotIn(b"cannot execute binary file", output)
+        self.assertIn(b"ran\n", output)
+        self.assertEqual(self.proto.fs.getfile("/tmp/payload")[A_SIZE], 300 * 57)
 
     def test_script_at_limit_still_runs(self) -> None:
         # Exactly at the cap is allowed; only strictly larger is refused.
