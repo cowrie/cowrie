@@ -55,6 +55,7 @@ from cowrie.shell.pipe import (
     TERMINAL_STDOUT,
     PipeProtocol,
 )
+from cowrie.shell.prescan import ends_body
 
 # Honeypot safety caps. A loop in an uploaded script must never hang or exhaust
 # the process: bound the number of iterations a single loop runs. Real malware
@@ -544,8 +545,8 @@ class HoneyPotShell:
         with each line (the body's lines stay in the parsed text as empty
         ones), so a large payload pasted into ``base64 -d << EOF`` would block
         the reactor for minutes. A body line cannot change the parse; only
-        the delimiter line, found by the scanner's own rule (the whole
-        line, after leading tabs for ``<<-``), can. So lines are only stored
+        the delimiter line, found by the scanner's own rule (see
+        :func:`~cowrie.shell.prescan.ends_body`), can. So lines are only stored
         until then, and the buffer is parsed once when the last awaited
         delimiter arrives (returns False: the caller parses). Body lines
         past max_heredoc_size, counted over all bodies of the pending input,
@@ -553,8 +554,7 @@ class HoneyPotShell:
         are open; the input was logged already.
         """
         awaited = self._heredoc_wait[0]
-        candidate = line.lstrip("\t") if awaited.strip_tabs else line
-        if candidate == awaited.delimiter:
+        if ends_body(line, awaited.delimiter, awaited.strip_tabs):
             del self._heredoc_wait[0]
             if not self._heredoc_wait:
                 return False

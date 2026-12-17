@@ -437,6 +437,7 @@ class _Scanner:
                 if not has_newline:
                     end = n
                 line = text[start:end]
+                ends = ends_body(line, spec.delimiter, spec.strip_tabs)
                 if spec.strip_tabs:
                     line = line.lstrip("\t")
                 # The line goes, newline and all; line_gaps keeps the count.
@@ -445,7 +446,7 @@ class _Scanner:
                 consumed += 1
                 if has_newline:
                     self.line += 1
-                if line == spec.delimiter:
+                if ends:
                     terminated = True
                     break
                 if size + len(line) + 1 <= self.max_heredoc:
@@ -467,6 +468,12 @@ class _Scanner:
                 strip_tabs=spec.strip_tabs,
             )
         self.pending.clear()
+
+
+def ends_body(line: str, delimiter: str, strip_tabs: bool) -> bool:
+    """Whether ``line`` (without its newline) ends a here-document body: it
+    is the delimiter, after leading tabs for ``<<-`` (``strip_tabs``)."""
+    return (line.lstrip("\t") if strip_tabs else line) == delimiter
 
 
 def scan(text: str, *, max_heredoc: int) -> ScanResult:
