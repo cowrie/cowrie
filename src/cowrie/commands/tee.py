@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import getopt
 import posixpath
+from typing import Any
 
 from twisted.logger import Logger
 
 from cowrie.shell.command import HoneyPotCommand
-from cowrie.shell.fs import FileNotFound
 
 commands = {}
 
@@ -30,8 +30,7 @@ class Command_tee(HoneyPotCommand):
     _log = Logger()
 
     append = False
-    teeFiles: list[str]
-    writtenBytes = 0
+    teeFiles: list[dict[str, Any]]
     ignoreInterupts = False
 
     def start(self) -> None:
@@ -72,26 +71,25 @@ class Command_tee(HoneyPotCommand):
                 self.exit_code = 1
                 continue
 
-            try:
-                self.fs.mkfile(pname, self.user["uid"], self.user["gid"], 0, 0o644)
-            except FileNotFound:
-                self.errorWrite(f"tee: {arg}: No such file or directory\n")
+            # Open the file the way an output redirection does, so that its
+            # contents are stored and -a keeps what it already holds
+            outfile = self.pp.open_output_file(arg, self.append, "tee: ")
+            if outfile is None:
                 self.exit_code = 1
             else:
-                self.teeFiles.append(pname)
+                self.teeFiles.append(outfile)
 
         if self.input_data is not None:
             self.output(self.input_data)
             self.exit()
 
     def write_to_file(self, data: bytes) -> None:
-        self.writtenBytes += len(data)
-        for outf in self.teeFiles:
-            self.fs.update_size(outf, self.writtenBytes)
+        for outfile in self.teeFiles:
+            self.pp.write_output_file(outfile, data)
 
     def output(self, inb: bytes | None) -> None:
         """
-        Write bytes verbatim to stdout and update tee target sizes.
+        Write bytes verbatim to stdout and to the tee target files.
         """
         if not inb:
             return
