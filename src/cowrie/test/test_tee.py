@@ -75,3 +75,44 @@ class ShellTeeCommandTests(unittest.TestCase):
     def test_tee_empty_stdin_exits(self) -> None:
         self.proto.lineReceived(b"printf '' | tee /tmp/empty")
         self.assertEqual(self.tr.value(), PROMPT)
+
+    def test_tee_stores_contents(self) -> None:
+        self.proto.lineReceived(b"echo one | tee /tmp/t1 /tmp/t2 > /dev/null\n")
+        self.proto.lineReceived(b"cat /tmp/t1 /tmp/t2\n")
+        self.assertEqual(self.tr.value(), PROMPT + b"one\none\n" + PROMPT)
+
+    def test_tee_stores_binary_contents(self) -> None:
+        self.proto.lineReceived(b"printf '\\x00\\xff' | tee /tmp/t3 > /dev/null\n")
+        self.proto.lineReceived(b"cat /tmp/t3\n")
+        self.assertEqual(self.tr.value(), PROMPT + b"\x00\xff" + PROMPT)
+
+    def test_tee_truncates(self) -> None:
+        self.proto.lineReceived(b"echo one > /tmp/t4\n")
+        self.proto.lineReceived(b"echo two | tee /tmp/t4 > /dev/null\n")
+        self.proto.lineReceived(b"cat /tmp/t4\n")
+        self.assertEqual(self.tr.value(), PROMPT * 2 + b"two\n" + PROMPT)
+
+    def test_tee_append_keeps_contents(self) -> None:
+        self.proto.lineReceived(b"echo one > /tmp/t5\n")
+        self.proto.lineReceived(b"echo two | tee -a /tmp/t5 > /dev/null\n")
+        self.proto.lineReceived(b"cat /tmp/t5\n")
+        self.assertEqual(self.tr.value(), PROMPT * 2 + b"one\ntwo\n" + PROMPT)
+
+    def test_tee_stores_typed_lines(self) -> None:
+        self.proto.lineReceived(b"tee /tmp/t6\n")
+        self.proto.lineReceived(b"one\n")
+        self.proto.lineReceived(b"two\n")
+        self.proto.handle_CTRL_D()
+        self.tr.clear()
+        self.proto.lineReceived(b"cat /tmp/t6\n")
+        self.assertEqual(self.tr.value(), b"one\ntwo\n" + PROMPT)
+
+    def test_tee_proc_is_denied(self) -> None:
+        self.proto.lineReceived(b"echo one | tee /proc/x\n")
+        self.assertEqual(
+            self.tr.value(), b"tee: /proc/x: Permission denied\none\n" + PROMPT
+        )
+
+    def test_tee_dev_null(self) -> None:
+        self.proto.lineReceived(b"echo one | tee /dev/null\n")
+        self.assertEqual(self.tr.value(), b"one\n" + PROMPT)
