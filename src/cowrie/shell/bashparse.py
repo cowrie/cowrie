@@ -734,19 +734,19 @@ class BashParser:
         """Parse ``text`` as :meth:`parse` does, once the pre-scanner has
         lifted its here-document bodies out into ``scanned``."""
         if scanned.incomplete in ('"', "'", "`", ")", "}"):
-            return [
-                SyntaxError_(
-                    token="",
-                    lineno=scanned.incomplete_line + self._line_offset,
-                    incomplete=True,
-                    opener=scanned.incomplete,
-                )
-            ]
+            marker = SyntaxError_(
+                token="",
+                lineno=scanned.incomplete_line + self._line_offset,
+                incomplete=True,
+                opener=scanned.incomplete,
+            )
+            return self._complete_before(text[: scanned.open_from], marker)
         if scanned.incomplete == "(":
             # bash reports an open "(" group like any unfinished compound.
-            return [
-                SyntaxError_(token="", lineno=self._end_line(text), incomplete=True)
-            ]
+            marker = SyntaxError_(
+                token="", lineno=self._end_line(text), incomplete=True
+            )
+            return self._complete_before(text[: scanned.open_from], marker)
         if scanned.truncated:
             self._log.info(
                 "here-document body truncated to {limit} characters",
@@ -791,6 +791,24 @@ class BashParser:
                 )
             )
         return statements
+
+    def _complete_before(self, text: str, marker: SyntaxError_) -> list[Statement]:
+        """The statements of ``text``, the lines before the one an unfinished
+        quote, substitution or group is on, followed by ``marker``: bash runs
+        them before it reaches the end of the input. A syntax error in them
+        comes first and ends the input, without ``marker``; a construct they
+        leave open runs on into that line, so its statements are dropped."""
+        if not text:
+            return [marker]
+        statements = self._parse_scanned(
+            text, scan(text, max_heredoc=max_heredoc_size())
+        )
+        last = statements[-1] if statements else None
+        if isinstance(last, SyntaxError_):
+            if not last.incomplete:
+                return statements
+            statements.pop()
+        return [*statements, marker]
 
     def _lark_parse(self, text: str, start: str) -> Tree[Token]:
         """Run the grammar from ``start`` over ``text`` under the parse time
@@ -907,7 +925,8 @@ class BashParser:
             while self._is_separator(cursor.peek()):
                 separator = cursor.next()
                 kind = self._token_type(separator)
-                if kind == "NEWLINE":
+                if kind == "NEWLINE" and pending_op not in ("&&", "||"):
+                    # A newline after && / || continues the line.
                     line_start = len(statements)
                 value = self._separator_op(separator)
                 if kind == "AMP":
@@ -945,7 +964,8 @@ class BashParser:
             if node is None:
                 if seen and pending_op in ("&&", "||"):
                     # The input ends after && / ||: bash reads on for the
-                    # command the operator needs.
+                    # command the operator needs, and runs none of the line.
+                    del statements[line_start:]
                     statements.append(
                         SyntaxError_(
                             token="", lineno=self._end_line(line), incomplete=True
@@ -971,7 +991,8 @@ class BashParser:
             if isinstance(statement, SyntaxError_):
                 if statement.incomplete:
                     # bash reports an unexpected end of file after the
-                    # last line.
+                    # last line, and runs none of the line it started on.
+                    del statements[line_start:-1]
                     statement.lineno = self._end_line(line)
                 elif not statement.lineno:
                     # The token found, or, for a `newline' with the input

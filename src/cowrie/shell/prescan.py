@@ -110,8 +110,12 @@ class ScanResult:
     unfinished compound command; ``\\`` for a trailing backslash; or
     ``heredoc`` for a body without its delimiter. ``incomplete_line`` is
     where bash reports it: the opener's line for quotes, backticks and
-    ``${``, the last line for the others. ``truncated`` is set when the bodies
-    together ran past the size cap and lines were lost. ``open_bodies``
+    ``${``, the last line for the others. ``open_from`` is where the line
+    that the outermost open quote, backtick, ``$(``, ``${`` or ``(`` is on
+    starts, with backslash-newlines joining lines and here-document bodies
+    belonging to the line before them: the text before it ends at a line
+    break. ``truncated`` is set when the bodies together ran past the size
+    cap and lines were lost. ``open_bodies``
     lists the here-documents whose body started and ran to the end of the
     input: the lines that come next belong to them, whatever else is still
     open around them (a ``$(`` or a ``(``). ``too_long`` is set when the
@@ -127,6 +131,7 @@ class ScanResult:
     too_long: bool = False
     incomplete: str | None = None
     incomplete_line: int = 0
+    open_from: int = 0
     truncated: bool = False
 
 
@@ -167,6 +172,9 @@ class _Scanner:
         self.removed = 0  # characters cut so far: stripped pos = pos - removed
         self.body_size = 0  # characters kept of all bodies so far
         self.word_start = True
+        # Where the current line starts, past any here-document bodies; kept
+        # only at the top level, so it stays at the line an open frame is on.
+        self.line_start = 0
         self.trailing_backslash = False
         self.truncated = False
 
@@ -230,6 +238,7 @@ class _Scanner:
             open_bodies=self.open_bodies,
             incomplete=incomplete,
             incomplete_line=incomplete_line,
+            open_from=self.line_start if self.stack else 0,
             truncated=self.truncated,
         )
 
@@ -318,6 +327,8 @@ class _Scanner:
             return
         if c == "\n":
             self._newline()
+            if not self.stack:
+                self.line_start = self.i
             return
         if c == "#" and self.word_start:
             # Grammar: _COMMENT / HASH_LITERAL -- a comment only at a word start.
