@@ -542,6 +542,12 @@ class HoneyPotShell:
             "cowrie.command.input", "CMD: %(input)s", input=line
         )
         if self.interactive or self.reads_stdin:
+            # While a construct is open no command starts, so call_command
+            # never checks the allowance; each line parses the whole
+            # construct again, so check it here.
+            if self.protocol.user.server.cpu.spent():
+                self.protocol.end_over_limit("CPU")
+                return
             if self._heredoc_wait and self._buffer_heredoc_line(line):
                 if run:
                     self.showPrompt()
