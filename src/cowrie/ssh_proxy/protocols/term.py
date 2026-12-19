@@ -13,12 +13,8 @@ from twisted.logger import Logger
 
 from cowrie.core import ttylog
 from cowrie.core.config import CowrieConfig
+from cowrie.core.events import MAX_COMMAND_INPUT
 from cowrie.ssh_proxy.protocols import base_protocol
-
-# Most bytes kept of one command line for the cowrie.command.input event,
-# the default of [shell] max_input_size. The line grows until the client
-# sends Enter, and inserting at the cursor costs its length.
-MAX_COMMAND_INPUT = 16384
 
 
 class Term(base_protocol.BaseProtocol):

@@ -39,6 +39,11 @@ _console_log = Logger(namespace="cowrie.events")
 # error line.
 FAILURE_LOG_INTERVAL = 100
 
+# Most bytes the proxies keep of one typed command line for the
+# cowrie.command.input event, the default of [shell] max_input_size. The
+# line grows until the client sends Enter, so it needs a bound.
+MAX_COMMAND_INPUT = 16384
+
 
 def _sink_failure_line(message: str) -> None:
     """Default diagnostic emitter for sink failures. The message is data,
