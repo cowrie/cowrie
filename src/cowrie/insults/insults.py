@@ -308,36 +308,12 @@ class LoggingServerProtocol(insults.ServerProtocol):
 
     def ttylogClose(self) -> None:
         """Finish the TTY log and store it under the hash of its input."""
-        try:
-            ttylog.ttylog_close(self.ttylogFile, time.time())
-            shasum = ttylog.ttylog_inputhash(self.ttylogFile)
-            shasumfile = os.path.join(self.ttylogPath, shasum)
-
-            if os.path.exists(shasumfile):
-                duplicate = True
-                os.remove(self.ttylogFile)
-            else:
-                duplicate = False
-                os.rename(self.ttylogFile, shasumfile)
-                umask = os.umask(0)
-                os.umask(umask)
-                os.chmod(shasumfile, 0o666 & ~umask)
-        except OSError as e:
-            self._log.error(
-                "Failed to close TTY log {ttylog}: {error}",
-                ttylog=self.ttylogFile,
-                error=e,
-            )
-            return
-
-        self.events.dispatch(
-            "cowrie.log.closed",
-            "Closing TTY Log: %(ttylog)s after %(duration_ms)d milliseconds",
-            ttylog=shasumfile,
-            size=self.ttylogSize,
-            shasum=shasum,
-            duplicate=duplicate,
-            duration_ms=round((time.time() - self.startTime) * 1000),
+        ttylog.close_and_store(
+            self.ttylogFile,
+            self.ttylogPath,
+            self.events,
+            self.ttylogSize,
+            self.startTime,
         )
 
 

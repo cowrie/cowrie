@@ -3,6 +3,8 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+# ABOUTME: Writes, closes and stores session TTY logs in the user mode linux
+# ABOUTME: format, within the configured size and free-space limits.
 
 """
 Should be compatible with user mode linux
@@ -11,13 +13,18 @@ Should be compatible with user mode linux
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import struct
 import time
+from typing import TYPE_CHECKING
 
 from twisted.logger import Logger
 
 from cowrie.core.config import CowrieConfig
+
+if TYPE_CHECKING:
+    from cowrie.core.events import EventLog
 
 OP_OPEN, OP_CLOSE, OP_WRITE, OP_EXEC = 1, 2, 3, 4
 TYPE_INPUT, TYPE_OUTPUT, TYPE_INTERACT = 1, 2, 3
@@ -102,6 +109,45 @@ def ttylog_inputhash(logfile: str) -> str:
 
         shasum: str = hashlib.sha256(inputbytes).hexdigest()
         return shasum
+
+
+def close_and_store(
+    logfile: str,
+    directory: str,
+    events: EventLog | None,
+    size: int,
+    start_time: float,
+) -> None:
+    """Finish the TTY log ``logfile`` and store it in ``directory`` under the
+    hash of its input; a log with the same input already stored is kept and
+    this one deleted. Report it on ``events`` as cowrie.log.closed. A disk
+    that refuses any step is logged; the session is over either way."""
+    try:
+        ttylog_close(logfile, time.time())
+        shasum = ttylog_inputhash(logfile)
+        shasumfile = os.path.join(directory, shasum)
+        if os.path.exists(shasumfile):
+            duplicate = True
+            os.remove(logfile)
+        else:
+            duplicate = False
+            os.rename(logfile, shasumfile)
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(shasumfile, 0o666 & ~umask)
+    except OSError as e:
+        _log.error("Failed to close TTY log {ttylog}: {error}", ttylog=logfile, error=e)
+        return
+    if events:
+        events.dispatch(
+            "cowrie.log.closed",
+            "Closing TTY Log: %(ttylog)s after %(duration_ms)d milliseconds",
+            ttylog=shasumfile,
+            size=size,
+            shasum=shasum,
+            duplicate=duplicate,
+            duration_ms=round((time.time() - start_time) * 1000),
+        )
 
 
 class LimitedRecorder:

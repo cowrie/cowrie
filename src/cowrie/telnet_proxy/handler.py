@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import time
 from enum import Enum, auto
@@ -144,34 +143,16 @@ class TelnetHandler:
 
     def close(self):
         if self.ttylogEnabled:
-            ttylog.ttylog_close(self.ttylogFile, time.time())
-            shasum = ttylog.ttylog_inputhash(self.ttylogFile)
-            shasumfile = os.path.join(self.ttylogPath, shasum)
-
-            if os.path.exists(shasumfile):
-                duplicate = True
-                os.remove(self.ttylogFile)
-            else:
-                duplicate = False
-                os.rename(self.ttylogFile, shasumfile)
-                umask = os.umask(0)
-                os.umask(umask)
-                os.chmod(shasumfile, 0o666 & ~umask)
-
+            ttylog.close_and_store(
+                self.ttylogFile,
+                self.ttylogPath,
+                self.server.events,
+                self.ttylogSize,
+                self.startTime,
+            )
             self.ttylogEnabled = (
                 False  # do not close again if function called after closing
             )
-
-            if self.server.events:
-                self.server.events.dispatch(
-                    "cowrie.log.closed",
-                    "Closing TTY Log: %(ttylog)s after %(duration_ms)d milliseconds",
-                    ttylog=shasumfile,
-                    size=self.ttylogSize,
-                    shasum=shasum,
-                    duplicate=duplicate,
-                    duration_ms=round((time.time() - self.startTime) * 1000),
-                )
 
     def sendBackend(self, data: bytes) -> None:
         self.to_backend.put(data)

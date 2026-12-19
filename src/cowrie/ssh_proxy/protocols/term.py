@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 
 from twisted.logger import Logger
@@ -48,30 +47,13 @@ class Term(base_protocol.BaseProtocol):
 
     def channel_closed(self) -> None:
         if self.ttylogEnabled:
-            ttylog.ttylog_close(self.ttylogFile, time.time())
-            shasum = ttylog.ttylog_inputhash(self.ttylogFile)
-            shasumfile = os.path.join(self.ttylogPath, shasum)
-
-            if os.path.exists(shasumfile):
-                duplicate = True
-                os.remove(self.ttylogFile)
-            else:
-                duplicate = False
-                os.rename(self.ttylogFile, shasumfile)
-                umask = os.umask(0)
-                os.umask(umask)
-                os.chmod(shasumfile, 0o666 & ~umask)
-
-            if self.events:
-                self.events.dispatch(
-                    "cowrie.log.closed",
-                    "Closing TTY Log: %(ttylog)s after %(duration_ms)d milliseconds",
-                    ttylog=shasumfile,
-                    size=self.ttylogSize,
-                    shasum=shasum,
-                    duplicate=duplicate,
-                    duration_ms=round((time.time() - self.startTime) * 1000),
-                )
+            ttylog.close_and_store(
+                self.ttylogFile,
+                self.ttylogPath,
+                self.events,
+                self.ttylogSize,
+                self.startTime,
+            )
 
     def _insert(self, byte: bytes) -> bool:
         """Insert one typed byte at the cursor, unless the line is already
