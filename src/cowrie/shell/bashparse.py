@@ -461,9 +461,9 @@ class Negation:
 class Subshell:
     """A ``(...)`` group, holding its parsed (still unevaluated) inner statements.
 
-    Cowrie does not emulate a subshell's isolated environment, so the caller
-    runs these statements in order with the surrounding line. ``op`` joins this
-    group to the previous statement.
+    The shell runs these statements in a child shell, so a ``cd``, an
+    assignment or an ``exit`` inside the group does not reach the caller.
+    ``op`` joins this group to the previous statement.
     """
 
     statements: list[Statement] = field(default_factory=list)
@@ -703,8 +703,7 @@ class BashParser:
         """
         Parse ``text`` into ordered statements. Raises nothing for input the
         grammar rejects: it returns a single :class:`SyntaxError_` with an
-        empty token so the caller can emit the generic message, matching the
-        previous "unexpected end of file" fallback. Input that merely ends
+        empty token so the caller can emit the generic message. Input that merely ends
         too early comes back with a trailing :class:`SyntaxError_` whose
         ``incomplete`` flag is set (see the module docstring). ``first_line``
         is the line number of the text's first line, so a shell fed line by

@@ -698,10 +698,8 @@ class HoneyPotShell:
         """Append parsed statements to ``cmdpending`` for sequential execution.
 
         A subshell is queued as one unit so its join operator (e.g. the || in
-        `x || (a; b)`) gates the whole group; runCommand splices the inner
-        statements in only when the group actually runs. Cowrie does not give
-        a ``(...)`` group its own isolated shell, so the inner statements run
-        in the parent shell and their ``cd`` / variable effects persist.
+        `x || (a; b)`) gates the whole group; the inner statements run in a
+        child shell only when the group actually runs.
 
         A syntax error is queued in place of the statement holding it and
         ends the queue: as in bash, earlier lines run, then the error is
