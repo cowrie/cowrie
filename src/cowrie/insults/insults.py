@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -25,10 +24,6 @@ if TYPE_CHECKING:
 
     from cowrie.core.events import EventLog
 
-# How many bytes a TTY log grows between checks of the free space left on
-# its filesystem.
-FREE_SPACE_CHECK_INTERVAL = 1 << 20
-
 
 class LoggingServerProtocol(insults.ServerProtocol):
     """
@@ -43,10 +38,6 @@ class LoggingServerProtocol(insults.ServerProtocol):
     bytesReceivedLimit: int = CowrieConfig.getint(
         "honeypot", "download_limit_size", fallback=0
     )
-    ttylogSizeLimit: int = CowrieConfig.getint(
-        "honeypot", "ttylog_limit_size", fallback=10485760
-    )
-    ttylogMinFree: int = CowrieConfig.getint("honeypot", "ttylog_min_free", fallback=0)
     # A pty merges stderr into stdout, as a terminal shows both. An SSH
     # session without one sets this False and sends stderr on its own stream.
     has_pty: bool = True
@@ -60,10 +51,7 @@ class LoggingServerProtocol(insults.ServerProtocol):
         self.redirlogOpen: bool = False  # it will be set at core/protocol.py
         self.stdinlogOpen: bool = False
         self.ttylogOpen: bool = False
-        # Data is still being recorded: the log is open, under its size limit
-        # and the disk has taken every write so far.
-        self.ttylogRecording: bool = False
-        self.ttylogWritten: int = 0
+        self.recorder: ttylog.LimitedRecorder | None = None
         self.terminalProtocol: Any
         self.transport: Any
         self.startTime: float
@@ -118,78 +106,28 @@ class LoggingServerProtocol(insults.ServerProtocol):
     def ttylogStart(self) -> None:
         """Open the TTY log, unless its filesystem is short of space or
         refuses the file; the session then runs unrecorded."""
-        if not self.ttylogSpaceAvailable():
-            self._log.error(
-                "Not recording TTY log {ttylog}: free space below ttylog_min_free",
-                ttylog=self.ttylogFile,
-            )
-            return
-        try:
-            ttylog.ttylog_open(self.ttylogFile, self.startTime)
-        except OSError as e:
-            self._log.error(
-                "Failed to open TTY log {ttylog}: {error}",
-                ttylog=self.ttylogFile,
-                error=e,
-            )
-            return
-        self.ttylogOpen = True
-        self.ttylogRecording = True
+        self.recorder = ttylog.LimitedRecorder(
+            self.ttylogFile, self.ttylogPath, on_size_limit=self.ttylogSizeReached
+        )
+        self.ttylogOpen = self.recorder.start(self.startTime)
         self.ttylogSize = 0
-        self.ttylogWritten = 0
-
-    def ttylogSpaceAvailable(self) -> bool:
-        """Whether the TTY log's filesystem has ttylog_min_free bytes free."""
-        if not self.ttylogMinFree:
-            return True
-        try:
-            return shutil.disk_usage(self.ttylogPath).free >= self.ttylogMinFree
-        except OSError:
-            return False
 
     def ttylogWrite(self, direction: int, data: bytes) -> int:
         """Record ``data`` in the TTY log and return how many bytes went in.
+        Recording stops for the rest of the session at ttylog_limit_size,
+        which also ends the session, when the disk refuses a write, or when
+        free space drops below ttylog_min_free."""
+        if self.recorder is None:
+            return 0
+        return self.recorder.write(direction, data)
 
-        Recording stops for the rest of the session when the log reaches
-        ttylog_limit_size, which also ends the session, when the disk refuses
-        a write, or when free space drops below ttylog_min_free.
-        """
-        if not self.ttylogRecording:
-            return 0
-        written = self.ttylogWritten + len(data)
-        if self.ttylogSizeLimit and written > self.ttylogSizeLimit:
-            self.ttylogRecording = False
-            self._log.info(
-                "TTY log size limit reached, closing session {ttylog}",
-                ttylog=self.ttylogFile,
-            )
-            self.loseConnection()
-            return 0
-        if (
-            self.ttylogWritten // FREE_SPACE_CHECK_INTERVAL
-            != written // FREE_SPACE_CHECK_INTERVAL
-            and not self.ttylogSpaceAvailable()
-        ):
-            self.ttylogRecording = False
-            self._log.error(
-                "Stopped recording TTY log {ttylog}: free space below ttylog_min_free",
-                ttylog=self.ttylogFile,
-            )
-            return 0
-        try:
-            ttylog.ttylog_write(
-                self.ttylogFile, len(data), direction, time.time(), data
-            )
-        except OSError as e:
-            self.ttylogRecording = False
-            self._log.error(
-                "Failed to write TTY log {ttylog}: {error}",
-                ttylog=self.ttylogFile,
-                error=e,
-            )
-            return 0
-        self.ttylogWritten = written
-        return len(data)
+    def ttylogSizeReached(self) -> None:
+        """The TTY log reached ttylog_limit_size: end the session."""
+        self._log.info(
+            "TTY log size limit reached, closing session {ttylog}",
+            ttylog=self.ttylogFile,
+        )
+        self.loseConnection()
 
     def recordOutput(self, data: bytes) -> None:
         """Count output sent to the client and record it in the TTY log."""
@@ -301,7 +239,7 @@ class LoggingServerProtocol(insults.ServerProtocol):
 
         if self.ttylogOpen:
             self.ttylogOpen = False
-            self.ttylogRecording = False
+            self.recorder = None
             self.ttylogClose()
 
         insults.ServerProtocol.connectionLost(self, reason)

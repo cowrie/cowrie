@@ -24,6 +24,8 @@ from twisted.logger import Logger
 from cowrie.core.config import CowrieConfig
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from cowrie.core.events import EventLog
 
 OP_OPEN, OP_CLOSE, OP_WRITE, OP_EXEC = 1, 2, 3, 4
@@ -153,19 +155,25 @@ def close_and_store(
 class LimitedRecorder:
     """Write one session's TTY log within ttylog_limit_size and
     ttylog_min_free. Once either is reached, or the disk refuses a write,
-    nothing more is recorded for the session. The proxies record through
-    this; the emulated shell enforces the same limits in
-    LoggingServerProtocol and also ends the session at the size limit.
-    Nothing is recorded until start() has opened the log."""
+    nothing more is recorded for the session. ``on_size_limit`` is called
+    once the log reaches ttylog_limit_size: the emulated shell ends the
+    session there, the proxies let it go on. Nothing is recorded until
+    start() has opened the log."""
 
     sizeLimit: int = CowrieConfig.getint(
         "honeypot", "ttylog_limit_size", fallback=10485760
     )
     minFree: int = CowrieConfig.getint("honeypot", "ttylog_min_free", fallback=0)
 
-    def __init__(self, logfile: str, directory: str) -> None:
+    def __init__(
+        self,
+        logfile: str,
+        directory: str,
+        on_size_limit: Callable[[], None] | None = None,
+    ) -> None:
         self.logfile = logfile
         self.directory = directory
+        self.on_size_limit = on_size_limit
         self.written = 0
         self.recording = False
 
@@ -201,8 +209,10 @@ class LimitedRecorder:
             return False
 
     def _stop(self, reason: str) -> int:
+        """Stop recording because the disk is short of space or refused a
+        write: an error the operator should see."""
         self.recording = False
-        _log.info(
+        _log.error(
             "Stopped recording TTY log {ttylog}: {reason}",
             ttylog=self.logfile,
             reason=reason,
@@ -215,7 +225,14 @@ class LimitedRecorder:
             return 0
         written = self.written + len(data)
         if self.sizeLimit and written > self.sizeLimit:
-            return self._stop("ttylog_limit_size reached")
+            self.recording = False
+            _log.info(
+                "Stopped recording TTY log {ttylog}: ttylog_limit_size reached",
+                ttylog=self.logfile,
+            )
+            if self.on_size_limit is not None:
+                self.on_size_limit()
+            return 0
         if (
             self.written // FREE_SPACE_CHECK_INTERVAL
             != written // FREE_SPACE_CHECK_INTERVAL
