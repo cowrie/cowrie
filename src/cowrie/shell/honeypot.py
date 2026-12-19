@@ -545,8 +545,7 @@ class HoneyPotShell:
             # While a construct is open no command starts, so call_command
             # never checks the allowance; each line parses the whole
             # construct again, so check it here.
-            if self.protocol.user.server.cpu.spent():
-                self.protocol.end_over_limit("CPU")
+            if self.protocol.end_if_over_limit():
                 return
             if self._heredoc_wait and self._buffer_heredoc_line(line):
                 if run:
@@ -1242,6 +1241,10 @@ class HoneyPotShell:
                 # it stop at their next command.
                 budget.used = MAX_COMMANDS_PER_LINE + 2
             self._abandon_line()
+            return
+        # Assignments and loop tests start no command, so call_command alone
+        # would never stop a loop made only of them.
+        if self.protocol.end_if_over_limit():
             return
 
         # A pending break / continue: drop the rest of the current loop body up

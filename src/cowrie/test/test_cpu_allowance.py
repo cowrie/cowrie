@@ -150,6 +150,16 @@ class SessionCpuLimitTests(unittest.TestCase):
         self.assertNotIn(b"reached", self.tr.value())
         self.end_process.assert_called_once_with(137)
 
+    @mock.patch.object(CpuAllowance, "limit", 0.01)
+    def test_assignment_only_loop_stops_when_the_allowance_runs_out(self) -> None:
+        """Assignments start no command, so a loop of only assignments must
+        still be checked against the allowance as it runs."""
+        self.connect()
+        self.proto.lineReceived(
+            b"for i in 1 2 3 4 5 6 7 8 9 10; do while j=1; do k=2; done; done\n"
+        )
+        self.end_process.assert_called_once_with(137)
+
     def test_spent_allowance_ends_the_session_inside_an_open_construct(
         self,
     ) -> None:
