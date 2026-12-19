@@ -440,7 +440,7 @@ class HoneyPotShell:
             # The captured output is attacker bytes and need not be valid UTF-8.
             return subshell.captured.decode(errors="replace").rstrip("\n")
 
-        statements = self._resolve_eof(self.bashparser.parse(source), source, 1)
+        statements = self._parse_whole(source)
         fds, buf = self._capture_fds()
         return self.run_child(statements, fds=fds, capture_buf=buf).addCallback(
             finished
@@ -565,7 +565,7 @@ class HoneyPotShell:
             queued: Sequence[Statement | _Continuation] = statements
         else:
             text, first_line = line, 1
-            queued = self._resolve_eof(self.bashparser.parse(line), line, 1)
+            queued = self._parse_whole(line)
         self._queue_statements(queued, text, first_line)
         if run:
             self._advance()
@@ -636,11 +636,19 @@ class HoneyPotShell:
         stand, reporting the unexpected end of file as bash does."""
         text = self._pending_text()
         first_line = self._lines_fed + 1
-        statements = self.bashparser.parse(text, first_line=first_line)
+        statements = self._parse_whole(text, first_line)
         self._discard_pending()
-        self._queue_statements(
-            self._resolve_eof(statements, text, first_line), text, first_line
-        )
+        self._queue_statements(statements, text, first_line)
+
+    def _parse_whole(
+        self, text: str, first_line: int = 1
+    ) -> list[Statement | _Continuation]:
+        """Parse ``text`` as all the input there is: no more lines will
+        follow, so a construct still open at its end is settled as bash
+        settles an unexpected end of file. ``first_line`` is the line number
+        of the text's first line."""
+        statements = self.bashparser.parse(text, first_line=first_line)
+        return self._resolve_eof(statements, text, first_line)
 
     def _resolve_eof(
         self, statements: list[Statement], text: str, first_line: int
