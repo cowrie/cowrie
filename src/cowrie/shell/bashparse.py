@@ -76,10 +76,10 @@ which a context-free grammar cannot express): each rides on its command as a
 Incomplete input -- an open quote, ``$(``, ``${`` or backtick, a trailing
 backslash, a compound command still missing its closing word, a line ending
 in ``|`` / ``&&`` / ``||``, or a here-document body without its delimiter --
-comes back as a single trailing :class:`SyntaxError_` with ``incomplete``
-set. A shell reading line by line keeps the text and asks for more (the
-``> `` prompt); one given the whole text at once reports it the way bash
-does at end of file. Any other input the grammar cannot parse surfaces as a
+comes back in the result's ``incomplete`` (an :class:`Incomplete`). A shell
+reading line by line keeps the text and asks for more (the ``> `` prompt);
+one given the whole text at once reports it the way bash does at end of
+file. Any other input the grammar cannot parse surfaces as a
 plain syntax error.
 """
 
@@ -561,18 +561,49 @@ class SyntaxError_:
     # text, which a non-interactive bash quotes after the message.
     lineno: int = 0
     source: str = ""
-    # The input ended before the construct did. ``opener`` names what is
-    # still open: the closing quote, backtick, ``)`` or ``}`` bash reports in
-    # "unexpected EOF while looking for matching `X'", ``\\`` for a trailing
-    # backslash, ``heredoc`` for a body without its delimiter, or empty for
-    # a compound command or operator still waiting for more words
-    # ("unexpected end of file"). ``heredocs`` lists the bodies still
-    # awaiting their delimiter, also inside an open ``$(`` or ``(``: a shell
-    # fed line by line stores the next lines for them, and bash warns about
-    # them when the input ends.
-    incomplete: bool = False
+    # For input that ended inside a quote, backtick, ``$(`` or ``${``: the
+    # closing character bash names in "unexpected EOF while looking for
+    # matching `X'".
+    opener: str = ""
+
+
+@dataclass
+class _OpenEnd(SyntaxError_):
+    """Inside the parser: the input ended before a construct did. It stops
+    the descent the way a syntax error does; :meth:`BashParser.parse` lifts
+    it out of the statements into :attr:`ParseResult.incomplete`. ``opener``
+    is as in :class:`Incomplete`."""
+
+
+@dataclass
+class Incomplete:
+    """Input that ended before a construct did: a shell fed line by line
+    reads on, one given the whole text reports an unexpected end of file.
+
+    ``lineno`` is the line bash reports it on. ``opener`` names what is still
+    open: the closing quote, backtick, ``)`` or ``}`` bash reports in
+    "unexpected EOF while looking for matching `X'", ``\\`` for a trailing
+    backslash, ``heredoc`` for a body without its delimiter, or empty for a
+    compound command or operator still waiting for more words ("unexpected
+    end of file"). ``heredocs`` lists the bodies still awaiting their
+    delimiter, also inside an open ``$(`` or ``(``: a shell fed line by line
+    stores the next lines for them, and bash warns about them when the input
+    ends.
+    """
+
+    lineno: int
     opener: str = ""
     heredocs: list[HereDoc] = field(default_factory=list)
+
+
+@dataclass
+class ParseResult:
+    """What :meth:`BashParser.parse` found: the statements, in order, and
+    whether the input ended inside a construct. The statements are those
+    bash would run before it reaches that end."""
+
+    statements: list[Statement]
+    incomplete: Incomplete | None = None
 
 
 class SourceText(str):
@@ -699,13 +730,13 @@ class BashParser:
 
     # -- public API ---------------------------------------------------------
 
-    def parse(self, text: str, *, first_line: int = 1) -> list[Statement]:
+    def parse(self, text: str, *, first_line: int = 1) -> ParseResult:
         """
         Parse ``text`` into ordered statements. Raises nothing for input the
-        grammar rejects: it returns a single :class:`SyntaxError_` with an
-        empty token so the caller can emit the generic message. Input that merely ends
-        too early comes back with a trailing :class:`SyntaxError_` whose
-        ``incomplete`` flag is set (see the module docstring). ``first_line``
+        grammar rejects: a :class:`SyntaxError_` ends the statements, with an
+        empty token when the caller is to emit the generic message. Input
+        that merely ends too early sets the result's ``incomplete`` (see the
+        module docstring). ``first_line``
         is the line number of the text's first line, so a shell fed line by
         line can number its errors from the start of its input.
 
@@ -721,31 +752,30 @@ class BashParser:
         limit = max_input_size() + text.endswith("\n")
         scanned = scan(text, max_heredoc=max_heredoc_size(), max_kept=limit)
         if scanned.too_long:
-            return [SyntaxError_(token="")]
+            return ParseResult([SyntaxError_(token="")])
         statements = self._parse_scanned(text, scanned)
-        last = statements[-1] if statements else None
-        if isinstance(last, SyntaxError_) and last.incomplete:
-            # Whatever is still open (a quote, "$(", "if", a loop), the
-            # lines that come next belong to these bodies first.
-            last.heredocs = scanned.open_bodies
-        return statements
+        end = statements[-1] if statements else None
+        if not isinstance(end, _OpenEnd):
+            return ParseResult(statements)
+        statements.pop()
+        # Whatever is still open (a quote, "$(", "if", a loop), the lines
+        # that come next belong to the open bodies first.
+        incomplete = Incomplete(end.lineno, end.opener, scanned.open_bodies)
+        return ParseResult(statements, incomplete)
 
     def _parse_scanned(self, text: str, scanned: ScanResult) -> list[Statement]:
         """Parse ``text`` as :meth:`parse` does, once the pre-scanner has
         lifted its here-document bodies out into ``scanned``."""
         if scanned.incomplete in ('"', "'", "`", ")", "}"):
-            marker = SyntaxError_(
+            marker = _OpenEnd(
                 token="",
                 lineno=scanned.incomplete_line + self._line_offset,
-                incomplete=True,
                 opener=scanned.incomplete,
             )
             return self._complete_before(text[: scanned.open_from], marker)
         if scanned.incomplete == "(":
             # bash reports an open "(" group like any unfinished compound.
-            marker = SyntaxError_(
-                token="", lineno=self._end_line(text), incomplete=True
-            )
+            marker = _OpenEnd(token="", lineno=self._end_line(text))
             return self._complete_before(text[: scanned.open_from], marker)
         if scanned.truncated:
             self._log.info(
@@ -770,9 +800,7 @@ class BashParser:
             # The grammar ran out of input mid-construct (a case item with no
             # esac after it): the backstop for anything the descent below
             # does not see.
-            return [
-                SyntaxError_(token="", lineno=self._end_line(line), incomplete=True)
-            ]
+            return [_OpenEnd(token="", lineno=self._end_line(line))]
         except (LarkError, ParseTimeoutError):
             return [SyntaxError_(token="", lineno=self._end_line(line))]
         statements = self._split_statements(line, tree)
@@ -783,16 +811,15 @@ class BashParser:
             # line continues onto one not yet read: the statements stand, and
             # a line-fed shell reads on while a whole-text one runs them.
             statements.append(
-                SyntaxError_(
+                _OpenEnd(
                     token="",
                     lineno=self._end_line(line),
-                    incomplete=True,
                     opener=scanned.incomplete,
                 )
             )
         return statements
 
-    def _complete_before(self, text: str, marker: SyntaxError_) -> list[Statement]:
+    def _complete_before(self, text: str, marker: _OpenEnd) -> list[Statement]:
         """The statements of ``text``, the lines before the one an unfinished
         quote, substitution or group is on, followed by ``marker``: bash runs
         them before it reaches the end of the input. A syntax error in them
@@ -804,10 +831,10 @@ class BashParser:
             text, scan(text, max_heredoc=max_heredoc_size())
         )
         last = statements[-1] if statements else None
-        if isinstance(last, SyntaxError_):
-            if not last.incomplete:
-                return statements
+        if isinstance(last, _OpenEnd):
             statements.pop()
+        elif isinstance(last, SyntaxError_):
+            return statements
         return [*statements, marker]
 
     def _lark_parse(self, text: str, start: str) -> Tree[Token]:
@@ -966,11 +993,7 @@ class BashParser:
                     # The input ends after && / ||: bash reads on for the
                     # command the operator needs, and runs none of the line.
                     del statements[line_start:]
-                    statements.append(
-                        SyntaxError_(
-                            token="", lineno=self._end_line(line), incomplete=True
-                        )
-                    )
+                    statements.append(_OpenEnd(token="", lineno=self._end_line(line)))
                 break
             keyword = self._keyword(node)
             if keyword in stop:
@@ -989,7 +1012,7 @@ class BashParser:
             seen = True
             pending_op = None
             if isinstance(statement, SyntaxError_):
-                if statement.incomplete:
+                if isinstance(statement, _OpenEnd):
                     # bash reports an unexpected end of file after the
                     # last line, and runs none of the line it started on.
                     del statements[line_start:-1]
@@ -1044,7 +1067,7 @@ class BashParser:
             node = cursor.peek()
             if node is None:
                 # The input ends after the "|": bash reads on for the stage.
-                return SyntaxError_(token="", incomplete=True)
+                return _OpenEnd(token="")
             if isinstance(node, Token) and node.type in _STAGE_END:
                 # An operator where the stage should be: "a | | b", "a | ; b".
                 return SyntaxError_(token=str(node.value))
@@ -1130,7 +1153,7 @@ class BashParser:
             # ("case x in"), otherwise something after "case" is misplaced.
             cursor.next()
             if cursor.peek() is not None and not self._esac_ahead(cursor):
-                return SyntaxError_(token="", incomplete=True)
+                return _OpenEnd(token="")
             return SyntaxError_(token=self._unexpected(line, cursor))
         if keyword == "{":
             return self._parse_brace_group(line, cursor, op)
@@ -1406,10 +1429,10 @@ class BashParser:
     def _unexpected_error(self, line: str, cursor: _Cursor) -> SyntaxError_:
         """The error for a construct that needed another word here: a
         syntax error naming the token found, or, with the input run out, an
-        incomplete marker (bash reads on: `for i` and `f() {` wait for more,
+        :class:`_OpenEnd` (bash reads on: `for i` and `f() {` wait for more,
         `for` alone does not -- its callers report that themselves)."""
         if cursor.peek() is None:
-            return SyntaxError_(token="", incomplete=True)
+            return _OpenEnd(token="")
         return SyntaxError_(token=self._unexpected(line, cursor))
 
     def _esac_ahead(self, cursor: _Cursor) -> bool:

@@ -40,6 +40,7 @@ from cowrie.shell.bashparse import (
     FunctionDef,
     IfClause,
     Negation,
+    ParseResult,
     Pipeline,
     Statement,
     Subshell,
@@ -538,29 +539,20 @@ class HoneyPotShell:
                 return
             text = self._pending.text()
             first_line = self._pending.first_line
-            statements = self.bashparser.parse(text, first_line=first_line)
-            incomplete = self._incomplete(statements)
-            if incomplete:
-                self._pending.await_heredocs(incomplete.heredocs)
+            result = self.bashparser.parse(text, first_line=first_line)
+            if result.incomplete:
+                self._pending.await_heredocs(result.incomplete.heredocs)
                 if run:
                     self.showPrompt()
                 return
             self._pending.discard()
-            queued: Sequence[Statement | _Continuation] = statements
+            queued: Sequence[Statement | _Continuation] = result.statements
         else:
             text, first_line = line, 1
             queued = self._parse_whole(line)
         self._queue_statements(queued, text, first_line)
         if run:
             self._advance()
-
-    @staticmethod
-    def _incomplete(statements: list[Statement]) -> SyntaxError_ | None:
-        """The trailing incomplete-input marker of a parse, if any."""
-        if statements and isinstance(statements[-1], SyntaxError_):
-            if statements[-1].incomplete:
-                return statements[-1]
-        return None
 
     def _flush_pending(self) -> None:
         """Stdin ended inside a construct: run the buffered lines as they
@@ -578,27 +570,27 @@ class HoneyPotShell:
         follow, so a construct still open at its end is settled as bash
         settles an unexpected end of file. ``first_line`` is the line number
         of the text's first line."""
-        statements = self.bashparser.parse(text, first_line=first_line)
-        return self._resolve_eof(statements, text, first_line)
+        result = self.bashparser.parse(text, first_line=first_line)
+        return self._resolve_eof(result, text, first_line)
 
     def _resolve_eof(
-        self, statements: list[Statement], text: str, first_line: int
+        self, result: ParseResult, text: str, first_line: int
     ) -> list[Statement | _Continuation]:
         """Settle a parse of ``text`` that ended inside a construct, now that
         no more input is coming: an unfinished here-document body is used as
         it is after bash's warning, a backslash-newline at the very end is
-        dropped, and the other markers become the error bash prints for an
-        unexpected end of file. ``first_line`` is the line number of the
+        dropped, and anything else left open becomes the error bash prints
+        for an unexpected end of file. ``first_line`` is the line number of the
         text's first line."""
-        error = self._incomplete(statements)
-        if error is None:
-            return list(statements)
-        rest: list[Statement | _Continuation] = list(statements[:-1])
-        if error.opener == "heredoc":
+        rest: list[Statement | _Continuation] = list(result.statements)
+        end = result.incomplete
+        if end is None:
+            return rest
+        if end.opener == "heredoc":
             # bash warns once it has parsed the command holding the
             # here-document, after running the lines before it.
             last_line = first_line - 1 + len(text.rstrip("\n").split("\n"))
-            heredocs = error.heredocs
+            heredocs = end.heredocs
 
             def warn() -> None:
                 for heredoc in heredocs:
@@ -607,11 +599,10 @@ class HoneyPotShell:
 
             rest.insert(max(len(rest) - 1, 0), _Continuation(warn))
             return rest
-        if error.opener == "\\":
+        if end.opener == "\\":
             # A backslash-newline at the very end: nothing follows it.
             return rest
-        error.incomplete = False
-        return [*rest, error]
+        return [*rest, SyntaxError_(token="", lineno=end.lineno, opener=end.opener)]
 
     def _warn_unterminated_heredoc(self, heredoc: HereDoc, last_line: int) -> None:
         """bash's warning for a here-document that ran to the end of the

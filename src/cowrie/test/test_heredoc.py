@@ -42,7 +42,7 @@ class HereDocParserTests(unittest.TestCase):
         self.parser = BashParser(self.ctx)
 
     def _tokens(self, text: str) -> list[str]:
-        statement = self.parser.parse(text)[0]
+        statement = self.parser.parse(text).statements[0]
         assert isinstance(statement, Command), statement
         return evaluate_now(self.parser, statement)
 
@@ -99,11 +99,11 @@ class HereDocParserTests(unittest.TestCase):
 
     def test_operator_without_a_word_is_a_syntax_error(self) -> None:
         self.assertEqual(
-            self.parser.parse("echo 1 <<\n"),
+            self.parser.parse("echo 1 <<\n").statements,
             [SyntaxError_(token="newline", lineno=1)],
         )
         self.assertEqual(
-            self.parser.parse("echo 1 << ; echo 2"),
+            self.parser.parse("echo 1 << ; echo 2").statements,
             [SyntaxError_(token=";", lineno=1)],
         )
 
@@ -118,7 +118,9 @@ class HereDocParserTests(unittest.TestCase):
                 )
 
     def test_line_numbers_count_the_body(self) -> None:
-        statements = self.parser.parse("cat <<EOF\none\ntwo\nEOF\necho after\n")
+        statements = self.parser.parse(
+            "cat <<EOF\none\ntwo\nEOF\necho after\n"
+        ).statements
         self.assertEqual(
             [s.lineno for s in statements if isinstance(s, Command)], [1, 5]
         )
@@ -144,18 +146,19 @@ class HereDocParserTests(unittest.TestCase):
 
     def test_line_numbers_after_a_large_body(self) -> None:
         body = "x\n" * 500
-        statements = self.parser.parse(f"cat <<EOF\n{body}EOF\necho a\n\necho b\n")
+        statements = self.parser.parse(
+            f"cat <<EOF\n{body}EOF\necho a\n\necho b\n"
+        ).statements
         self.assertEqual(
             [s.lineno for s in statements if isinstance(s, Command)], [1, 503, 505]
         )
-        error = self.parser.parse(f"cat <<EOF\n{body}EOF\n)\n")[-1]
+        error = self.parser.parse(f"cat <<EOF\n{body}EOF\n)\n").statements[-1]
         assert isinstance(error, SyntaxError_)
         self.assertEqual(error.lineno, 503)
         # bash names the line after the last one holding anything.
-        error = self.parser.parse(f"cat <<EOF\n{body}EOF\nif true; then\n")[-1]
-        assert isinstance(error, SyntaxError_)
-        self.assertTrue(error.incomplete)
-        self.assertEqual(error.lineno, 504)
+        end = self.parser.parse(f"cat <<EOF\n{body}EOF\nif true; then\n").incomplete
+        assert end is not None
+        self.assertEqual(end.lineno, 504)
 
     def test_line_numbers_count_a_multi_line_arithmetic_expansion(self) -> None:
         # bash 5.3 warns "here-document at line 4" for this script.
@@ -164,10 +167,10 @@ class HereDocParserTests(unittest.TestCase):
             'echo "$((\n1<<3\n))"\ncat <<EOF\nbody\n',
         ):
             with self.subTest(text=text):
-                marker = self.parser.parse(text)[-1]
-                assert isinstance(marker, SyntaxError_)
+                end = self.parser.parse(text).incomplete
+                assert end is not None
                 self.assertEqual(
-                    [(h.delimiter, h.lineno) for h in marker.heredocs], [("EOF", 4)]
+                    [(h.delimiter, h.lineno) for h in end.heredocs], [("EOF", 4)]
                 )
 
     def test_body_inside_command_substitution(self) -> None:
@@ -177,19 +180,17 @@ class HereDocParserTests(unittest.TestCase):
         )
         self.assertEqual(self.ctx.substitutions, ["cat <<EOF\ninner\nEOF\n"])
 
-    def test_unterminated_body_is_an_incomplete_marker(self) -> None:
+    def test_unterminated_body_is_incomplete(self) -> None:
         for text in ("cat <<EOF", "cat <<EOF\n", "cat <<EOF\npartial\n"):
             with self.subTest(text=text):
-                statements = self.parser.parse(text)
-                marker = statements[-1]
-                assert isinstance(marker, SyntaxError_)
-                self.assertTrue(marker.incomplete)
-                self.assertEqual(marker.opener, "heredoc")
+                end = self.parser.parse(text).incomplete
+                assert end is not None
+                self.assertEqual(end.opener, "heredoc")
                 self.assertEqual(
-                    [(h.delimiter, h.lineno, h.terminated) for h in marker.heredocs],
+                    [(h.delimiter, h.lineno, h.terminated) for h in end.heredocs],
                     [("EOF", 1, False)],
                 )
-        command = self.parser.parse("cat <<EOF\npartial\n")[0]
+        command = self.parser.parse("cat <<EOF\npartial\n").statements[0]
         assert isinstance(command, Command)
         self.assertEqual(evaluate_now(self.parser, command), ["cat", "partial\n"])
 
