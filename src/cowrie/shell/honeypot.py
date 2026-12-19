@@ -1227,13 +1227,16 @@ class HoneyPotShell:
     def runCommand(self):
         budget = self._budget
         budget.used += 1
-        if budget.used > MAX_COMMANDS_PER_LINE or (
+        over_count = budget.used > MAX_COMMANDS_PER_LINE
+        if over_count or (
             budget.active
             and time.thread_time() - budget.turn_start > MAX_SECONDS_PER_TURN
         ):
             if budget.used <= MAX_COMMANDS_PER_LINE + 1:
                 self._log.info(
-                    "Line stopped after {count} commands", count=budget.used - 1
+                    "Line stopped after {count} commands: {limit} limit reached",
+                    count=budget.used - 1,
+                    limit="command" if over_count else "CPU time",
                 )
                 # Count the line as spent, so the shells still working on
                 # it stop at their next command.
