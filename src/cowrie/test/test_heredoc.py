@@ -433,13 +433,13 @@ class HereDocShellTests(unittest.TestCase):
         for _ in range(1000):
             self.proto.lineReceived(b"z" * 49)
         shell = self.proto.cmdstack[-1]
-        self.assertLess(len(shell._pending), 10)
+        self.assertLess(len(shell._pending.lines), 10)
         # 50 characters a line: four fit in 200.
-        self.assertEqual(shell._heredoc_dropped, 996)
+        self.assertEqual(shell._pending.heredoc_dropped, 996)
         self.tr.clear()
         self.proto.lineReceived(b"EOF")
         self.assertEqual(self.tr.value(), (b"z" * 49 + b"\n") * 4 + PROMPT)
-        self.assertEqual(shell._heredoc_dropped, 0)
+        self.assertEqual(shell._pending.heredoc_dropped, 0)
         self.assertEqual(self.line(b"echo next"), b"next\n" + PROMPT)
 
     def test_bodies_of_one_input_share_max_heredoc_size(self) -> None:
@@ -457,7 +457,7 @@ class HereDocShellTests(unittest.TestCase):
                 self.proto.lineReceived(line)
             self.proto.lineReceived(delimiter)
         shell = self.proto.cmdstack[-1]
-        self.assertLess(len(shell._pending), 10)
+        self.assertLess(len(shell._pending.lines), 10)
         self.tr.clear()
         self.proto.lineReceived(b"D")
         self.assertEqual(self.tr.value(), PROMPT)
