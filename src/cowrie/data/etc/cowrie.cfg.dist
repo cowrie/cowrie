@@ -712,14 +712,6 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 # (default: 1048576)
 #max_heredoc_size = 1048576
 
-# Maximum wall-clock seconds spent parsing one shell input. This protects the
-# single-threaded reactor if a parse runs much longer than its input size
-# predicts. Set to 0 to disable it. The limit applies
-# only on POSIX in the main thread, and yields to an existing SIGALRM handler
-# or real-time alarm.
-# (default: 10)
-#parse_timeout_seconds = 10
-
 
 # ============================================================================
 # SSH Specific Options

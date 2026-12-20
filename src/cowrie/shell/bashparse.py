@@ -86,17 +86,14 @@ plain syntax error.
 from __future__ import annotations
 
 import bisect
-import contextlib
 import fnmatch
 import re
-import signal
-import threading
 from dataclasses import dataclass, field
 from operator import itemgetter
 from typing import TYPE_CHECKING, Protocol, Self
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Generator, Iterator
+    from collections.abc import Awaitable, Iterator
 
 from lark import Lark, Token, Tree
 from lark.exceptions import LarkError, UnexpectedCharacters, UnexpectedToken
@@ -388,61 +385,6 @@ def exceeds_input_limit(text: str) -> bool:
     if len(text) <= limit:
         return False
     return scan(text, max_heredoc=max_heredoc_size(), max_kept=limit).too_long
-
-
-class ParseTimeoutError(Exception):
-    """Raised when a shell parse exceeds ``parse_timeout_seconds``."""
-
-
-def parse_timeout_seconds() -> float:
-    """Maximum wall-clock time for one shell parse; zero disables the limit."""
-    return CowrieConfig.getfloat("shell", "parse_timeout_seconds", fallback=10.0)
-
-
-_HAS_PARSE_ALARM = all(
-    hasattr(signal, name)
-    for name in ("SIGALRM", "ITIMER_REAL", "getitimer", "setitimer")
-)
-
-
-def _raise_parse_timeout(signum: int, frame: object) -> None:
-    raise ParseTimeoutError
-
-
-@contextlib.contextmanager
-def _parse_alarm(seconds: float) -> Generator[None, None, None]:
-    """Apply a POSIX wall-clock limit without disturbing an embedding app.
-
-    Signals are process-global and Python only permits changing their handlers
-    in the main thread. Cowrie uses the alarm only when SIGALRM has its default
-    handler and no real-time alarm is already pending; otherwise the caller's
-    signal handling takes precedence and parsing proceeds normally.
-    """
-    if (
-        seconds <= 0
-        or not _HAS_PARSE_ALARM
-        or threading.current_thread() is not threading.main_thread()
-    ):
-        yield
-        return
-
-    if signal.getsignal(signal.SIGALRM) is not signal.SIG_DFL:
-        yield
-        return
-    delay, interval = signal.getitimer(signal.ITIMER_REAL)
-    if delay or interval:
-        yield
-        return
-
-    previous_handler = signal.signal(signal.SIGALRM, _raise_parse_timeout)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, seconds)
-        try:
-            yield
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-    finally:
-        signal.signal(signal.SIGALRM, previous_handler)
 
 
 class ShellContext(Protocol):
@@ -859,7 +801,7 @@ class BashParser:
         self._heredocs = scanned.heredocs
         self._line_gaps = scanned.line_gaps
         try:
-            tree = self._lark_parse(line, "start")
+            tree = _parser.parse(line, start="start")
         except (UnexpectedToken, UnexpectedCharacters) as error:
             if isinstance(error, UnexpectedToken) and error.token.type == "$END":
                 # The grammar ran out of input mid-construct (a case item with
@@ -872,7 +814,7 @@ class BashParser:
                     lineno=self._source_line(error.line) + self._line_offset,
                 )
             ]
-        except (LarkError, ParseTimeoutError):
+        except LarkError:
             return [SyntaxError_(token="", lineno=self._end_line(line))]
         statements = self._split_statements(line, tree)
         if statements and isinstance(statements[-1], SyntaxError_):
@@ -907,20 +849,6 @@ class BashParser:
         elif isinstance(last, SyntaxError_):
             return statements
         return [*statements, marker]
-
-    def _lark_parse(self, text: str, start: str) -> Tree[Token]:
-        """Run the grammar from ``start`` over ``text`` under the parse time
-        limit. Raises the Lark error or :class:`ParseTimeoutError`."""
-        try:
-            with _parse_alarm(parse_timeout_seconds()):
-                return _parser.parse(text, start=start)
-        except ParseTimeoutError:
-            self._log.warn(
-                "Shell parse exceeded {timeout}s (input: {length} characters)",
-                timeout=parse_timeout_seconds(),
-                length=len(text),
-            )
-            raise
 
     def _end_line(self, line: str) -> int:
         """The line bash reports an unexpected end of input on: the one after
@@ -1636,8 +1564,8 @@ class BashParser:
         ``$``, `````, ``\\`` and a newline (a line continuation) and kept
         before anything else."""
         try:
-            tree = self._lark_parse(text, "heredoc_body")
-        except (LarkError, ParseTimeoutError):
+            tree = _parser.parse(text, start="heredoc_body")
+        except LarkError:
             # An unbalanced "$(" in the body: bash would report it, Cowrie
             # feeds the body as written.
             return text
