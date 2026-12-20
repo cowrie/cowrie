@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 # ABOUTME: Tests the garbage-collection and timeout guards for the shell parser.
-# ABOUTME: Keeps expensive Earley parses from retaining memory or blocking Cowrie.
+# ABOUTME: Keeps expensive parses from retaining memory or blocking Cowrie.
 
 from __future__ import annotations
 
@@ -105,12 +105,15 @@ class ParseAlarmTests(unittest.TestCase):
                     pass
         self.assertIs(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
 
-    def test_real_earley_parse_times_out_and_next_command_works(self) -> None:
-        # Valid input below max_input_size, yet expensive enough to outlast
-        # the short test alarm. This exercises Lark's actual Earley work.
-        line = "echo " + " ".join(f"arg{i}" for i in range(1600))
-        self.assertLess(len(line), bashparse.max_input_size())
-        with patch("cowrie.shell.bashparse.parse_timeout_seconds", return_value=0.05):
+    def test_real_parse_times_out_and_next_command_works(self) -> None:
+        # Valid input large enough to outlast the short test alarm, with the
+        # input size limit raised to let it through. This exercises Lark's
+        # actual parsing work.
+        line = "echo " + " ".join(f"arg{i}" for i in range(100_000))
+        with (
+            patch("cowrie.shell.bashparse.parse_timeout_seconds", return_value=0.05),
+            patch("cowrie.shell.bashparse.max_input_size", return_value=len(line)),
+        ):
             self.assertEqual(
                 self.parser.parse(line).statements, [SyntaxError_(token="", lineno=2)]
             )

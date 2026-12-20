@@ -97,10 +97,11 @@ from operator import itemgetter
 from typing import TYPE_CHECKING, Protocol, Self
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Generator
+    from collections.abc import Awaitable, Generator, Iterator
 
 from lark import Lark, Token, Tree
-from lark.exceptions import LarkError, UnexpectedCharacters, UnexpectedEOF
+from lark.exceptions import LarkError, UnexpectedCharacters, UnexpectedToken
+from lark.lark import PostLex
 from twisted.logger import Logger
 
 from cowrie.core.config import CowrieConfig
@@ -122,9 +123,11 @@ from cowrie.shell.prescan import ARITH_BODY, HereDoc, ScanResult, scan
 # Keeping one tokeniser means the script-level constructs reuse the same
 # quoting, expansion and redirection lexing as a single interactive line.
 #
-# The grammar is unambiguous: every line has exactly one parse. That is what
-# keeps the Earley parse linear in the input size (issue #40597), and
-# test_bashparse asserts it with an explicit-ambiguity parse of sample lines.
+# The grammar is LALR(1), parsed with Lark's contextual lexer: each token is
+# lexed with only the terminals the parser can accept at that point, and the
+# parse is linear in the input size. Lark settles a shift/reduce conflict by
+# shifting and only logs it, so test_bashparse asserts the grammar has no
+# conflict but the one it documents.
 
 
 _GRAMMAR = r"""
@@ -134,31 +137,32 @@ _GRAMMAR = r"""
 // self-delimiting (echo a|b is three tokens); it is optional around an
 // operator. Two left-recursive sequences -- _after_content and _after_op,
 // named for what they end in -- give every whitespace run exactly one place
-// to attach. (Left recursion: Earley handles it in linear time where a
-// right-recursive list is quadratic.)
+// to attach.
 start: _WS? _seq?
 _seq: (_after_content | _after_op) _WS?
 _after_content: _content | _after_content _WS _arg | _after_op _WS? _content
 // After another word, "esac" is an ordinary argument ("echo esac"). In command
 // position it only ever closes a case (LITERAL never matches it), so a case
-// body without a final ";;" cannot absorb the next "esac" as a command.
+// body without a final ";;" cannot absorb the next "esac" as a command. This
+// is the grammar's one shift/reduce conflict: after "a) echo x ", an "esac"
+// could close the case or be an argument; the shift reads it as an argument,
+// as bash does.
 _arg: _content | esac_arg
 esac_arg: ESAC -> word
 _after_op: _op | _after_content _WS? _op | _after_op _WS? _op
 _content: subshell | word | _funcdef | case_clause | _COMMENT
 // A function definition's "()" is one token, so "f()", "f ()" and "f ( )"
 // all read the same way, and the body may follow it directly ("f(){ ...; }").
-_funcdef: word _WS? FUNC_PARENS _content?
-FUNC_PARENS: /\([ \t]*\)/
+// The token takes the spaces before it, so the parser need not decide what a
+// space after a word leads to; its priority makes it win over those spaces.
+_funcdef: word FUNC_PARENS _content?
+FUNC_PARENS.2: /[ \t]*\([ \t]*\)/
 _op: SEP | PIPE | AMP | IO_REDIR | REDIR | NEWLINE
 
 // "(" only ever opens a group and ")" only ever closes one: a "(...)" is a
 // subshell, a "(" that never closes is a syntax error, and the one ")" bash
 // allows without a matching "(" -- the close of a case pattern like "x86*)"
-// -- is recognised by the case_clause rule below. Keeping the parens out of
-// _op matters for parse cost: Earley builds every reading of the input, and
-// if either could stand alone, every "(...)" and "$(...)" could close at any
-// later ")" on the line (issue #40597). A subshell has at least one command:
+// -- is recognised by the case_clause rule below. A subshell has at least one command:
 // "( )" is a syntax error in bash, and an empty "()" is FUNC_PARENS.
 subshell: LPAR body RPAR
 body: _WS? _seq
@@ -169,11 +173,15 @@ body: _WS? _seq
 case_clause: CASE _WS word _WS IN _blank* case_item* last_case_item? ESAC
 case_item: _case_head DSEMI _blank*
 last_case_item: _case_head -> case_item
-_case_head: (LPAR _WS?)? case_patterns _WS? RPAR start
-case_patterns: word (_WS? PIPE _WS? word)*
+_case_head: (LPAR _WS?)? case_patterns RPAR start
+case_patterns: word (_WS? PIPE _WS? word)* _WS?
 _blank: _WS | NEWLINE
-CASE: /case(?=\s)/
-IN: /in(?=\s)/
+// The lexer reads "case" as CASE wherever a word may start, ahead of LITERAL;
+// _ReservedWords turns it back into a word outside command position, which
+// takes more context than the lexer has. A "case" with no whitespace after
+// it stays a word, so a bare "case" is an error like a bare "for".
+CASE.2: /case(?=[ \t])/
+IN: /in(?!\S)/
 ESAC: /esac(?![^\s;&|<>()])/
 
 // A "#" starts a comment only at a word start (see _COMMENT), so a LITERAL
@@ -191,11 +199,11 @@ arith: ARITH
 ARITH: /\$\(\(@ARITH_BODY@\)\)/
 
 backtick: "`" _bq_atom* "`"
-_bq_atom: dollar_var | dollar_brace | param_op | BQ_LITERAL
+_bq_atom: bq_dollar_var | bq_dollar_brace | bq_param_op | BQ_LITERAL
 BQ_LITERAL: /[^`]+/
 
 dq: "\"" _dq_part* "\""
-_dq_part: arith | cmdsub | backtick | dollar_brace | param_op | dollar_var | DQ_ESC | DQ_TEXT | BARE_DOLLAR
+_dq_part: dq_arith | dq_cmdsub | dq_backtick | dq_dollar_brace | dq_param_op | dq_dollar_var | DQ_ESC | DQ_TEXT | BARE_DOLLAR
 DQ_TEXT: /[^"$`\\]+/
 // A lone backslash is literal only where it escapes nothing, so "\\" has
 // exactly one reading: one escaped backslash, never two literal ones. The
@@ -267,24 +275,92 @@ _WS: /([ \t]|\\\r?\n)+/
 // substitution, no quoting -- except that a backslash escapes only $ ` \
 // and a newline (a line continuation); before anything else it is literal.
 heredoc_body: _hd_part*
-_hd_part: arith | cmdsub | backtick | dollar_brace | param_op | dollar_var | HD_ESC | HD_TEXT | BARE_DOLLAR
+_hd_part: hd_arith | hd_cmdsub | hd_backtick | hd_dollar_brace | hd_param_op | hd_dollar_var | HD_ESC | HD_TEXT | BARE_DOLLAR
 HD_TEXT: /[^$`\\]+/
 HD_ESC: /\\[$`\\]/ | /\\\r?\n/ | /\\(?![$`\\\r\n])/
+
+// The expansions once more for each quoting context, under the same tree
+// names. The parser reaches a shared rule in one state whatever the context,
+// and the lexer would then accept what may follow the expansion in any of
+// them (after "$i" in "do echo $i; done", "; done" would lex as text in
+// double quotes). A rule per context keeps the states, and the lexer, apart.
+dq_arith: ARITH -> arith
+dq_cmdsub: CMDSUB_OPEN start ")" -> cmdsub
+dq_backtick: "`" _bq_atom* "`" -> backtick
+dq_dollar_brace: "${" BRACE_NAME "}" -> dollar_brace
+dq_param_op: PARAM_OP -> param_op
+dq_dollar_var: DOLLAR_NAME -> dollar_var
+    | DOLLAR_SPECIAL -> dollar_var
+hd_arith: ARITH -> arith
+hd_cmdsub: CMDSUB_OPEN start ")" -> cmdsub
+hd_backtick: "`" _bq_atom* "`" -> backtick
+hd_dollar_brace: "${" BRACE_NAME "}" -> dollar_brace
+hd_param_op: PARAM_OP -> param_op
+hd_dollar_var: DOLLAR_NAME -> dollar_var
+    | DOLLAR_SPECIAL -> dollar_var
+bq_dollar_brace: "${" BRACE_NAME "}" -> dollar_brace
+bq_param_op: PARAM_OP -> param_op
+bq_dollar_var: DOLLAR_NAME -> dollar_var
+    | DOLLAR_SPECIAL -> dollar_var
 """.replace("@ARITH_BODY@", ARITH_BODY)
+
+# Tokens after which the next word is in command position.
+_COMMAND_START = frozenset(
+    {
+        "SEP",
+        "PIPE",
+        "AMP",
+        "NEWLINE",
+        "DSEMI",
+        "LPAR",
+        "RPAR",
+        "CMDSUB_OPEN",
+        "FUNC_PARENS",
+    }
+)
+# Reserved words a command may follow directly ("do case ...").
+_LEADING_RESERVED = frozenset(
+    {"!", "{", "do", "elif", "else", "if", "then", "until", "while"}
+)
+
+
+class _ReservedWords(PostLex):
+    """Keeps "case" the CASE keyword only where bash reads a reserved word:
+    at the start of the input, after an operator, or after a reserved word
+    that a command follows. Anywhere else the lexer's CASE becomes an
+    ordinary word ("echo case x")."""
+
+    always_accept = ()
+
+    def process(self, stream: Iterator[Token]) -> Iterator[Token]:
+        command_position = True
+        for token in stream:
+            if token.type == "_WS":
+                yield token
+                continue
+            if token.type == "CASE" and not command_position:
+                token = Token.new_borrow_pos("LITERAL", token.value, token)
+            elif token.type == "LITERAL" and command_position:
+                command_position = token.value in _LEADING_RESERVED
+            else:
+                command_position = token.type in _COMMAND_START
+            yield token
+
 
 _parser = Lark(
     _GRAMMAR,
     start=["start", "heredoc_body"],
-    parser="earley",
-    lexer="dynamic",
+    parser="lalr",
+    lexer="contextual",
+    postlex=_ReservedWords(),
     propagate_positions=True,
 )
 
 
 def max_input_size() -> int:
     """Maximum size of shell input fed to the parser in one call
-    ([shell] max_input_size). The Earley parse cost grows superlinearly with
-    input size, so unbounded attacker-controlled input (e.g. an HTML error
+    ([shell] max_input_size). The parse cost grows with input size, so
+    unbounded attacker-controlled input (e.g. an HTML error
     page downloaded in place of a payload and run with ``sh x``) could block
     the reactor for hours and exhaust memory."""
     return CowrieConfig.getint("shell", "max_input_size", fallback=16384)
@@ -292,7 +368,7 @@ def max_input_size() -> int:
 
 def max_heredoc_size() -> int:
     """Maximum characters kept of one here-document body ([shell]
-    max_heredoc_size). A body is attacker data that never reaches the Earley
+    max_heredoc_size). A body is attacker data that never reaches the
     parser unexpanded (an unquoted body larger than max_input_size is used
     literally), so this is a memory cap only: lines beyond it are dropped
     while the delimiter is still awaited, and the input is still logged."""
@@ -302,8 +378,7 @@ def max_heredoc_size() -> int:
 def exceeds_input_limit(text: str) -> bool:
     """Whether ``text`` is too large to be handed to the parser.
 
-    The limit is ``max_input_size``, but it bounds what the Earley grammar
-    sees, not what the attacker sent: the pre-scanner lifts here-document
+    The limit is ``max_input_size``, but it bounds what the grammar sees, not what the attacker sent: the pre-scanner lifts here-document
     bodies out before the grammar runs, so a large base64 payload fed to
     ``base64 -d << EOF`` is fine while the same number of characters of
     commands is not. The scan stops once the text left for the grammar
@@ -319,10 +394,9 @@ def exceeds_input_limit(text: str) -> bool:
 def gc_collect_threshold() -> int:
     """Input length in characters that triggers post-parse garbage collection.
 
-    Lark's Earley parser builds cyclic intermediate structures. CPython's
-    reference counting cannot reclaim those structures promptly, so collect
-    after larger inputs instead of allowing a busy honeypot to accumulate
-    them until a later generation-two collection.
+    A collection after a parse of this length or longer, and after a parse
+    that timed out, reclaims any cyclic structures the parse left behind
+    without waiting for a later generation-two collection.
     """
     return CowrieConfig.getint("shell", "gc_collect_threshold", fallback=512)
 
@@ -797,18 +871,18 @@ class BashParser:
         self._line_gaps = scanned.line_gaps
         try:
             tree = self._lark_parse(line, "start")
-        except UnexpectedCharacters as error:
+        except (UnexpectedToken, UnexpectedCharacters) as error:
+            if isinstance(error, UnexpectedToken) and error.token.type == "$END":
+                # The grammar ran out of input mid-construct (a case item with
+                # no esac after it): the backstop for anything the descent
+                # below does not see.
+                return [_OpenEnd(token="", lineno=self._end_line(line))]
             return [
                 SyntaxError_(
                     token=self._unexpected_char(line, error),
                     lineno=self._source_line(error.line) + self._line_offset,
                 )
             ]
-        except UnexpectedEOF:
-            # The grammar ran out of input mid-construct (a case item with no
-            # esac after it): the backstop for anything the descent below
-            # does not see.
-            return [_OpenEnd(token="", lineno=self._end_line(line))]
         except (LarkError, ParseTimeoutError):
             return [SyntaxError_(token="", lineno=self._end_line(line))]
         statements = self._split_statements(line, tree)
@@ -847,7 +921,7 @@ class BashParser:
 
     def _lark_parse(self, text: str, start: str) -> Tree[Token]:
         """Run the grammar from ``start`` over ``text`` under the parse time
-        limit, collecting the Earley garbage afterwards for larger input.
+        limit, collecting garbage afterwards for larger input.
         Raises the Lark error or :class:`ParseTimeoutError`."""
         timed_out = False
         try:
@@ -888,7 +962,9 @@ class BashParser:
         return 0
 
     @staticmethod
-    def _unexpected_char(line: str, error: UnexpectedCharacters) -> str:
+    def _unexpected_char(
+        line: str, error: UnexpectedToken | UnexpectedCharacters
+    ) -> str:
         """The token bash names for input the grammar rejects outright: a
         ")", case item terminator or "esac" with nothing to close. Anything
         else gets the generic "unexpected end of file"."""

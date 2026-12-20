@@ -11,6 +11,7 @@ import unittest
 from typing import Any
 
 from lark import Lark
+from lark import logger as lark_logger
 from twisted.internet.defer import Deferred, ensureDeferred, succeed
 
 from cowrie.shell.bashparse import (
@@ -635,6 +636,21 @@ class BashParseCompoundTests(unittest.TestCase):
         assert isinstance(node, CaseClause)
         self.assertEqual(self._eval(node.items[0][1][0]), ["echo", "1"])
 
+    def test_case_as_an_argument_is_a_word(self) -> None:
+        node = self._one("echo case x in")
+        self.assertEqual(self._eval(node), ["echo", "case", "x", "in"])
+
+    def test_case_clause_as_an_argument_is_an_error(self) -> None:
+        # bash: "syntax error near unexpected token `)'": "case" after a
+        # word is not a keyword, so the pattern's ")" closes nothing.
+        node = self._one("echo case x in a) b;; esac")
+        assert isinstance(node, SyntaxError_)
+        self.assertEqual(node.token, ")")
+
+    def test_case_after_a_reserved_word_is_a_keyword(self) -> None:
+        node = self._one("if true; then case a in a) echo A;; esac; fi")
+        assert isinstance(node, IfClause)
+
     def test_case_item_needs_terminator_unless_last(self) -> None:
         # bash: "syntax error near unexpected token `)'"; only the last item
         # may leave out its ";;".
@@ -779,84 +795,34 @@ class BashParseBashDeviationTests(unittest.TestCase):
         self.assertEqual([pats for pats, _ in node.items], [["a"], ["b", "c"]])
 
 
-class BashParseAmbiguityTests(unittest.TestCase):
-    """Balanced parentheses must have exactly one parse.
+class BashParseGrammarTests(unittest.TestCase):
+    """The grammar must be LALR(1) with no hidden choices.
 
-    Earley builds every reading of the input before priorities pick one, so a
-    grammar in which "(" or ")" can be read either as a group delimiter or as
-    a bare token makes the parse cost grow superlinearly with the number of
-    "(...)" / "$(...)" groups on a line (issue #40597)."""
+    Lark settles a shift/reduce conflict by shifting and only logs it, so a
+    new conflict would silently pick one reading of some input. The one
+    conflict the grammar keeps is "esac" after a word in a case body: the
+    shift reads it as an argument ("a) echo esac;;"), which is what bash
+    does."""
 
-    explicit: Lark
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.explicit = Lark(
-            _GRAMMAR,
-            start="start",
-            parser="earley",
-            lexer="dynamic",
-            ambiguity="explicit",
-        )
-
-    def _assert_unambiguous(self, line: str) -> None:
-        tree = self.explicit.parse(line)
-        ambiguous = sum(1 for t in tree.iter_subtrees() if t.data == "_ambig")
-        self.assertEqual(ambiguous, 0, f"ambiguous parse for {line!r}")
-
-    def test_subshells(self) -> None:
-        self._assert_unambiguous("(echo a) ; (echo b) && (echo c)")
-
-    def test_command_substitutions(self) -> None:
-        self._assert_unambiguous('echo "$(uname -a) $(id)" ; x=$(hostname)')
-
-    def test_function_definition(self) -> None:
-        self._assert_unambiguous("f() { echo hi; }; f")
-
-    def test_comment_and_redirections(self) -> None:
-        self._assert_unambiguous("echo a > f 2>&1 && echo b || echo c & # done\n")
-
-    def test_case_clause(self) -> None:
-        self._assert_unambiguous(
-            "case $x in a) echo 1;; (b|c) echo 2;; esac ; (echo d) ; case y in *) ;; esac"
-        )
-
-    def test_nested_case_without_final_dsemi(self) -> None:
-        """esac closes a case only in command position, so a body ending
-        without ;; cannot absorb the next esac as a command."""
-        self._assert_unambiguous(
-            "case a in N) ;; *) case a in N) ;; *) echo two; esac; esac"
-        )
-
-    def test_arithmetic(self) -> None:
-        self._assert_unambiguous(
-            'echo $((1+2)) "$(( (x) * $((y)) ))" $((echo a); (echo b)) $(id)'
-        )
-
-    def test_parameter_operators(self) -> None:
-        self._assert_unambiguous(
-            'echo ${x} ${#x} ${#} ${x#a} ${x##*/} "${x%% *}" ${1:-a b} ${x+y}#z'
-        )
-
-    def test_recon_shaped_line(self) -> None:
-        stmt = "echo $(id) ; (ls /proc | head -n 1) ; x=$(cat /etc/hostname)"
-        self._assert_unambiguous(" ; ".join([stmt] * 2))
-
-    def test_heredoc_operators(self) -> None:
-        # What the grammar sees once the pre-scanner has cut the bodies out.
-        self._assert_unambiguous("cat <<EOF | tr a-z A-Z\n\n\n")
-        self._assert_unambiguous("cat <<-EOF 2<<'B' <<<word <f 3<<\\X\n\n")
-
-    def test_heredoc_body(self) -> None:
-        tree = Lark(
-            _GRAMMAR,
-            start="heredoc_body",
-            parser="earley",
-            lexer="dynamic",
-            ambiguity="explicit",
-        ).parse("a $x ${y} $(id) `uname` \\$ \\\\ \\a $ \\\nb\n")
-        ambiguous = sum(1 for t in tree.iter_subtrees() if t.data == "_ambig")
-        self.assertEqual(ambiguous, 0)
+    def test_only_known_conflict(self) -> None:
+        with self.assertLogs(lark_logger, level="DEBUG") as logs:
+            Lark(
+                _GRAMMAR,
+                start=["start", "heredoc_body"],
+                parser="lalr",
+                lexer="contextual",
+                debug=True,
+            )
+        # Lark logs each conflict as two records: the terminal, then the rule.
+        conflicts = set()
+        terminal = ""
+        for record in logs.records:
+            message = record.getMessage()
+            if "conflict for terminal" in message:
+                terminal = message.split("terminal ", 1)[1].split(":", 1)[0]
+            elif message.startswith(" * "):
+                conflicts.add((terminal, message[3:]))
+        self.assertEqual(conflicts, {("ESAC", "<_seq : _after_content _WS>")})
 
 
 class BashParseIncompleteTests(unittest.TestCase):
