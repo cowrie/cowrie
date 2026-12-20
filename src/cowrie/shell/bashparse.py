@@ -224,9 +224,10 @@ DOLLAR_SPECIAL: /\$[?@$#!*]/
 ESC: /\\./
 
 // A single-character operator never matches where a longer one starts
-// (";;", "&&", "||", "&>"), so each operator has exactly one reading.
-DSEMI: ";;"
-SEP: "&&" | "||" | /;(?!;)/
+// (";;", ";&", "&&", "||", "&>"), so each operator has exactly one reading.
+// DSEMI is any of the three case item terminators: ";;", ";&" and ";;&".
+DSEMI: /;;&?|;&/
+SEP: "&&" | "||" | /;(?![;&])/
 PIPE: /\|(?!\|)/
 AMP: /&(?![&>])/
 // A redirection with a file descriptor directly attached to it ("2>", "2>&",
@@ -533,10 +534,14 @@ class CaseClause:
 
     ``word`` is a :class:`Command` carrying the (unevaluated) word to match;
     ``items`` pairs each list of raw glob patterns with its body.
+    ``terminators`` holds each item's terminator: ";;" (stop), ";&" (run the
+    next body as well) or ";;&" (go on testing the next patterns). An item
+    written without one, the last, counts as ";;".
     """
 
     word: Command | None = None
     items: list[tuple[list[str], list[Statement]]] = field(default_factory=list)
+    terminators: list[str] = field(default_factory=list)
     op: str | None = None
     redirections: Command | None = None
 
@@ -885,10 +890,10 @@ class BashParser:
     @staticmethod
     def _unexpected_char(line: str, error: UnexpectedCharacters) -> str:
         """The token bash names for input the grammar rejects outright: a
-        ")", ";;" or "esac" with nothing to close. Anything else gets the
-        generic "unexpected end of file"."""
+        ")", case item terminator or "esac" with nothing to close. Anything
+        else gets the generic "unexpected end of file"."""
         rest = line[error.pos_in_stream :]
-        for token in (";;", ")"):
+        for token in (";;&", ";;", ";&", ")"):
             if rest.startswith(token):
                 return token
         if re.match(r"esac(?=[ \t\r\n|&;<>()]|$)", rest):
@@ -1338,6 +1343,7 @@ class BashParser:
         """Build a :class:`CaseClause` from the grammar's ``case_clause`` tree."""
         word: Tree[Token] | None = None
         items: list[tuple[list[str], list[Statement]]] = []
+        terminators: list[str] = []
         for child in tree.children:
             if not isinstance(child, Tree):
                 continue  # the case / in / esac keywords
@@ -1345,8 +1351,23 @@ class BashParser:
                 word = child
             elif child.data == "case_item":
                 items.append(self._case_item(line, child))
+                terminators.append(
+                    next(
+                        (
+                            str(node)
+                            for node in child.children
+                            if self._token_type(node) == "DSEMI"
+                        ),
+                        ";;",
+                    )
+                )
         assert word is not None
-        return CaseClause(word=Command(items=[word], line=line), items=items, op=op)
+        return CaseClause(
+            word=Command(items=[word], line=line),
+            items=items,
+            terminators=terminators,
+            op=op,
+        )
 
     def _case_item(
         self, line: str, item: Tree[Token]

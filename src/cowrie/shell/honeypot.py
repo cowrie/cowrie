@@ -989,20 +989,28 @@ class HoneyPotShell:
         d.addErrback(self._statement_failed)
 
     def _run_case_expanded(self, tokens: list[str], node: CaseClause) -> None:
-        """Match the expanded case word against each pattern arm."""
+        """Match the expanded case word against each pattern arm, and run
+        the bodies the matches and their terminators select."""
         word = " ".join(tokens)
-        for patterns, body in node.items:
-            for pattern in patterns:
-                if fnmatch.fnmatchcase(word, self._case_pattern(pattern)):
-                    # A matched body's status is its last command, or 0 when the
-                    # body is empty; the prior command's status must not leak.
-                    if not body:
-                        self.last_exit_code = 0
-                    self.cmdpending[0:0] = list(body)
-                    self._advance()
-                    return
-        # No pattern matched: the case succeeds.
-        self.last_exit_code = 0
+        bodies: list[Statement] = []
+        testing = True
+        for (patterns, body), terminator in zip(
+            node.items, node.terminators, strict=True
+        ):
+            if testing and not any(
+                fnmatch.fnmatchcase(word, self._case_pattern(pattern))
+                for pattern in patterns
+            ):
+                continue
+            bodies.extend(body)
+            if terminator == ";;":
+                break
+            testing = terminator == ";;&"
+        # The case's status is that of the last command it ran, or 0 when it
+        # ran none; the prior command's status must not leak.
+        if not bodies:
+            self.last_exit_code = 0
+        self.cmdpending[0:0] = bodies
         self._advance()
 
     @staticmethod

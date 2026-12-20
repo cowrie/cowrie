@@ -658,6 +658,14 @@ class BashParseCompoundTests(unittest.TestCase):
         node = self._one("echo a ;; echo b")
         self.assertIsInstance(node, SyntaxError_)
 
+    def test_case_fallthrough_terminators_outside_case_are_errors(self) -> None:
+        # bash: "syntax error near unexpected token `;&'" (and `;;&').
+        for token in (";&", ";;&"):
+            with self.subTest(token=token):
+                node = self._one(f"echo a {token} echo b")
+                assert isinstance(node, SyntaxError_)
+                self.assertEqual(node.token, token)
+
     def test_brace_group(self) -> None:
         node = self._one("{ echo a; echo b; }")
         assert isinstance(node, BraceGroup)
