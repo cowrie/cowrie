@@ -8,6 +8,7 @@ from __future__ import annotations
 command_modules = [
     "adduser",
     "apt",
+    "at",
     "awk",
     "base",
     "base64",
