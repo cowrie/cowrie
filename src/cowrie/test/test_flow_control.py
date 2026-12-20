@@ -223,6 +223,25 @@ class FlowControlTests(unittest.TestCase):
             b"BC\n",
         )
 
+    def test_case_fallthrough_runs_next_body_untested(self) -> None:
+        # ";&" runs the next item's body without testing its patterns.
+        self.assertEqual(
+            self._run("case a in a) echo A;& b) echo B;; c) echo C;; esac"),
+            b"A\nB\n",
+        )
+
+    def test_case_continue_tests_later_patterns(self) -> None:
+        # ";;&" goes on testing the patterns of the items after it.
+        self.assertEqual(
+            self._run(
+                "case a in a) echo A;;& b) echo B;;& *) echo star;; c) echo C;; esac"
+            ),
+            b"A\nstar\n",
+        )
+
+    def test_case_fallthrough_from_last_item(self) -> None:
+        self.assertEqual(self._run("case a in a) echo A;& esac"), b"A\n")
+
     def test_case_matched_empty_body_status(self) -> None:
         # A matched but empty case body resets $? to 0; the prior command's
         # status must not leak through.

@@ -44,9 +44,9 @@ class InputSizeTestCase(unittest.TestCase):
 
 class OversizedScriptFileTests(InputSizeTestCase):
     """sh/bash refuse a script file larger than max_input_size instead of
-    feeding it to the parser, whose cost grows superlinearly with input size:
-    a downloaded HTML error page run with `sh x` (a dead payload URL) could
-    otherwise block the reactor for hours."""
+    feeding it to the parser, whose cost grows with input size: a large
+    downloaded file run with `sh x` (a dead payload URL) could otherwise
+    block the reactor for minutes."""
 
     def setUp(self) -> None:
         super().setUp()
