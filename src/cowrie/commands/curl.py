@@ -16,9 +16,13 @@ from twisted.logger import Logger
 from twisted.python import failure
 from twisted.web.iweb import UNKNOWN_LENGTH
 
+from cowrie.core import download_options
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
 from cowrie.core.download import (
+    NOT_ALLOWED,
+    ONLY_FIRST_URL,
+    RATE_LIMITED,
     BlockedAddress,
     UnreachableAddress,
     capture_download,
@@ -26,6 +30,7 @@ from cowrie.core.download import (
     fetch,
     outbound_rate_limiter,
     report_download_failure,
+    report_download_refused,
 )
 from cowrie.core.network import (
     DownloadLimitExceeded,
@@ -217,6 +222,20 @@ class Command_curl(HoneyPotCommand):
 
     @inlineCallbacks
     def start(self):
+        # Accept what the real curl accepts, keep what is implemented here.
+        try:
+            parsed = download_options.parse("curl", list(self.args))
+        except download_options.OptionError as err:
+            self.errorWrite(download_options.message("curl", err))
+            self.exit(2)
+            return
+        self.args = parsed.args
+        for unfetched in parsed.more_urls:
+            report_download_refused(
+                self,
+                unfetched if "://" in unfetched else f"http://{unfetched}",
+                ONLY_FIRST_URL,
+            )
         try:
             # curl accepts options anywhere on the line, e.g. `curl URL -o f`.
             optlist, args = getopt.gnu_getopt(
@@ -312,6 +331,7 @@ class Command_curl(HoneyPotCommand):
                 "curl: rate limit exceeded for host: {host}. Simulating connection timeout",
                 host=self.host,
             )
+            report_download_refused(self, url, RATE_LIMITED)
 
             # Simulate connection timeout
             self.errorWrite(
@@ -323,6 +343,7 @@ class Command_curl(HoneyPotCommand):
         allowed = yield communication_allowed(self.host)
         if not allowed:
             self._log.info("Attempt to access blocked network address")
+            report_download_refused(self, url, NOT_ALLOWED)
             self.errorWrite(f"curl: (6) Could not resolve host: {self.host}\n")
             self.exit(6)
             return None

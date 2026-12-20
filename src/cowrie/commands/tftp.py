@@ -15,7 +15,13 @@ from twisted.logger import Logger
 
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
-from cowrie.core.download import outbound_rate_limiter
+from cowrie.core.download import (
+    NOT_ALLOWED,
+    NOT_RESOLVED,
+    RATE_LIMITED,
+    outbound_rate_limiter,
+    report_download_refused,
+)
 from cowrie.core.network import (
     DownloadLimitExceeded,
     communication_allowed,
@@ -368,6 +374,7 @@ class Command_tftp(HoneyPotCommand):
                 "tftp: rate limit exceeded for host: {host}. Simulating transfer timeout",
                 host=self.hostname,
             )
+            report_download_refused(self, self.url_log(), RATE_LIMITED)
             self.write("tftp: Transfer timed out\n")
             self.exit(1)
             return
@@ -386,6 +393,7 @@ class Command_tftp(HoneyPotCommand):
                 self._log.info(
                     "TFTP: could not resolve host {host}", host=self.hostname
                 )
+                report_download_refused(self, self.url_log(), NOT_RESOLVED)
                 self.write(f"tftp: {self.hostname}: Name or service not known\n")
                 self.exit(1)
                 return
@@ -400,6 +408,7 @@ class Command_tftp(HoneyPotCommand):
                 "TFTP: attempt to access blocked network address {ip}",
                 ip=self.host_ip,
             )
+            report_download_refused(self, self.url_log(), NOT_ALLOWED)
             self.exit(1)
             return
 
@@ -467,13 +476,17 @@ class Command_tftp(HoneyPotCommand):
             pass
         return result
 
+    def url_log(self) -> str:
+        """The transfer as a URL, for the download events."""
+        return f"tftp://{self.hostname}:{self.port}/{self.file_to_get.lstrip('/')}"
+
     def _download_success(self, _result: None) -> None:
         """Called when download completes successfully.
 
         The artifact is already hashed and stored by _ensure_artifact_closed,
         so shasum and shasumFilename are populated here.
         """
-        url = f"tftp://{self.hostname}:{self.port}/{self.file_to_get.lstrip('/')}"
+        url = self.url_log()
 
         self.protocol.events.dispatch(
             "cowrie.session.file_download",
@@ -517,7 +530,7 @@ class Command_tftp(HoneyPotCommand):
 
         self.exit_code = 1
         error_msg = failure.getErrorMessage()
-        url = f"tftp://{self.hostname}:{self.port}/{self.file_to_get.lstrip('/')}"
+        url = self.url_log()
 
         self.protocol.events.dispatch(
             "cowrie.session.file_download.failed",
