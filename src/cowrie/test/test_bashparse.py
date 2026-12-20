@@ -774,23 +774,21 @@ class BashParseCompoundTests(unittest.TestCase):
         self.assertIsNotNone(result.incomplete)
 
 
-class BashParseBashDeviationTests(unittest.TestCase):
-    """Places where the parser disagrees with bash; each test asserts what
-    bash does."""
+class BashParseParenTests(unittest.TestCase):
+    """Parentheses outside a balanced group; each test asserts what bash
+    does."""
 
     def setUp(self) -> None:
         self.parser = BashParser(FakeContext())
 
     def test_words_after_subshell_are_syntax_error(self) -> None:
-        # bash: "syntax error near unexpected token `echo'"; the words after
-        # the ")" are currently dropped without a word.
+        # bash: "syntax error near unexpected token `echo'".
         statements = self.parser.parse("(echo a) echo b").statements
         self.assertIsInstance(statements[0], SyntaxError_)
         self.assertEqual(statements[0].token, "echo")  # type: ignore[union-attr]
 
     def test_stray_close_paren_is_syntax_error(self) -> None:
-        # bash: "syntax error near unexpected token `)'"; the ")" is currently
-        # ignored and the command runs.
+        # bash: "syntax error near unexpected token `)'".
         for line in ("echo )", "echo x86*)", ")"):
             with self.subTest(line=line):
                 statements = self.parser.parse(line).statements

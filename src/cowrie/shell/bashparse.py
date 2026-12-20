@@ -26,8 +26,8 @@ line (or a whole multi-line script) into word trees and control tokens, and the
 recursive descent in :meth:`BashParser._parse_list` recognises reserved words
 only at a command position to build the compound structure, exactly as a real
 shell parses. The one clause the grammar recognises itself is ``case``: its
-pattern close is the only ``)`` bash allows without a matching ``(``, and
-keeping every paren paired is what makes a line parse in linear time.
+pattern close is the only ``)`` bash allows without a matching ``(``, so the
+grammar can keep every other paren paired.
 Newlines separate statements like ``;`` so a script is parsed directly rather
 than line-by-line.
 
@@ -356,10 +356,10 @@ _parser = Lark(
 
 def max_input_size() -> int:
     """Maximum size of shell input fed to the parser in one call
-    ([shell] max_input_size). The parse cost grows with input size, so
-    unbounded attacker-controlled input (e.g. an HTML error
-    page downloaded in place of a payload and run with ``sh x``) could block
-    the reactor for hours and exhaust memory."""
+    ([shell] max_input_size). The parse cost grows in step with input size,
+    so unbounded attacker-controlled input (e.g. a multi-megabyte file
+    downloaded in place of a payload and run with ``sh x``) could block the
+    reactor for minutes and use a lot of memory."""
     return CowrieConfig.getint("shell", "max_input_size", fallback=16384)
 
 
@@ -375,7 +375,8 @@ def max_heredoc_size() -> int:
 def exceeds_input_limit(text: str) -> bool:
     """Whether ``text`` is too large to be handed to the parser.
 
-    The limit is ``max_input_size``, but it bounds what the grammar sees, not what the attacker sent: the pre-scanner lifts here-document
+    The limit is ``max_input_size``, but it bounds what the grammar sees,
+    not what the attacker sent: the pre-scanner lifts here-document
     bodies out before the grammar runs, so a large base64 payload fed to
     ``base64 -d << EOF`` is fine while the same number of characters of
     commands is not. The scan stops once the text left for the grammar
@@ -756,8 +757,7 @@ class BashParser:
 
         Text longer than ``max_input_size`` once its here-document bodies are
         lifted out (see :func:`exceeds_input_limit`) comes back as that
-        single :class:`SyntaxError_`, unparsed: the grammar's cost grows
-        faster than its input.
+        single :class:`SyntaxError_`, unparsed (see :func:`max_input_size`).
         """
         self._line_offset = first_line - 1
         self._line_gaps = []
