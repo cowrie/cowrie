@@ -150,6 +150,19 @@ class SessionCpuLimitTests(unittest.TestCase):
         self.assertNotIn(b"reached", self.tr.value())
         self.end_process.assert_called_once_with(137)
 
+    def test_spent_allowance_ends_the_session_inside_an_open_construct(
+        self,
+    ) -> None:
+        """No command starts while an if is open, but every new line parses
+        the whole construct again, so the allowance is checked per line."""
+        self.connect()
+        self.proto.lineReceived(b"if true; then\n")
+        self.tr.clear()
+        self.server.cpu.available = -1.0
+        self.proto.lineReceived(b":\n")
+        self.assertNotIn(b"> ", self.tr.value())
+        self.end_process.assert_called_once_with(137)
+
     def test_channels_of_one_connection_share_the_allowance(self) -> None:
         self.connect()
         self.server.cpu.available = -1.0
