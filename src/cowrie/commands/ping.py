@@ -42,7 +42,7 @@ class Command_ping(HoneyPotCommand):
         self.max = 0
 
         try:
-            optlist, args = getopt.gnu_getopt(self.args, "ci:")
+            optlist, args = getopt.gnu_getopt(self.args, "c:i:")
         except getopt.GetoptError as err:
             self.write(f"ping: {err}\n")
             self.exit()
@@ -50,24 +50,23 @@ class Command_ping(HoneyPotCommand):
 
         for opt in optlist:
             if opt[0] == "-c":
-                try:
-                    self.max = int(opt[1])
-                except Exception:
-                    self.max = 0
+                # iputils names the argument it cannot use, on stderr.
+                if not re.fullmatch(r"[+-]?\d+", opt[1]):
+                    self.errorWrite(f"ping: invalid argument: '{opt[1]}'\n")
+                    self.exit(1)
+                    return
+                self.max = int(opt[1])
                 if self.max <= 0:
-                    self.write("ping: bad number of packets to transmit.\n")
-                    self.exit()
+                    self.errorWrite(
+                        f"ping: invalid argument: '{opt[1]}': out of range: "
+                        "1 <= value <= 9223372036854775807\n"
+                    )
+                    self.exit(1)
                     return
 
         if len(args) == 0:
-            for line in (
-                "Usage: ping [-LRUbdfnqrvVaA] [-c count] [-i interval] [-w deadline]",
-                "            [-p pattern] [-s packetsize] [-t ttl] [-I interface or address]",
-                "            [-M mtu discovery hint] [-S sndbuf]",
-                "            [ -T timestamp option ] [ -Q tos ] [hop1 ...] destination",
-            ):
-                self.write(f"{line}\n")
-            self.exit()
+            self.errorWrite("ping: usage error: Destination address required\n")
+            self.exit(1)
             return
         self.host = args[0].strip()
 
