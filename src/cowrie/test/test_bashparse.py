@@ -29,6 +29,7 @@ from cowrie.shell.bashparse import (
     Subshell,
     SyntaxError_,
     WhileClause,
+    max_input_size,
 )
 
 
@@ -955,6 +956,38 @@ class RedirectionOperatorLexingTests(unittest.TestCase):
         self.assertEqual(self._operators("cat <<<w"), ["<<<"])
         self.assertEqual(self._operators("cat 2<f 3<<<w >>o"), ["2<", "3<<<", ">>"])
         self.assertEqual(self._operators("cat 2>&1 <f"), ["2>&", "<"])
+
+
+class BashParseNestingTests(unittest.TestCase):
+    """Nesting deeper than the parser's recursion allows is a syntax error,
+    never an exception out of parse(). bash runs such input; no real script
+    nests this deep."""
+
+    DEPTH = 2000
+
+    def setUp(self) -> None:
+        self.parser = BashParser(FakeContext())
+
+    def test_deep_nesting_is_a_syntax_error(self) -> None:
+        n = self.DEPTH
+        for name, text in (
+            ("subshells", "( " * n + "a" + " )" * n),
+            ("brace groups", "{ " * n + "a; " + "} " * n),
+            ("negations", "! " * n + "a"),
+            ("function bodies", "f(){ " * n + "a; " + "}; " * n),
+            ("if clauses", "if :;then " * 1200 + "b;" + "fi;" * 1200),
+        ):
+            with self.subTest(name=name):
+                # Under the size limit, so the nesting is what is refused.
+                self.assertLess(len(text), max_input_size())
+                statements = self.parser.parse(text).statements
+                self.assertEqual(len(statements), 1)
+                self.assertIsInstance(statements[0], SyntaxError_)
+
+    def test_moderate_nesting_still_parses(self) -> None:
+        statements = self.parser.parse("( " * 50 + "a" + " )" * 50).statements
+        self.assertEqual(len(statements), 1)
+        self.assertIsInstance(statements[0], Subshell)
 
 
 class BashParseNegationTests(unittest.TestCase):

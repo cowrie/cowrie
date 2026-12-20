@@ -767,7 +767,18 @@ class BashParser:
         scanned = scan(text, max_heredoc=max_heredoc_size(), max_kept=limit)
         if scanned.too_long:
             return ParseResult([SyntaxError_(token="")])
-        statements = self._parse_scanned(text, scanned)
+        try:
+            statements = self._parse_scanned(text, scanned)
+        except RecursionError:
+            # The statement builder recurses once per nesting level, so a few
+            # hundred nested "(", "{", "!" or compound commands exhaust the
+            # stack. bash runs them; Cowrie refuses the input as a syntax
+            # error rather than let the exception end the session.
+            self._log.info(
+                "shell input nested too deeply to parse ({length} characters)",
+                length=len(text),
+            )
+            return ParseResult([SyntaxError_(token="")])
         end = statements[-1] if statements else None
         if not isinstance(end, _OpenEnd):
             return ParseResult(statements)
