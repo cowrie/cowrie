@@ -22,6 +22,7 @@ from cowrie.shell.bashparse import (
     ForClause,
     FunctionDef,
     IfClause,
+    Incomplete,
     Negation,
     Pipeline,
     Subshell,
@@ -77,7 +78,7 @@ class BashParseTokenTests(unittest.TestCase):
         self.parser = BashParser(self.ctx)
 
     def _tokens(self, line: str) -> list[str]:
-        statement = self.parser.parse(line)[0]
+        statement = self.parser.parse(line).statements[0]
         assert isinstance(statement, Command)
         return evaluate_now(self.parser, statement)
 
@@ -104,7 +105,7 @@ class BashParseTokenTests(unittest.TestCase):
         self.assertEqual(self._tokens('echo "\\n"'), ["echo", "\\n"])
 
     def test_pipe_splits_stages(self) -> None:
-        statement = self.parser.parse("echo a | grep b")[0]
+        statement = self.parser.parse("echo a | grep b").statements[0]
         assert isinstance(statement, Pipeline)
         self.assertEqual(
             [evaluate_now(self.parser, s) for s in statement.stages],  # type: ignore[arg-type]
@@ -120,7 +121,7 @@ class BashParseVariableTests(unittest.TestCase):
         self.parser = BashParser(self.ctx)
 
     def _tokens(self, line: str) -> list[str]:
-        statement = self.parser.parse(line)[0]
+        statement = self.parser.parse(line).statements[0]
         assert isinstance(statement, Command)
         return evaluate_now(self.parser, statement)
 
@@ -235,7 +236,9 @@ class BashParseVariableTests(unittest.TestCase):
     def test_operators_not_emulated_stay_a_syntax_error(self) -> None:
         for line in ("echo ${x:=y}", "echo ${x/h/j}", 'echo ${x#"h"}', "echo ${x:-$y}"):
             with self.subTest(line=line):
-                self.assertIsInstance(self.parser.parse(line)[0], SyntaxError_)
+                self.assertIsInstance(
+                    self.parser.parse(line).statements[0], SyntaxError_
+                )
 
     def test_single_quotes_never_expand(self) -> None:
         # Correctness improvement over the shlex path, which loses quoting and
@@ -262,7 +265,7 @@ class BashParseArithmeticTests(unittest.TestCase):
         self.parser = BashParser(self.ctx)
 
     def _tokens(self, line: str) -> list[str]:
-        statement = self.parser.parse(line)[0]
+        statement = self.parser.parse(line).statements[0]
         assert isinstance(statement, Command)
         return evaluate_now(self.parser, statement)
 
@@ -288,7 +291,7 @@ class BashParseArithmeticTests(unittest.TestCase):
         self.assertEqual(self.ctx.substitutions, ["(echo a); (echo b)"])
 
     def test_arithmetic_error_is_raised(self) -> None:
-        statement = self.parser.parse("echo $((1/0))")[0]
+        statement = self.parser.parse("echo $((1/0))").statements[0]
         assert isinstance(statement, Command)
         failures: list[Any] = []
         ensureDeferred(self.parser.evaluate(statement)).addErrback(failures.append)
@@ -305,7 +308,7 @@ class BashParseRedirectionTests(unittest.TestCase):
         self.parser = BashParser(FakeContext())
 
     def _tokens(self, line: str) -> list[str]:
-        statement = self.parser.parse(line)[0]
+        statement = self.parser.parse(line).statements[0]
         assert isinstance(statement, Command)
         return evaluate_now(self.parser, statement)
 
@@ -334,12 +337,12 @@ class BashParseRedirectionTests(unittest.TestCase):
     def test_missing_redirect_target_is_syntax_error(self) -> None:
         # A redirect with no target is a bash syntax error (issue #2920).
         for line in ("echo test >", "echo test 2>", "cmd >>"):
-            statement = self.parser.parse(line)[0]
+            statement = self.parser.parse(line).statements[0]
             self.assertIsInstance(statement, SyntaxError_)
             self.assertEqual(statement.token, "newline")  # type: ignore[union-attr]
 
     def test_redirect_before_operator_is_syntax_error(self) -> None:
-        statement = self.parser.parse("echo x > | cat")[0]
+        statement = self.parser.parse("echo x > | cat").statements[0]
         self.assertIsInstance(statement, SyntaxError_)
         self.assertEqual(statement.token, "|")  # type: ignore[union-attr]
 
@@ -356,51 +359,53 @@ class BashParseStatementTests(unittest.TestCase):
         return evaluate_now(self.parser, statement)
 
     def test_semicolon_splits(self) -> None:
-        statements = self.parser.parse("echo a; echo b")
+        statements = self.parser.parse("echo a; echo b").statements
         self.assertEqual(
             [self._eval(s) for s in statements],
             [["echo", "a"], ["echo", "b"]],
         )
 
     def test_and_or_split_like_semicolon(self) -> None:
-        statements = self.parser.parse("a && b || c")
+        statements = self.parser.parse("a && b || c").statements
         self.assertEqual(
             [self._eval(s) for s in statements],
             [["a"], ["b"], ["c"]],
         )
 
     def test_command_substitution_captures_source(self) -> None:
-        statements = self.parser.parse("echo $(echo inner)")
+        statements = self.parser.parse("echo $(echo inner)").statements
         # The stub output contains a space, so the unquoted substitution splits.
         self.assertEqual(self._eval(statements[0]), ["echo", "<echo", "inner>"])
         self.assertEqual(self.ctx.substitutions, ["echo inner"])
 
     def test_backtick_substitution(self) -> None:
-        statements = self.parser.parse("echo `id`")
+        statements = self.parser.parse("echo `id`").statements
         self.assertEqual(self._eval(statements[0]), ["echo", "<id>"])
 
     def test_command_substitution_as_whole_statement(self) -> None:
         # A command substitution that is the entire statement, or an assignment
         # value, parses as one command word -- not a misparsed bare "$" next to
         # a "(...)" subshell (which used to be a syntax error).
-        self.assertEqual(self._eval(self.parser.parse("$(id)")[0]), ["<id>"])
-        self.assertEqual(self._eval(self.parser.parse("x=$(id)")[0]), ["x=<id>"])
+        self.assertEqual(self._eval(self.parser.parse("$(id)").statements[0]), ["<id>"])
         self.assertEqual(
-            self._eval(self.parser.parse("var=$( (echo a; echo b) )")[0]),
+            self._eval(self.parser.parse("x=$(id)").statements[0]), ["x=<id>"]
+        )
+        self.assertEqual(
+            self._eval(self.parser.parse("var=$( (echo a; echo b) )").statements[0]),
             ["var=<(echo a; echo b)>"],
         )
 
     def test_nested_substitution_source(self) -> None:
         # The inner $(...) source is handed to the context verbatim; the nested
         # shell parses it recursively rather than the grammar flattening it.
-        statements = self.parser.parse("echo $(echo $(echo deep))")
+        statements = self.parser.parse("echo $(echo $(echo deep))").statements
         self.assertEqual(
             self._eval(statements[0]), ["echo", "<echo", "$(echo", "deep)>"]
         )
         self.assertEqual(self.ctx.substitutions, ["echo $(echo deep)"])
 
     def test_pipeline_stages(self) -> None:
-        statements = self.parser.parse("echo a | tr a b | cat")
+        statements = self.parser.parse("echo a | tr a b | cat").statements
         self.assertEqual(len(statements), 1)
         node = statements[0]
         assert isinstance(node, Pipeline)
@@ -412,14 +417,14 @@ class BashParseStatementTests(unittest.TestCase):
         self.assertEqual([s.op for s in node.stages], [None] * 3)  # type: ignore[union-attr]
 
     def test_pipeline_join_operator(self) -> None:
-        statements = self.parser.parse("true && echo a | cat")
+        statements = self.parser.parse("true && echo a | cat").statements
         self.assertIsInstance(statements[0], Command)
         assert isinstance(statements[1], Pipeline)
         self.assertEqual(statements[1].op, "&&")
 
     def test_pipeline_newline_after_pipe(self) -> None:
         # bash keeps reading the pipeline on the next line after a "|".
-        node = self.parser.parse("echo a |\n  cat")[0]
+        node = self.parser.parse("echo a |\n  cat").statements[0]
         assert isinstance(node, Pipeline)
         self.assertEqual(len(node.stages), 2)
 
@@ -432,14 +437,14 @@ class BashParseStatementTests(unittest.TestCase):
             ("(echo a) | (cat) | cat", [Subshell, Subshell, Command]),
         ):
             with self.subTest(line=line):
-                node = self.parser.parse(line)[0]
+                node = self.parser.parse(line).statements[0]
                 assert isinstance(node, Pipeline)
                 self.assertEqual([type(s) for s in node.stages], kinds)
 
     def test_pipe_without_stage_is_syntax_error(self) -> None:
-        for line, token in (("| cat", "|"), ("echo a | | cat", "|"), ("echo a |", "")):
+        for line, token in (("| cat", "|"), ("echo a | | cat", "|")):
             with self.subTest(line=line):
-                node = self.parser.parse(line)[0]
+                node = self.parser.parse(line).statements[0]
                 assert isinstance(node, SyntaxError_)
                 self.assertEqual(node.token, token)
 
@@ -453,7 +458,7 @@ class BashParseStatementTests(unittest.TestCase):
             ("echo a | &", "&"),
         ):
             with self.subTest(line=line):
-                node = self.parser.parse(line)[0]
+                node = self.parser.parse(line).statements[0]
                 assert isinstance(node, SyntaxError_)
                 self.assertEqual(node.token, token)
 
@@ -465,12 +470,12 @@ class BashParseStatementTests(unittest.TestCase):
             ('echo "cost: 5$"', ["echo", "cost: 5$"]),
         ):
             with self.subTest(line=line):
-                statements = self.parser.parse(line)
+                statements = self.parser.parse(line).statements
                 self.assertIsInstance(statements[0], Command)
                 self.assertEqual(self._eval(statements[0]), expected)
 
     def test_subshell_alone(self) -> None:
-        statements = self.parser.parse("(echo one; echo two)")
+        statements = self.parser.parse("(echo one; echo two)").statements
         self.assertEqual(len(statements), 1)
         self.assertIsInstance(statements[0], Subshell)
         inner = statements[0].statements  # type: ignore[union-attr]
@@ -480,41 +485,41 @@ class BashParseStatementTests(unittest.TestCase):
         )
 
     def test_subshell_after_semicolon(self) -> None:
-        statements = self.parser.parse("echo first; (echo second)")
+        statements = self.parser.parse("echo first; (echo second)").statements
         self.assertIsInstance(statements[0], Command)
         self.assertIsInstance(statements[1], Subshell)
 
     def test_substitution_is_lazy(self) -> None:
         # Command substitutions run when a statement is evaluated, not at parse
         # time; evaluating in order hits them in source order.
-        statements = self.parser.parse("echo $(a); echo $(b)")
+        statements = self.parser.parse("echo $(a); echo $(b)").statements
         self.assertEqual(self.ctx.substitutions, [])
         for statement in statements:
             self._eval(statement)
         self.assertEqual(self.ctx.substitutions, ["a", "b"])
 
     def test_subshell_in_middle_is_syntax_error(self) -> None:
-        statements = self.parser.parse("echo before (echo middle) after")
+        statements = self.parser.parse("echo before (echo middle) after").statements
         self.assertIsInstance(statements[0], SyntaxError_)
         self.assertEqual(statements[0].token, "(echo")  # type: ignore[union-attr]
 
     def test_leading_andor_is_syntax_error(self) -> None:
-        statements = self.parser.parse("&& echo a")
+        statements = self.parser.parse("&& echo a").statements
         self.assertIsInstance(statements[0], SyntaxError_)
         self.assertEqual(statements[0].token, "&&")  # type: ignore[union-attr]
 
     def test_commands_before_error_are_kept(self) -> None:
         # A syntax error stops parsing but earlier statements still run.
-        statements = self.parser.parse("echo ok ; uname -a (bad) | tr a b")
+        statements = self.parser.parse("echo ok ; uname -a (bad) | tr a b").statements
         self.assertIsInstance(statements[0], Command)
         self.assertEqual(self._eval(statements[0]), ["echo", "ok"])
         self.assertIsInstance(statements[1], SyntaxError_)
 
     def test_empty_line(self) -> None:
-        self.assertEqual(self.parser.parse(""), [])
+        self.assertEqual(self.parser.parse("").statements, [])
 
     def test_only_whitespace(self) -> None:
-        self.assertEqual(self.parser.parse("   \t  "), [])
+        self.assertEqual(self.parser.parse("   \t  ").statements, [])
 
 
 class BashParseCommentTests(unittest.TestCase):
@@ -524,7 +529,7 @@ class BashParseCommentTests(unittest.TestCase):
         # bash: echo ''#x prints "#x": the "#" is not at a word start.
         ctx = FakeContext()
         parser = BashParser(ctx)
-        statements = parser.parse("echo ''#x")
+        statements = parser.parse("echo ''#x").statements
         self.assertIsInstance(statements[0], Command)
         self.assertEqual(evaluate_now(parser, statements[0]), ["echo", "#x"])  # type: ignore[arg-type]
 
@@ -532,7 +537,7 @@ class BashParseCommentTests(unittest.TestCase):
         self.parser = BashParser(FakeContext())
 
     def _tokens(self, line: str) -> list[str]:
-        statement = self.parser.parse(line)[0]
+        statement = self.parser.parse(line).statements[0]
         assert isinstance(statement, Command)
         return evaluate_now(self.parser, statement)
 
@@ -543,7 +548,7 @@ class BashParseCommentTests(unittest.TestCase):
         self.assertEqual(self._tokens("echo a#b"), ["echo", "a#b"])
 
     def test_whole_line_comment_yields_nothing(self) -> None:
-        self.assertEqual(self.parser.parse("# just a comment"), [])
+        self.assertEqual(self.parser.parse("# just a comment").statements, [])
 
     def test_hash_in_quotes_not_a_comment(self) -> None:
         self.assertEqual(self._tokens('echo "a # b"'), ["echo", "a # b"])
@@ -557,7 +562,7 @@ class BashParseCompoundTests(unittest.TestCase):
         self.parser = BashParser(self.ctx)
 
     def _one(self, line: str) -> object:
-        statements = self.parser.parse(line)
+        statements = self.parser.parse(line).statements
         self.assertEqual(len(statements), 1)
         return statements[0]
 
@@ -674,7 +679,7 @@ class BashParseCompoundTests(unittest.TestCase):
         self.assertIsInstance(node.statements[0], Subshell)
 
     def test_subshells_joined_by_andor(self) -> None:
-        statements = self.parser.parse("(echo a) && (echo b) || (echo c)")
+        statements = self.parser.parse("(echo a) && (echo b) || (echo c)").statements
         self.assertEqual([type(s) for s in statements], [Subshell] * 3)
         self.assertEqual([s.op for s in statements], [None, "&&", "||"])  # type: ignore[union-attr]
 
@@ -695,7 +700,7 @@ class BashParseCompoundTests(unittest.TestCase):
         self.assertIsInstance(node, SyntaxError_)
 
     def test_newline_separates_statements(self) -> None:
-        statements = self.parser.parse("echo a\necho b\necho c")
+        statements = self.parser.parse("echo a\necho b\necho c").statements
         self.assertEqual(len(statements), 3)
         self.assertEqual(self._eval(statements[0]), ["echo", "a"])
 
@@ -705,14 +710,17 @@ class BashParseCompoundTests(unittest.TestCase):
         self.assertEqual(self._eval(node), ["echo", "done"])
 
     def test_compound_join_operator(self) -> None:
-        statements = self.parser.parse("true && for i in 1; do echo $i; done")
+        statements = self.parser.parse(
+            "true && for i in 1; do echo $i; done"
+        ).statements
         self.assertIsInstance(statements[0], Command)
         self.assertIsInstance(statements[1], ForClause)
         self.assertEqual(statements[1].op, "&&")  # type: ignore[union-attr]
 
-    def test_unterminated_for_is_error(self) -> None:
-        node = self._one("for i in 1 2 3; do echo $i")
-        self.assertIsInstance(node, SyntaxError_)
+    def test_unterminated_for_is_incomplete(self) -> None:
+        result = self.parser.parse("for i in 1 2 3; do echo $i")
+        self.assertEqual(result.statements, [])
+        self.assertIsNotNone(result.incomplete)
 
 
 class BashParseBashDeviationTests(unittest.TestCase):
@@ -725,7 +733,7 @@ class BashParseBashDeviationTests(unittest.TestCase):
     def test_words_after_subshell_are_syntax_error(self) -> None:
         # bash: "syntax error near unexpected token `echo'"; the words after
         # the ")" are currently dropped without a word.
-        statements = self.parser.parse("(echo a) echo b")
+        statements = self.parser.parse("(echo a) echo b").statements
         self.assertIsInstance(statements[0], SyntaxError_)
         self.assertEqual(statements[0].token, "echo")  # type: ignore[union-attr]
 
@@ -734,14 +742,16 @@ class BashParseBashDeviationTests(unittest.TestCase):
         # ignored and the command runs.
         for line in ("echo )", "echo x86*)", ")"):
             with self.subTest(line=line):
-                statements = self.parser.parse(line)
+                statements = self.parser.parse(line).statements
                 self.assertEqual(len(statements), 1)
                 self.assertIsInstance(statements[0], SyntaxError_)
                 self.assertEqual(statements[0].token, ")")  # type: ignore[union-attr]
 
     def test_case_pattern_with_leading_paren(self) -> None:
         # bash allows the optional "(" before a case pattern: "(a) cmd;;".
-        statements = self.parser.parse("case a in (a) echo one;; (b|c) echo two;; esac")
+        statements = self.parser.parse(
+            "case a in (a) echo one;; (b|c) echo two;; esac"
+        ).statements
         self.assertEqual(len(statements), 1)
         node = statements[0]
         assert isinstance(node, CaseClause)
@@ -835,12 +845,17 @@ class BashParseIncompleteTests(unittest.TestCase):
     def setUp(self) -> None:
         self.parser = BashParser(FakeContext())
 
-    def _marker(self, text: str) -> SyntaxError_:
-        statements = self.parser.parse(text)
-        marker = statements[-1]
-        self.assertIsInstance(marker, SyntaxError_, statements)
-        assert isinstance(marker, SyntaxError_)
-        return marker
+    def _incomplete(self, text: str, first_line: int = 1) -> Incomplete:
+        result = self.parser.parse(text, first_line=first_line)
+        assert result.incomplete is not None, result
+        return result.incomplete
+
+    def _error(self, text: str, first_line: int = 1) -> SyntaxError_:
+        result = self.parser.parse(text, first_line=first_line)
+        self.assertIsNone(result.incomplete)
+        error = result.statements[-1]
+        assert isinstance(error, SyntaxError_), result
+        return error
 
     def test_open_constructs_are_incomplete(self) -> None:
         for text in (
@@ -864,10 +879,10 @@ class BashParseIncompleteTests(unittest.TestCase):
             "echo a ||",
         ):
             with self.subTest(text=text):
-                marker = self._marker(text)
-                self.assertTrue(marker.incomplete)
-                self.assertEqual((marker.token, marker.opener), ("", ""))
-                self.assertEqual(marker.lineno, 2)
+                # bash runs nothing of the line an unfinished construct is on.
+                self.assertEqual(self.parser.parse(text).statements, [])
+                end = self._incomplete(text)
+                self.assertEqual((end.opener, end.lineno), ("", 2))
 
     def test_open_quotes_name_their_closer_and_line(self) -> None:
         for text, opener, lineno in (
@@ -880,9 +895,8 @@ class BashParseIncompleteTests(unittest.TestCase):
             ("echo a \\\n", "\\", 2),
         ):
             with self.subTest(text=text):
-                marker = self._marker(text)
-                self.assertTrue(marker.incomplete)
-                self.assertEqual((marker.opener, marker.lineno), (opener, lineno))
+                end = self._incomplete(text)
+                self.assertEqual((end.opener, end.lineno), (opener, lineno))
 
     def test_real_errors_are_not_incomplete(self) -> None:
         for text, token in (
@@ -896,10 +910,8 @@ class BashParseIncompleteTests(unittest.TestCase):
             ("case x in a) ;; esac extra)", ")"),
         ):
             with self.subTest(text=text):
-                marker = self._marker(text)
-                self.assertFalse(marker.incomplete)
-                self.assertEqual(marker.token, token)
-                self.assertEqual(marker.lineno, 1)
+                error = self._error(text)
+                self.assertEqual((error.token, error.lineno), (token, 1))
 
     def test_complete_input_has_no_marker(self) -> None:
         for text in (
@@ -919,20 +931,13 @@ class BashParseIncompleteTests(unittest.TestCase):
             "echo $(( $((1<<2)) << 1 ))",
         ):
             with self.subTest(text=text):
-                statements = self.parser.parse(text)
-                self.assertFalse(
-                    statements
-                    and isinstance(statements[-1], SyntaxError_)
-                    and statements[-1].incomplete,
-                    statements,
-                )
+                result = self.parser.parse(text)
+                self.assertIsNone(result.incomplete, result)
 
     def test_first_line_offsets_line_numbers(self) -> None:
-        for text, lineno in (("if true", 6), ("echo >", 5)):
-            marker = self.parser.parse(text, first_line=5)[-1]
-            assert isinstance(marker, SyntaxError_)
-            self.assertEqual(marker.lineno, lineno)
-        command = self.parser.parse("echo a\necho b", first_line=5)[1]
+        self.assertEqual(self._incomplete("if true", first_line=5).lineno, 6)
+        self.assertEqual(self._error("echo >", first_line=5).lineno, 5)
+        command = self.parser.parse("echo a\necho b", first_line=5).statements[1]
         assert isinstance(command, Command)
         self.assertEqual(command.lineno, 6)
 
@@ -942,7 +947,7 @@ class RedirectionOperatorLexingTests(unittest.TestCase):
         self.parser = BashParser(FakeContext())
 
     def _operators(self, text: str) -> list[str]:
-        command = self.parser.parse(text)[0]
+        command = self.parser.parse(text).statements[0]
         assert isinstance(command, Command)
         return [item for item in command.items if isinstance(item, str)]
 
@@ -960,7 +965,7 @@ class BashParseNegationTests(unittest.TestCase):
         self.parser = BashParser(FakeContext())
 
     def test_negated_simple_command(self) -> None:
-        statements = self.parser.parse("! false")
+        statements = self.parser.parse("! false").statements
         self.assertEqual(len(statements), 1)
         node = statements[0]
         assert isinstance(node, Negation)
@@ -970,13 +975,13 @@ class BashParseNegationTests(unittest.TestCase):
         self.assertEqual(evaluate_now(self.parser, node.statement), ["false"])
 
     def test_negation_covers_the_whole_pipeline(self) -> None:
-        node = self.parser.parse("! echo a | grep -q b")[0]
+        node = self.parser.parse("! echo a | grep -q b").statements[0]
         assert isinstance(node, Negation)
         assert isinstance(node.statement, Pipeline)
         self.assertEqual(len(node.statement.stages), 2)
 
     def test_negation_carries_the_join_operator(self) -> None:
-        statements = self.parser.parse("true && ! false || echo x")
+        statements = self.parser.parse("true && ! false || echo x").statements
         self.assertEqual(len(statements), 3)
         node = statements[1]
         assert isinstance(node, Negation)
@@ -985,15 +990,15 @@ class BashParseNegationTests(unittest.TestCase):
         self.assertIsNone(node.statement.op)
 
     def test_negated_compound_command(self) -> None:
-        node = self.parser.parse("! { false; }")[0]
+        node = self.parser.parse("! { false; }").statements[0]
         assert isinstance(node, Negation)
         self.assertIsInstance(node.statement, BraceGroup)
-        node = self.parser.parse("if ! false; then :; fi")[0]
+        node = self.parser.parse("if ! false; then :; fi").statements[0]
         assert isinstance(node, IfClause)
         self.assertIsInstance(node.branches[0][0][0], Negation)
 
     def test_double_negation_nests(self) -> None:
-        node = self.parser.parse("! ! false")[0]
+        node = self.parser.parse("! ! false").statements[0]
         assert isinstance(node, Negation)
         assert isinstance(node.statement, Negation)
         self.assertIsInstance(node.statement.statement, Command)
@@ -1001,14 +1006,14 @@ class BashParseNegationTests(unittest.TestCase):
     def test_bare_bang_negates_an_empty_command(self) -> None:
         for line in ("!", "!; echo x", "!\necho x"):
             with self.subTest(line=line):
-                node = self.parser.parse(line)[0]
+                node = self.parser.parse(line).statements[0]
                 assert isinstance(node, Negation)
                 self.assertIsNone(node.statement)
 
     def test_bang_is_only_reserved_as_a_word_of_its_own(self) -> None:
         for line in ("!false", "'!' false", "\\! false", "echo !"):
             with self.subTest(line=line):
-                self.assertIsInstance(self.parser.parse(line)[0], Command)
+                self.assertIsInstance(self.parser.parse(line).statements[0], Command)
 
     def test_operator_or_closer_after_bang_is_a_syntax_error(self) -> None:
         for line, token in (
@@ -1018,16 +1023,13 @@ class BashParseNegationTests(unittest.TestCase):
             ("! fi", "fi"),
         ):
             with self.subTest(line=line):
-                statements = self.parser.parse(line)
+                statements = self.parser.parse(line).statements
                 error = statements[-1]
                 assert isinstance(error, SyntaxError_)
                 self.assertEqual(error.token, token)
 
     def test_incomplete_compound_after_bang_reads_on(self) -> None:
-        statements = self.parser.parse("! if true")
-        error = statements[-1]
-        assert isinstance(error, SyntaxError_)
-        self.assertTrue(error.incomplete)
+        self.assertIsNotNone(self.parser.parse("! if true").incomplete)
 
 
 if __name__ == "__main__":

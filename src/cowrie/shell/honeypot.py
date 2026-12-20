@@ -40,21 +40,21 @@ from cowrie.shell.bashparse import (
     FunctionDef,
     IfClause,
     Negation,
+    ParseResult,
     Pipeline,
     Statement,
     Subshell,
     SyntaxError_,
     WhileClause,
-    max_heredoc_size,
 )
 from cowrie.shell.parser import CommandParser
+from cowrie.shell.pendinglines import PendingLines
 from cowrie.shell.pipe import (
     FD_CAPTURE,
     TERMINAL_STDERR,
     TERMINAL_STDOUT,
     PipeProtocol,
 )
-from cowrie.shell.prescan import ends_body
 
 # Honeypot safety caps. A loop in an uploaded script must never hang or exhaust
 # the process: bound the number of iterations a single loop runs. Real malware
@@ -270,24 +270,10 @@ class HoneyPotShell:
             self.line_base = 0
         self.current_line: int = self.line_base + 1
         # A shell fed one line at a time (interactive, or reading live stdin)
-        # keeps the lines of a construct still being written -- an open `if`,
-        # quote or here-document -- until the input completes, as bash does
-        # at its `> ` prompt. ``_lines_fed`` counts the
-        # lines consumed so far, so errors name their line in the whole
-        # input; ``stdin_eof`` is set once the live stdin feeding a
+        # keeps the lines of a construct still being written until the input
+        # completes; ``stdin_eof`` is set once the live stdin feeding a
         # ``reads_stdin`` shell has closed.
-        self._pending: list[str] = []
-        self._lines_fed: int = 0
-        # While a here-document body is being read, the here-documents whose
-        # delimiter is still awaited (in order), the characters of all bodies
-        # kept so far in the pending input, and the body lines dropped past
-        # max_heredoc_size. The bodies share the limit: one line can open any
-        # number of here-documents. Nothing inside a body can change what the
-        # parser makes of the input, so such lines are only buffered until
-        # the delimiter line arrives (see _buffer_heredoc_line).
-        self._heredoc_wait: list[HereDoc] = []
-        self._heredoc_size: int = 0
-        self._heredoc_dropped: int = 0
+        self._pending = PendingLines()
         self.stdin_eof: bool = False
         # Child-shell state (see run_child): a pipeline stage, a "(...)" group
         # or a $(...) substitution runs in its own shell, as a forked child.
@@ -440,7 +426,7 @@ class HoneyPotShell:
             # The captured output is attacker bytes and need not be valid UTF-8.
             return subshell.captured.decode(errors="replace").rstrip("\n")
 
-        statements = self._resolve_eof(self.bashparser.parse(source), source, 1)
+        statements = self._parse_whole(source)
         fds, buf = self._capture_fds()
         return self.run_child(statements, fds=fds, capture_buf=buf).addCallback(
             finished
@@ -545,122 +531,66 @@ class HoneyPotShell:
             # While a construct is open no command starts, so call_command
             # never checks the allowance; each line parses the whole
             # construct again, so check it here.
-            if self.protocol.user.server.cpu.spent():
-                self.protocol.end_over_limit("CPU")
+            if self.protocol.end_if_over_limit():
                 return
-            if self._heredoc_wait and self._buffer_heredoc_line(line):
+            if not self._pending.add(line):
                 if run:
                     self.showPrompt()
                 return
-            self._pending.append(line)
-            text = self._pending_text()
-            first_line = self._lines_fed + 1
-            statements = self.bashparser.parse(text, first_line=first_line)
-            incomplete = self._incomplete(statements)
-            if incomplete:
-                self._await_heredocs(incomplete)
+            text = self._pending.text()
+            first_line = self._pending.first_line
+            result = self.bashparser.parse(text, first_line=first_line)
+            if result.incomplete:
+                self._pending.await_heredocs(result.incomplete.heredocs)
                 if run:
                     self.showPrompt()
                 return
-            self._discard_pending()
-            queued: Sequence[Statement | _Continuation] = statements
+            self._pending.discard()
+            queued: Sequence[Statement | _Continuation] = result.statements
         else:
             text, first_line = line, 1
-            queued = self._resolve_eof(self.bashparser.parse(line), line, 1)
+            queued = self._parse_whole(line)
         self._queue_statements(queued, text, first_line)
         if run:
             self._advance()
 
-    def _await_heredocs(self, incomplete: SyntaxError_) -> None:
-        """Note, after a parse that came back incomplete, which here-document
-        delimiters it is waiting for: none unless the input ended inside a
-        body, which may also sit inside an open ``$(`` or ``(``."""
-        self._heredoc_wait = list(incomplete.heredocs)
-
-    def _buffer_heredoc_line(self, line: str) -> bool:
-        """Take a line that arrives while a here-document body is open.
-
-        Parsing the whole buffer again for every line of a body costs more
-        with each line (the body's lines stay in the parsed text as empty
-        ones), so a large payload pasted into ``base64 -d << EOF`` would block
-        the reactor for minutes. A body line cannot change the parse; only
-        the delimiter line, found by the scanner's own rule (see
-        :func:`~cowrie.shell.prescan.ends_body`), can. So lines are only stored
-        until then, and the buffer is parsed once when the last awaited
-        delimiter arrives (returns False: the caller parses). Body lines
-        past max_heredoc_size, counted over all bodies of the pending input,
-        are dropped, so the buffer stays bounded however many here-documents
-        are open; the input was logged already.
-        """
-        awaited = self._heredoc_wait[0]
-        if ends_body(line, awaited.delimiter, awaited.strip_tabs):
-            del self._heredoc_wait[0]
-            if not self._heredoc_wait:
-                return False
-        elif self._heredoc_size + len(line) + 1 > max_heredoc_size():
-            if not self._heredoc_dropped:
-                self._log.info(
-                    "here-document body truncated to {limit} characters",
-                    limit=max_heredoc_size(),
-                )
-            self._heredoc_dropped += 1
-            return True
-        else:
-            self._heredoc_size += len(line) + 1
-        self._pending.append(line)
-        return True
-
-    @staticmethod
-    def _incomplete(statements: list[Statement]) -> SyntaxError_ | None:
-        """The trailing incomplete-input marker of a parse, if any."""
-        if statements and isinstance(statements[-1], SyntaxError_):
-            if statements[-1].incomplete:
-                return statements[-1]
-        return None
-
-    def _pending_text(self) -> str:
-        """The buffered lines as the input they came from: each one ends in
-        a newline, so an empty line typed into a here-document is a body
-        line and a trailing backslash still awaits the next line."""
-        return "\n".join(self._pending) + "\n"
-
-    def _discard_pending(self) -> None:
-        """Forget the buffered lines, counting them as consumed."""
-        self._lines_fed += len(self._pending) + self._heredoc_dropped
-        self._pending.clear()
-        self._heredoc_wait = []
-        self._heredoc_size = 0
-        self._heredoc_dropped = 0
-
     def _flush_pending(self) -> None:
         """Stdin ended inside a construct: run the buffered lines as they
         stand, reporting the unexpected end of file as bash does."""
-        text = self._pending_text()
-        first_line = self._lines_fed + 1
-        statements = self.bashparser.parse(text, first_line=first_line)
-        self._discard_pending()
-        self._queue_statements(
-            self._resolve_eof(statements, text, first_line), text, first_line
-        )
+        text = self._pending.text()
+        first_line = self._pending.first_line
+        statements = self._parse_whole(text, first_line)
+        self._pending.discard()
+        self._queue_statements(statements, text, first_line)
+
+    def _parse_whole(
+        self, text: str, first_line: int = 1
+    ) -> list[Statement | _Continuation]:
+        """Parse ``text`` as all the input there is: no more lines will
+        follow, so a construct still open at its end is settled as bash
+        settles an unexpected end of file. ``first_line`` is the line number
+        of the text's first line."""
+        result = self.bashparser.parse(text, first_line=first_line)
+        return self._resolve_eof(result, text, first_line)
 
     def _resolve_eof(
-        self, statements: list[Statement], text: str, first_line: int
+        self, result: ParseResult, text: str, first_line: int
     ) -> list[Statement | _Continuation]:
         """Settle a parse of ``text`` that ended inside a construct, now that
         no more input is coming: an unfinished here-document body is used as
         it is after bash's warning, a backslash-newline at the very end is
-        dropped, and the other markers become the error bash prints for an
-        unexpected end of file. ``first_line`` is the line number of the
+        dropped, and anything else left open becomes the error bash prints
+        for an unexpected end of file. ``first_line`` is the line number of the
         text's first line."""
-        error = self._incomplete(statements)
-        if error is None:
-            return list(statements)
-        rest: list[Statement | _Continuation] = list(statements[:-1])
-        if error.opener == "heredoc":
+        rest: list[Statement | _Continuation] = list(result.statements)
+        end = result.incomplete
+        if end is None:
+            return rest
+        if end.opener == "heredoc":
             # bash warns once it has parsed the command holding the
             # here-document, after running the lines before it.
             last_line = first_line - 1 + len(text.rstrip("\n").split("\n"))
-            heredocs = error.heredocs
+            heredocs = end.heredocs
 
             def warn() -> None:
                 for heredoc in heredocs:
@@ -669,11 +599,10 @@ class HoneyPotShell:
 
             rest.insert(max(len(rest) - 1, 0), _Continuation(warn))
             return rest
-        if error.opener == "\\":
+        if end.opener == "\\":
             # A backslash-newline at the very end: nothing follows it.
             return rest
-        error.incomplete = False
-        return [*rest, error]
+        return [*rest, SyntaxError_(token="", lineno=end.lineno, opener=end.opener)]
 
     def _warn_unterminated_heredoc(self, heredoc: HereDoc, last_line: int) -> None:
         """bash's warning for a here-document that ran to the end of the
@@ -698,10 +627,8 @@ class HoneyPotShell:
         """Append parsed statements to ``cmdpending`` for sequential execution.
 
         A subshell is queued as one unit so its join operator (e.g. the || in
-        `x || (a; b)`) gates the whole group; runCommand splices the inner
-        statements in only when the group actually runs. Cowrie does not give
-        a ``(...)`` group its own isolated shell, so the inner statements run
-        in the parent shell and their ``cd`` / variable effects persist.
+        `x || (a; b)`) gates the whole group; the inner statements run in a
+        child shell only when the group actually runs.
 
         A syntax error is queued in place of the statement holding it and
         ends the queue: as in bash, earlier lines run, then the error is
@@ -1229,18 +1156,25 @@ class HoneyPotShell:
     def runCommand(self):
         budget = self._budget
         budget.used += 1
-        if budget.used > MAX_COMMANDS_PER_LINE or (
+        over_count = budget.used > MAX_COMMANDS_PER_LINE
+        if over_count or (
             budget.active
             and time.thread_time() - budget.turn_start > MAX_SECONDS_PER_TURN
         ):
             if budget.used <= MAX_COMMANDS_PER_LINE + 1:
                 self._log.info(
-                    "Line stopped after {count} commands", count=budget.used - 1
+                    "Line stopped after {count} commands: {limit} limit reached",
+                    count=budget.used - 1,
+                    limit="command" if over_count else "CPU time",
                 )
                 # Count the line as spent, so the shells still working on
                 # it stop at their next command.
                 budget.used = MAX_COMMANDS_PER_LINE + 2
             self._abandon_line()
+            return
+        # Assignments and loop tests start no command, so call_command alone
+        # would never stop a loop made only of them.
+        if self.protocol.end_if_over_limit():
             return
 
         # A pending break / continue: drop the rest of the current loop body up
@@ -1752,7 +1686,7 @@ class HoneyPotShell:
         self.protocol.lineBuffer = []
         self.protocol.lineBufferIndex = 0
         # At the `> ` prompt CTRL-C abandons the construct being written.
-        self._discard_pending()
+        self._pending.discard()
         self.protocol.terminal.write(b"^C\n")
         self.showPrompt()
 

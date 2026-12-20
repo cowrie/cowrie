@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from twisted.logger import capturedLogs, formatEvent
+
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.shell.server import CpuAllowance
 from cowrie.test.fake_server import FakeAvatar, FakeServer
@@ -516,6 +518,29 @@ class WorkLimitTests(unittest.TestCase):
         with patch("time.thread_time", lambda: next(clock)):
             self.assertEqual(self._run("echo 1; echo 2"), b"")
         self.assertEqual(self._run("echo next"), b"next\n")
+
+    def _stop_log(self, line: str) -> list[str]:
+        with capturedLogs() as events:
+            self._run(line)
+        return [
+            formatEvent(event)
+            for event in events
+            if "Line stopped" in event.get("log_format", "")
+        ]
+
+    def test_command_limit_stop_is_logged_as_such(self) -> None:
+        self.assertEqual(
+            self._stop_log("while :; do while :; do :; done; done"),
+            ["Line stopped after 100000 commands: command limit reached"],
+        )
+
+    def test_time_limit_stop_is_logged_as_such(self) -> None:
+        clock = itertools.count(0.0, 10.0)
+        with patch("time.thread_time", lambda: next(clock)):
+            self.assertEqual(
+                self._stop_log("echo 1; echo 2"),
+                ["Line stopped after 0 commands: CPU time limit reached"],
+            )
 
     def test_time_other_processes_use_does_not_count(self) -> None:
         """Only the CPU time this thread uses counts. On a busy host the
