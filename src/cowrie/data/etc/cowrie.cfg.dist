@@ -712,13 +712,6 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 # (default: 1048576)
 #max_heredoc_size = 1048576
 
-# Length in characters of shell input that triggers a garbage-collection sweep after
-# parsing. Set to 0 to collect after
-# every parse, or raise this to reduce collection work for larger input. Timed-out
-# parses are always collected, regardless of this threshold.
-# (default: 512)
-#gc_collect_threshold = 512
-
 # Maximum wall-clock seconds spent parsing one shell input. This protects the
 # single-threaded reactor if a parse runs much longer than its input size
 # predicts. Set to 0 to disable it. The limit applies

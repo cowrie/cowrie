@@ -2,8 +2,8 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-# ABOUTME: Tests the garbage-collection and timeout guards for the shell parser.
-# ABOUTME: Keeps expensive parses from retaining memory or blocking Cowrie.
+# ABOUTME: Tests the timeout guard for the shell parser.
+# ABOUTME: Keeps expensive parses from blocking Cowrie.
 
 from __future__ import annotations
 
@@ -18,7 +18,6 @@ from cowrie.shell import bashparse
 from cowrie.shell.bashparse import (
     BashParser,
     SyntaxError_,
-    gc_collect_threshold,
     parse_timeout_seconds,
 )
 from cowrie.test.test_bashparse import FakeContext
@@ -30,39 +29,12 @@ class ShellParseSafetyConfigTests(unittest.TestCase):
             CowrieConfig.add_section("shell")
 
     def tearDown(self) -> None:
-        CowrieConfig.remove_option("shell", "gc_collect_threshold")
         CowrieConfig.remove_option("shell", "parse_timeout_seconds")
-
-    def test_gc_threshold_default_and_override(self) -> None:
-        self.assertEqual(gc_collect_threshold(), 512)
-        CowrieConfig.set("shell", "gc_collect_threshold", "1024")
-        self.assertEqual(gc_collect_threshold(), 1024)
 
     def test_timeout_default_and_override(self) -> None:
         self.assertEqual(parse_timeout_seconds(), 10.0)
         CowrieConfig.set("shell", "parse_timeout_seconds", "2.5")
         self.assertEqual(parse_timeout_seconds(), 2.5)
-
-
-class GarbageCollectionTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.parser = BashParser(FakeContext())
-
-    def test_collects_at_threshold_after_success_and_parse_error(self) -> None:
-        threshold = gc_collect_threshold()
-        valid = "echo #" + "x" * (threshold - len("echo #"))
-        # Rejected by the grammar itself (an unterminated quote never reaches
-        # it: the pre-scanner reports that as incomplete input first).
-        invalid = "echo ) #" + "x" * threshold
-        with patch("cowrie.shell.bashparse.gc.collect") as collect:
-            self.parser.parse(valid)
-            self.parser.parse(invalid)
-        self.assertEqual(collect.call_count, 2)
-
-    def test_does_not_collect_below_threshold(self) -> None:
-        with patch("cowrie.shell.bashparse.gc.collect") as collect:
-            self.parser.parse("echo hi")
-        collect.assert_not_called()
 
 
 @unittest.skipUnless(bashparse._HAS_PARSE_ALARM, "requires POSIX interval timers")
@@ -89,12 +61,10 @@ class ParseAlarmTests(unittest.TestCase):
             with patch(
                 "cowrie.shell.bashparse.parse_timeout_seconds", return_value=0.05
             ):
-                with patch("cowrie.shell.bashparse.gc.collect") as collect:
-                    self.assertEqual(
-                        self.parser.parse("echo hi").statements,
-                        [SyntaxError_(token="", lineno=2)],
-                    )
-        collect.assert_called_once()  # Timed-out input is collected even below 512.
+                self.assertEqual(
+                    self.parser.parse("echo hi").statements,
+                    [SyntaxError_(token="", lineno=2)],
+                )
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
         self.assertIs(signal.getsignal(signal.SIGALRM), signal.SIG_DFL)
 

@@ -88,7 +88,6 @@ from __future__ import annotations
 import bisect
 import contextlib
 import fnmatch
-import gc
 import re
 import signal
 import threading
@@ -389,16 +388,6 @@ def exceeds_input_limit(text: str) -> bool:
     if len(text) <= limit:
         return False
     return scan(text, max_heredoc=max_heredoc_size(), max_kept=limit).too_long
-
-
-def gc_collect_threshold() -> int:
-    """Input length in characters that triggers post-parse garbage collection.
-
-    A collection after a parse of this length or longer, and after a parse
-    that timed out, reclaims any cyclic structures the parse left behind
-    without waiting for a later generation-two collection.
-    """
-    return CowrieConfig.getint("shell", "gc_collect_threshold", fallback=512)
 
 
 class ParseTimeoutError(Exception):
@@ -921,23 +910,17 @@ class BashParser:
 
     def _lark_parse(self, text: str, start: str) -> Tree[Token]:
         """Run the grammar from ``start`` over ``text`` under the parse time
-        limit, collecting garbage afterwards for larger input.
-        Raises the Lark error or :class:`ParseTimeoutError`."""
-        timed_out = False
+        limit. Raises the Lark error or :class:`ParseTimeoutError`."""
         try:
             with _parse_alarm(parse_timeout_seconds()):
                 return _parser.parse(text, start=start)
         except ParseTimeoutError:
-            timed_out = True
             self._log.warn(
                 "Shell parse exceeded {timeout}s (input: {length} characters)",
                 timeout=parse_timeout_seconds(),
                 length=len(text),
             )
             raise
-        finally:
-            if timed_out or len(text) >= gc_collect_threshold():
-                gc.collect()
 
     def _end_line(self, line: str) -> int:
         """The line bash reports an unexpected end of input on: the one after
