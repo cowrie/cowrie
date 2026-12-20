@@ -25,6 +25,7 @@ command_modules = [
     "dig",
     "du",
     "echo",
+    "enable",
     "env",
     "ethtool",
     "find",
