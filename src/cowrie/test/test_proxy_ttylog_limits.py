@@ -15,6 +15,8 @@ from typing import Any
 from unittest import mock
 from unittest.mock import MagicMock
 
+from twisted.logger import capturedLogs, formatEvent
+
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_HONEYPOT_DOWNLOAD_PATH"] = tempfile.gettempdir()
 os.environ["COWRIE_SHELL_FILESYSTEM"] = "src/cowrie/data/fs.pickle"
@@ -82,6 +84,57 @@ class ProxyTTYLogLimitTests(unittest.TestCase):
         self._feed(channel, 2 * len(CHUNK))
         channel.channel_closed()
         self.assertEqual(os.listdir(self.ttylog_path), [])
+
+
+class ProxyTTYLogCloseTests(unittest.TestCase):
+    """At channel close a proxy stores its TTY log under the hash of its
+    input and reports it, as the emulated shell does."""
+
+    def setUp(self) -> None:
+        self.ttylog_path = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.ttylog_path)
+        patcher = mock.patch.dict(
+            os.environ, {"COWRIE_HONEYPOT_TTYLOG_PATH": self.ttylog_path}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.ssh = MagicMock()
+        self.ssh.server.transportId = "t1"
+
+    def channels(self) -> list[Any]:
+        return [
+            Term("uuid", b"session", self.ssh, 1),
+            ExecTerm("uuid", b"session", self.ssh, 1, b"id"),
+        ]
+
+    def test_log_is_stored_by_hash_and_reported(self) -> None:
+        for channel in self.channels():
+            with self.subTest(channel=type(channel).__name__):
+                self.ssh.server.events.reset_mock()
+                channel.parse_packet("[CLIENT]", b"out")
+                channel.channel_closed()
+                call = self.ssh.server.events.dispatch.call_args
+                self.assertEqual(call.args[0], "cowrie.log.closed")
+                fields = call.kwargs
+                self.assertEqual(
+                    fields["ttylog"],
+                    os.path.join(self.ttylog_path, fields["shasum"]),
+                )
+                self.assertTrue(os.path.exists(fields["ttylog"]))
+
+    def test_close_failure_is_logged_and_not_raised(self) -> None:
+        for channel in self.channels():
+            with (
+                self.subTest(channel=type(channel).__name__),
+                mock.patch.object(
+                    ttylog, "ttylog_inputhash", side_effect=OSError("disk full")
+                ),
+                capturedLogs() as events,
+            ):
+                channel.channel_closed()
+                self.assertTrue(
+                    any("Failed to close TTY log" in formatEvent(e) for e in events)
+                )
 
 
 class LimitedRecorderTests(unittest.TestCase):

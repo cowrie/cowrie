@@ -40,14 +40,15 @@ from cowrie.shell.bashparse import (
     FunctionDef,
     IfClause,
     Negation,
+    ParseResult,
     Pipeline,
     Statement,
     Subshell,
     SyntaxError_,
     WhileClause,
-    max_input_size,
 )
 from cowrie.shell.parser import CommandParser
+from cowrie.shell.pendinglines import PendingLines
 from cowrie.shell.pipe import (
     FD_CAPTURE,
     TERMINAL_STDERR,
@@ -269,14 +270,10 @@ class HoneyPotShell:
             self.line_base = 0
         self.current_line: int = self.line_base + 1
         # A shell fed one line at a time (interactive, or reading live stdin)
-        # keeps the lines of a construct still being written -- an open `if`,
-        # quote or here-document -- until the input completes, as bash does
-        # at its `> ` prompt. ``_lines_fed`` counts the
-        # lines consumed so far, so errors name their line in the whole
-        # input; ``stdin_eof`` is set once the live stdin feeding a
+        # keeps the lines of a construct still being written until the input
+        # completes; ``stdin_eof`` is set once the live stdin feeding a
         # ``reads_stdin`` shell has closed.
-        self._pending: list[str] = []
-        self._lines_fed: int = 0
+        self._pending = PendingLines()
         self.stdin_eof: bool = False
         # Child-shell state (see run_child): a pipeline stage, a "(...)" group
         # or a $(...) substitution runs in its own shell, as a forked child.
@@ -429,7 +426,7 @@ class HoneyPotShell:
             # The captured output is attacker bytes and need not be valid UTF-8.
             return subshell.captured.decode(errors="replace").rstrip("\n")
 
-        statements = self._resolve_eof(self.bashparser.parse(source), source, 1)
+        statements = self._parse_whole(source)
         fds, buf = self._capture_fds()
         return self.run_child(statements, fds=fds, capture_buf=buf).addCallback(
             finished
@@ -531,81 +528,69 @@ class HoneyPotShell:
             "cowrie.command.input", "CMD: %(input)s", input=line
         )
         if self.interactive or self.reads_stdin:
-            self._pending.append(line)
-            text = self._pending_text()
-            first_line = self._lines_fed + 1
-            # The newline _pending_text adds is not part of what was sent.
-            if self._reject_oversized(text[:-1]):
-                self._discard_pending()
-                if run:
-                    self._advance()
+            # While a construct is open no command starts, so call_command
+            # never checks the allowance; each line parses the whole
+            # construct again, so check it here.
+            if self.protocol.end_if_over_limit():
                 return
-            statements = self.bashparser.parse(text, first_line=first_line)
-            if self._incomplete(statements):
+            if not self._pending.add(line):
                 if run:
                     self.showPrompt()
                 return
-            self._discard_pending()
-            queued: Sequence[Statement | _Continuation] = statements
-        else:
-            if self._reject_oversized(line):
+            text = self._pending.text()
+            first_line = self._pending.first_line
+            result = self.bashparser.parse(text, first_line=first_line)
+            if result.incomplete:
+                self._pending.await_heredocs(result.incomplete.heredocs)
                 if run:
-                    self._advance()
+                    self.showPrompt()
                 return
+            self._pending.discard()
+            queued: Sequence[Statement | _Continuation] = result.statements
+        else:
             text, first_line = line, 1
-            queued = self._resolve_eof(self.bashparser.parse(line), line, 1)
+            queued = self._parse_whole(line)
         self._queue_statements(queued, text, first_line)
         if run:
             self._advance()
 
-    @staticmethod
-    def _incomplete(statements: list[Statement]) -> SyntaxError_ | None:
-        """The trailing incomplete-input marker of a parse, if any."""
-        if statements and isinstance(statements[-1], SyntaxError_):
-            if statements[-1].incomplete:
-                return statements[-1]
-        return None
-
-    def _pending_text(self) -> str:
-        """The buffered lines as the input they came from: each one ends in
-        a newline, so an empty line typed into a here-document is a body
-        line and a trailing backslash still awaits the next line."""
-        return "\n".join(self._pending) + "\n"
-
-    def _discard_pending(self) -> None:
-        """Forget the buffered lines, counting them as consumed."""
-        self._lines_fed += len(self._pending)
-        self._pending.clear()
-
     def _flush_pending(self) -> None:
         """Stdin ended inside a construct: run the buffered lines as they
         stand, reporting the unexpected end of file as bash does."""
-        text = self._pending_text()
-        first_line = self._lines_fed + 1
-        statements = self.bashparser.parse(text, first_line=first_line)
-        self._discard_pending()
-        self._queue_statements(
-            self._resolve_eof(statements, text, first_line), text, first_line
-        )
+        text = self._pending.text()
+        first_line = self._pending.first_line
+        statements = self._parse_whole(text, first_line)
+        self._pending.discard()
+        self._queue_statements(statements, text, first_line)
+
+    def _parse_whole(
+        self, text: str, first_line: int = 1
+    ) -> list[Statement | _Continuation]:
+        """Parse ``text`` as all the input there is: no more lines will
+        follow, so a construct still open at its end is settled as bash
+        settles an unexpected end of file. ``first_line`` is the line number
+        of the text's first line."""
+        result = self.bashparser.parse(text, first_line=first_line)
+        return self._resolve_eof(result, text, first_line)
 
     def _resolve_eof(
-        self, statements: list[Statement], text: str, first_line: int
+        self, result: ParseResult, text: str, first_line: int
     ) -> list[Statement | _Continuation]:
         """Settle a parse of ``text`` that ended inside a construct, now that
         no more input is coming: an unfinished here-document body is used as
         it is after bash's warning, a backslash-newline at the very end is
-        dropped, and the other markers become the error bash prints for an
-        unexpected end of file. ``first_line`` is the line number of the
+        dropped, and anything else left open becomes the error bash prints
+        for an unexpected end of file. ``first_line`` is the line number of the
         text's first line."""
-        error = self._incomplete(statements)
-        if error is None:
-            return list(statements)
-        rest: list[Statement | _Continuation] = list(statements[:-1])
-        if error.opener == "heredoc":
+        rest: list[Statement | _Continuation] = list(result.statements)
+        end = result.incomplete
+        if end is None:
+            return rest
+        if end.opener == "heredoc":
             # bash warns once it has parsed the command holding the
             # here-document, after running the lines before it.
             last_line = first_line - 1 + len(text.rstrip("\n").split("\n"))
-            heredocs = error.heredocs
+            heredocs = end.heredocs
 
             def warn() -> None:
                 for heredoc in heredocs:
@@ -614,11 +599,10 @@ class HoneyPotShell:
 
             rest.insert(max(len(rest) - 1, 0), _Continuation(warn))
             return rest
-        if error.opener == "\\":
+        if end.opener == "\\":
             # A backslash-newline at the very end: nothing follows it.
             return rest
-        error.incomplete = False
-        return [*rest, error]
+        return [*rest, SyntaxError_(token="", lineno=end.lineno, opener=end.opener)]
 
     def _warn_unterminated_heredoc(self, heredoc: HereDoc, last_line: int) -> None:
         """bash's warning for a here-document that ran to the end of the
@@ -634,16 +618,6 @@ class HoneyPotShell:
             f"by end-of-file (wanted `{heredoc.delimiter}')\n".encode()
         )
 
-    def _reject_oversized(self, line: str) -> bool:
-        """Refuse a line longer than max_input_size before it reaches the
-        parser, reporting it like a syntax error. The input is still
-        dispatched as a cowrie.command.input event: what the attacker sent
-        is worth logging even when it is not worth parsing."""
-        if len(line) <= max_input_size():
-            return False
-        self._report_syntax_error(SyntaxError_(token=""))
-        return True
-
     def _queue_statements(
         self,
         statements: Sequence[Statement | _Continuation],
@@ -653,10 +627,8 @@ class HoneyPotShell:
         """Append parsed statements to ``cmdpending`` for sequential execution.
 
         A subshell is queued as one unit so its join operator (e.g. the || in
-        `x || (a; b)`) gates the whole group; runCommand splices the inner
-        statements in only when the group actually runs. Cowrie does not give
-        a ``(...)`` group its own isolated shell, so the inner statements run
-        in the parent shell and their ``cd`` / variable effects persist.
+        `x || (a; b)`) gates the whole group; the inner statements run in a
+        child shell only when the group actually runs.
 
         A syntax error is queued in place of the statement holding it and
         ends the queue: as in bash, earlier lines run, then the error is
@@ -1017,20 +989,28 @@ class HoneyPotShell:
         d.addErrback(self._statement_failed)
 
     def _run_case_expanded(self, tokens: list[str], node: CaseClause) -> None:
-        """Match the expanded case word against each pattern arm."""
+        """Match the expanded case word against each pattern arm, and run
+        the bodies the matches and their terminators select."""
         word = " ".join(tokens)
-        for patterns, body in node.items:
-            for pattern in patterns:
-                if fnmatch.fnmatchcase(word, self._case_pattern(pattern)):
-                    # A matched body's status is its last command, or 0 when the
-                    # body is empty; the prior command's status must not leak.
-                    if not body:
-                        self.last_exit_code = 0
-                    self.cmdpending[0:0] = list(body)
-                    self._advance()
-                    return
-        # No pattern matched: the case succeeds.
-        self.last_exit_code = 0
+        bodies: list[Statement] = []
+        testing = True
+        for (patterns, body), terminator in zip(
+            node.items, node.terminators, strict=True
+        ):
+            if testing and not any(
+                fnmatch.fnmatchcase(word, self._case_pattern(pattern))
+                for pattern in patterns
+            ):
+                continue
+            bodies.extend(body)
+            if terminator == ";;":
+                break
+            testing = terminator == ";;&"
+        # The case's status is that of the last command it ran, or 0 when it
+        # ran none; the prior command's status must not leak.
+        if not bodies:
+            self.last_exit_code = 0
+        self.cmdpending[0:0] = bodies
         self._advance()
 
     @staticmethod
@@ -1184,18 +1164,25 @@ class HoneyPotShell:
     def runCommand(self):
         budget = self._budget
         budget.used += 1
-        if budget.used > MAX_COMMANDS_PER_LINE or (
+        over_count = budget.used > MAX_COMMANDS_PER_LINE
+        if over_count or (
             budget.active
             and time.thread_time() - budget.turn_start > MAX_SECONDS_PER_TURN
         ):
             if budget.used <= MAX_COMMANDS_PER_LINE + 1:
                 self._log.info(
-                    "Line stopped after {count} commands", count=budget.used - 1
+                    "Line stopped after {count} commands: {limit} limit reached",
+                    count=budget.used - 1,
+                    limit="command" if over_count else "CPU time",
                 )
                 # Count the line as spent, so the shells still working on
                 # it stop at their next command.
                 budget.used = MAX_COMMANDS_PER_LINE + 2
             self._abandon_line()
+            return
+        # Assignments and loop tests start no command, so call_command alone
+        # would never stop a loop made only of them.
+        if self.protocol.end_if_over_limit():
             return
 
         # A pending break / continue: drop the rest of the current loop body up
@@ -1707,7 +1694,7 @@ class HoneyPotShell:
         self.protocol.lineBuffer = []
         self.protocol.lineBufferIndex = 0
         # At the `> ` prompt CTRL-C abandons the construct being written.
-        self._discard_pending()
+        self._pending.discard()
         self.protocol.terminal.write(b"^C\n")
         self.showPrompt()
 

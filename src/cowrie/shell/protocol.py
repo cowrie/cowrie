@@ -23,7 +23,8 @@ import cowrie.commands
 from cowrie.core.config import CowrieConfig
 from cowrie.core.resources import list_data_files, read_data_bytes
 from cowrie.shell import command, honeypot, procfs
-from cowrie.shell.script import run_script_file
+from cowrie.shell.fs import FileNotFound
+from cowrie.shell.script import is_native_elf, run_script_file
 
 if TYPE_CHECKING:
     from twisted.python import failure
@@ -155,6 +156,13 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         for path in ("/proc/mounts", "/proc/self/mounts", "/etc/mtab"):
             self.fs.generated_files[path] = functools.partial(procfs.mounts, self)
 
+        self.fs.generated_files["/proc/1/comm"] = functools.partial(
+            procfs.init_comm, self
+        )
+        # /proc/net is a link to /proc/self/net on a real machine.
+        for path in ("/proc/net/tcp", "/proc/self/net/tcp"):
+            self.fs.generated_files[path] = functools.partial(procfs.net_tcp, self)
+
         idle_timeout = CowrieConfig.getint("honeypot", "idle_timeout", fallback=180)
         self.setTimeout(idle_timeout)
 
@@ -219,6 +227,20 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
             )
         self.end_process(137)
 
+    def end_if_over_limit(self) -> bool:
+        """End the session's process if the connection has used up its CPU
+        or expansion allowance, and return whether it did. Called wherever
+        the shell may spend CPU time without a command running in between,
+        so a session over its allowance stops at the next such point."""
+        server = self.user.server
+        if server.cpu.spent():
+            self.end_over_limit("CPU")
+            return True
+        if server.expansion.spent():
+            self.end_over_limit("expansion")
+            return True
+        return False
+
     def timeoutConnection(self) -> None:
         """
         this logs out when connection times out
@@ -264,6 +286,19 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
                 if not self.fs.is_executable(path, self.user["uid"], self.user["gid"]):
                     self.errorWrite(f"{prefix}{name}: Permission denied\n")
                     self.exit_code = 126
+                    return
+                # A program built for this machine starts. What it would print
+                # is unknown, so it prints nothing and succeeds; the kernel's
+                # ENOEXEC is for programs built for another machine.
+                try:
+                    contents = self.fs.file_contents(path)
+                except (FileNotFound, FileNotFoundError):
+                    contents = b""
+                platform = CowrieConfig.get(
+                    "shell", "hardware_platform", fallback="x86_64"
+                )
+                if is_native_elf(contents, platform):
+                    self._log.info("Not running native program {path}", path=path)
                     return
                 run_script_file(
                     self,
@@ -397,11 +432,7 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         A connection that has used up its CPU or expansion allowance is
         ended instead, as a process over a resource limit is killed. The
         command does not start, so the line it belongs to stops there."""
-        if self.user.server.cpu.spent():
-            self.end_over_limit("CPU")
-            return
-        if self.user.server.expansion.spent():
-            self.end_over_limit("expansion")
+        if self.end_if_over_limit():
             return
         self.pp = pp
         obj = cmd(self, *args)

@@ -275,7 +275,9 @@ timezone = UTC
 
 # Class that implements the checklogin() method.
 #
-# Class must be defined in cowrie/core/auth.py
+# A plain name refers to a class defined in cowrie/core/auth.py.
+# A dotted name such as 'mymodule.MyAuth' imports the class from any
+# module on the Python path.
 # Default is the 'UserDB' class which uses the password database.
 #
 # Alternatively the 'AuthRandom' class can be used, which will let
@@ -702,36 +704,24 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 
 # Maximum size (in bytes) of shell input parsed in one go: a command line, a
 # script file run with sh/bash/./file, or input piped into a shell. Parse cost
-# grows superlinearly with input size, so without a cap a large downloaded
+# grows with input size, so without a cap a large downloaded
 # file run as a script (for example an HTML error page fetched from a dead
 # payload URL) can hang the process. Longer input is refused: a script file
 # with "cannot execute binary file", a command line with a syntax error.
+# The limit applies to the text the parser sees: here-document bodies
+# (cat <<EOF ... EOF) are not counted, only max_heredoc_size limits them.
 # (default: 16384)
 #max_input_size = 16384
 
-# Maximum characters kept of one here-document body (cat <<EOF ... EOF). This is
-# a memory cap only: a body never reaches the parser unexpanded (an unquoted
-# body larger than max_input_size is used literally), so lines beyond the cap
-# are dropped while the delimiter is still awaited, and the input is still
+# Maximum characters kept of the here-document bodies (cat <<EOF ... EOF) of
+# one input: a command line, a script, or the lines typed or piped into a shell
+# until they form whole commands. All bodies count together, as one line can
+# open any number of here-documents. This is a memory cap only: a body never
+# reaches the parser unexpanded (an unquoted body larger than max_input_size is
+# used literally), so lines beyond the cap are dropped, and the input is still
 # logged.
 # (default: 1048576)
 #max_heredoc_size = 1048576
-
-# Length in characters of shell input that triggers a garbage-collection sweep after
-# parsing. Lark's Earley parser creates cyclic intermediate structures, which
-# normal reference counting cannot promptly reclaim. Set to 0 to collect after
-# every parse, or raise this to reduce collection work for larger input. Timed-out
-# parses are always collected, regardless of this threshold.
-# (default: 512)
-#gc_collect_threshold = 512
-
-# Maximum wall-clock seconds spent parsing one shell input. This protects the
-# single-threaded reactor from small but ambiguous commands whose parse cost is
-# much larger than their byte size. Set to 0 to disable it. The limit applies
-# only on POSIX in the main thread, and yields to an existing SIGALRM handler
-# or real-time alarm.
-# (default: 10)
-#parse_timeout_seconds = 10
 
 
 # ============================================================================

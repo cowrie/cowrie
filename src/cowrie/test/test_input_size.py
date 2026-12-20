@@ -9,11 +9,15 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from typing import ClassVar
 
+from cowrie.shell.bashparse import exceeds_input_limit
 from cowrie.shell.command import HoneyPotCommand
+from cowrie.shell.fs import A_SIZE
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
+from cowrie.test.configoverride import override_option
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
 
@@ -40,9 +44,9 @@ class InputSizeTestCase(unittest.TestCase):
 
 class OversizedScriptFileTests(InputSizeTestCase):
     """sh/bash refuse a script file larger than max_input_size instead of
-    feeding it to the parser, whose cost grows superlinearly with input size:
-    a downloaded HTML error page run with `sh x` (a dead payload URL) could
-    otherwise block the reactor for hours."""
+    feeding it to the parser, whose cost grows with input size: a large
+    downloaded file run with `sh x` (a dead payload URL) could otherwise
+    block the reactor for minutes."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -84,6 +88,19 @@ class OversizedScriptFileTests(InputSizeTestCase):
         output = self.tr.value()
         self.assertIn(b"cannot execute binary file", output)
         self.assertNotIn(b"OVERSIZED", output)
+
+    def test_script_with_a_large_heredoc_runs(self) -> None:
+        # A dropper script carrying its payload in a here-document: the body
+        # does not count against max_input_size, as on a command line.
+        body = b"QUJD" * 19 + b"\n"
+        script = b"base64 -d > /tmp/payload << 'E'\n" + body * 300 + b"E\necho ran\n"
+        self.assertGreater(len(script), LIMIT)
+        self.plant_file("/tmp/dropper.sh", script)
+        self.proto.lineReceived(b"sh /tmp/dropper.sh")
+        output = self.tr.value()
+        self.assertNotIn(b"cannot execute binary file", output)
+        self.assertIn(b"ran\n", output)
+        self.assertEqual(self.proto.fs.getfile("/tmp/payload")[A_SIZE], 300 * 57)
 
     def test_script_at_limit_still_runs(self) -> None:
         # Exactly at the cap is allowed; only strictly larger is refused.
@@ -128,6 +145,64 @@ class OversizedLineTests(InputSizeTestCase):
         output = self.tr.value()
         self.assertIn(b"ATLIMIT", output)
         self.assertNotIn(b"syntax error", output)
+
+
+class HeredocBodyTests(unittest.TestCase):
+    """max_input_size bounds what reaches the grammar: a here-document body is
+    lifted out first, so it does not count, but nothing else escapes it."""
+
+    def setUp(self) -> None:
+        override_option(self, "shell", "max_input_size", "100")
+        override_option(self, "shell", "max_heredoc_size", "1000")
+
+    def test_text_within_the_limit(self) -> None:
+        self.assertFalse(exceeds_input_limit("echo " + "A" * 95))
+
+    def test_plain_text_over_the_limit(self) -> None:
+        self.assertTrue(exceeds_input_limit("echo " + "A" * 96))
+        self.assertTrue(exceeds_input_limit("echo a\n" * 20))
+
+    def test_body_does_not_count(self) -> None:
+        body = "B" * 60 + "\n"
+        self.assertFalse(exceeds_input_limit("cat <<EOF\n" + body * 10 + "EOF\n"))
+        self.assertFalse(exceeds_input_limit("cat <<EOF\n" + body * 10))
+
+    def test_the_rest_of_the_text_still_counts(self) -> None:
+        body = "B" * 60 + "\n"
+        self.assertTrue(
+            exceeds_input_limit("cat <<EOF\n" + body * 10 + "EOF\necho " + "A" * 100)
+        )
+        self.assertTrue(
+            exceeds_input_limit("cat <<EOF " + "A" * 100 + "\n" + body * 10 + "EOF\n")
+        )
+
+    def test_a_quoted_heredoc_operator_is_no_body(self) -> None:
+        text = "echo '<<EOF'\n" + ("B" * 60 + "\n") * 10 + "EOF\n"
+        self.assertTrue(exceeds_input_limit(text))
+
+    def test_many_lines_of_body_are_one_cheap_parse(self) -> None:
+        # The body's lines do not stay behind as blank ones in the text the
+        # grammar sees, so thousands of them cost nothing.
+        override_option(self, "shell", "max_heredoc_size", "20000")
+        text = "cat <<EOF\n" + "x\n" * 5000 + "EOF\n"
+        self.assertFalse(exceeds_input_limit(text))
+
+    def test_bodies_together_may_pass_max_heredoc_size(self) -> None:
+        # Each body is held to max_heredoc_size on its own; two that are
+        # longer together still leave a short text for the grammar.
+        body = ("B" * 59 + "\n") * 10
+        text = f"cat <<A >a\n{body}A\ncat <<B >b\n{body}B\n"
+        self.assertGreater(len(text), 100 + 1000)
+        self.assertFalse(exceeds_input_limit(text))
+
+    def test_long_text_is_refused_without_reading_all_of_it(self) -> None:
+        # The scan stops once the text left for the grammar passes the
+        # limit, so a large file that is no script costs little to refuse.
+        # Scanning all 5 MB of it takes over a second.
+        text = "echo 'a' \"b\" $(c)\n" * 250_000
+        start = time.process_time()
+        self.assertTrue(exceeds_input_limit(text))
+        self.assertLess(time.process_time() - start, 0.5)
 
 
 class _HoldTerminal(HoneyPotCommand):

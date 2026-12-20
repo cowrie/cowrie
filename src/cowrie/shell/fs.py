@@ -595,7 +595,10 @@ class HoneyPotFilesystem:
             hostfile: str = temp_download_path("sftp")
             self.mkfile(filename, 0, 0, 0, stat.S_IFREG | mode)
             fd = os.open(hostfile, openFlags, hostmode)
-            self.update_realfile(self.getfile(filename), hostfile)
+            # The file gets its contents at close(), once they are stored
+            # under their hash. Pointing it at the temporary file here would
+            # keep it there: update_realfile() fills in only an empty entry,
+            # and the temporary file is renamed or removed at close().
             self.tempfiles[fd] = hostfile
             self.filenames[fd] = filename
             return fd

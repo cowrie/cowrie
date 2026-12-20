@@ -24,7 +24,7 @@ class BackgroundParseTests(unittest.TestCase):
     """How the parser groups a line that holds a "&"."""
 
     def _parse(self, line: str) -> list[Statement]:
-        return BashParser(FakeContext()).parse(line)
+        return BashParser(FakeContext()).parse(line).statements
 
     def test_ampersand_ends_a_statement(self) -> None:
         job, after = self._parse("echo a & echo c")
