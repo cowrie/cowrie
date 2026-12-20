@@ -165,8 +165,9 @@ body: _WS? _seq
 
 // "case WORD in [(]PAT[|PAT]...) BODY ;; ... esac". The keywords are only
 // keywords here: elsewhere "case", "in" and "esac" lex as ordinary words.
-// Every item but the last ends with ";;", as in bash.
-case_clause: CASE _WS word _WS IN _blank* case_item* last_case_item? ESAC
+// Every item but the last ends with ";;", as in bash. The word may be "esac"
+// ("case esac in ..."); as the first pattern, "esac" closes the case.
+case_clause: CASE _WS (word | esac_arg) _WS IN _blank* case_item* last_case_item? ESAC
 case_item: _case_head DSEMI _blank*
 last_case_item: _case_head -> case_item
 _case_head: (LPAR _WS?)? case_patterns RPAR start

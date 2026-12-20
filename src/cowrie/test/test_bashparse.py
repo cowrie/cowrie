@@ -631,6 +631,20 @@ class BashParseCompoundTests(unittest.TestCase):
         assert isinstance(node, CaseClause)
         self.assertEqual(self._eval(node.items[0][1][0]), ["echo", "esac"])
 
+    def test_case_word_may_be_esac(self) -> None:
+        node = self._one("case esac in *) echo star;; esac")
+        assert isinstance(node, CaseClause)
+        assert node.word is not None
+        self.assertEqual(self._eval(node.word), ["esac"])
+
+    def test_esac_as_first_pattern_closes_the_case(self) -> None:
+        # bash: "syntax error near unexpected token `)'": the "esac" ends
+        # an empty case, so the ")" after it closes nothing.
+        self.assertIsInstance(self._one("case esac in esac"), CaseClause)
+        node = self._one("case esac in esac) echo y;; esac")
+        assert isinstance(node, SyntaxError_)
+        self.assertEqual(node.token, ")")
+
     def test_case_last_item_without_terminator(self) -> None:
         node = self._one("case a in a) echo 1; esac")
         assert isinstance(node, CaseClause)
