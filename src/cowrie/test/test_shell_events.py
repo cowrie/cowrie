@@ -75,6 +75,37 @@ class ShellEventTests(unittest.TestCase):
             self.assertNotIn("\n", call.kwargs["input"])
             self.assertNotIn("\r", call.kwargs["input"])
 
+    def test_command_found_log_is_bounded(self) -> None:
+        # An argument expanded from a command substitution can be far
+        # longer than the line that was typed; the diagnostic log must not
+        # duplicate all of it.
+        logger = MagicMock()
+        with patch.object(honeypot.HoneyPotShell, "_log", logger):
+            self.proto.lineReceived(f'a=$(echo {"A" * 500}); echo "$a$a$a$a"'.encode())
+        found = [
+            call.kwargs["input"]
+            for call in logger.info.call_args_list
+            if call.args[:1] == ("Command found: {input}",)
+        ]
+        # The substitution's own echo is logged too; the outer echo, whose
+        # argument is the expanded value, is the longer of the two.
+        echo = max((text for text in found if text.startswith("echo ")), key=len)
+        self.assertLessEqual(len(echo), honeypot.MAX_LOGGED_COMMAND + 40)
+        self.assertIn("more characters]", echo)
+
+    def test_command_failed_event_is_bounded(self) -> None:
+        self.proto.lineReceived(
+            f'a=$(echo {"B" * 500}); nosuchcommand "$a$a$a$a"'.encode()
+        )
+        events = events_of(self.tr.dispatchedEvents, "cowrie.command.failed")
+        self.assertEqual(len(events), 1)
+        self.assertTrue(events[0]["input"].startswith("nosuchcommand BBB"))
+        self.assertLessEqual(len(events[0]["input"]), honeypot.MAX_LOGGED_COMMAND + 40)
+        self.assertIn("more characters]", events[0]["input"])
+        self.assertLessEqual(
+            len(events[0]["message"]), honeypot.MAX_LOGGED_COMMAND + 60
+        )
+
     def test_command_found_log_escapes_terminal_controls(self) -> None:
         # ESC, BEL, a C1 control, and the Unicode line breaks NEL, LS and PS,
         # each sent raw inside a quoted argument.
@@ -94,6 +125,18 @@ class SingleLineCommandTests(unittest.TestCase):
     def test_escapes_cr_lf_and_crlf(self) -> None:
         self.assertEqual(honeypot._single_line("a\r\nb\rc\nd"), r"a\r\nb\rc\nd")
         self.assertEqual(honeypot._single_line("plain"), "plain")
+
+    def test_bounds_long_command_and_reports_omitted_count(self) -> None:
+        command = "echo " + "x" * (honeypot.MAX_LOGGED_COMMAND + 100)
+        result = honeypot._single_line(command)
+        self.assertTrue(result.startswith("echo xxx"))
+        self.assertTrue(result.endswith("... [105 more characters]"))
+        self.assertLessEqual(len(result), honeypot.MAX_LOGGED_COMMAND + 40)
+
+    def test_command_at_the_limit_is_not_truncated(self) -> None:
+        command = "x" * honeypot.MAX_LOGGED_COMMAND
+        self.assertEqual(honeypot._bounded_command(command), command)
+        self.assertEqual(honeypot._single_line(command), command)
 
 
 class SessionParamsEventTests(unittest.TestCase):
