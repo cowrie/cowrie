@@ -65,6 +65,9 @@ class _HeadTail(HoneyPotCommand):
     sign: str = ""
     count: int = 10
     header_written: bool = False
+    # Bytes still to take from the shell's input, and those taken so far.
+    raw_remaining: int | None = None
+    raw_data: bytearray
 
     def select(self, data: bytes) -> bytes:
         raise NotImplementedError
@@ -127,8 +130,41 @@ class _HeadTail(HoneyPotCommand):
                 self.write_header("standard input")
             self.writeBytes(self.select(self.input_data))
         else:
-            # Reading the terminal: wait for its end of input.
+            # Reading the shell's own input: wait for its end, or, for
+            # "head -c N" on a pipe, for N bytes (see raw_stdin_wanted).
+            if self.reads_counted_bytes():
+                self.raw_remaining = self.count
+                self.raw_data = bytearray()
+                if self.count == 0:
+                    self.exit()
             return
+        self.exit()
+
+    def reads_counted_bytes(self) -> bool:
+        """Whether this command reads a fixed number of bytes from its input
+        and leaves the rest to the shell."""
+        return False
+
+    def raw_stdin_wanted(self) -> int:
+        """How many more bytes this command takes, unchanged, from the pipe
+        the shell reads its commands from; 0 when it takes none."""
+        return self.raw_remaining or 0
+
+    def rawStdinReceived(self, data: bytes) -> None:
+        """Take bytes of the shell's input as data, not as command lines."""
+        if not self.raw_remaining:
+            return
+        take = data[: self.raw_remaining]
+        self.raw_data += take
+        self.raw_remaining -= len(take)
+        if self.raw_remaining == 0:
+            self.finish_raw()
+
+    def finish_raw(self) -> None:
+        """Write what was read from the shell's input and end."""
+        self.raw_remaining = 0
+        self.writeBytes(bytes(self.raw_data))
+        self.raw_data = bytearray()
         self.exit()
 
     def write_header(self, name: str) -> None:
@@ -173,6 +209,10 @@ class _HeadTail(HoneyPotCommand):
         )
 
     def eofReceived(self) -> None:
+        if self.raw_remaining:
+            # The input ended before the count: what came is written.
+            self.finish_raw()
+            return
         self.exit()
 
 
@@ -209,6 +249,10 @@ class Command_head(_HeadTail):
     """
 
     name = "head"
+
+    def reads_counted_bytes(self) -> bool:
+        # GNU head -c N reads exactly N bytes from a pipe and no more.
+        return self.mode == "bytes" and self.sign == ""
 
     def select(self, data: bytes) -> bytes:
         if self.mode == "bytes":
