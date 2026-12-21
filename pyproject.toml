@@ -101,7 +101,7 @@ dev = [
 "sphinx_rtd_theme==3.1.0",
 "sphinxcontrib-googleanalytics==0.6",
 "tox==4.67.21",
-"types-regex==2026.11.30.20261201",
+"types-regex==2026.12.8.20261209",
 "yamllint==1.38.0",
 ]
 
