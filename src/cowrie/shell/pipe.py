@@ -236,11 +236,14 @@ class PipeProtocol:
         self, fd: int, pending: str | bytes | None
     ) -> str | bytes | None:
         """What stdin reads after ``fd`` was duplicated: for ``0<&3`` after
-        ``exec 3<f`` the file, otherwise what it read before."""
+        ``exec 3<f`` or ``exec 3<>f`` the file, otherwise what it read before."""
         kind, source = self.targets[fd]
         if fd == 0 and kind == FD_FILE_INPUT and source != "<<":
             path: str = self.protocol.fs.resolve_path(source, self.cwd)
             return path
+        if fd == 0 and kind == FD_FILE and source.get("readable"):
+            opened: str = source["virtual"]
+            return opened
         return pending
 
     def _open_read_write(self, fd: int, target: str) -> tuple[bool, str | bytes]:
@@ -270,7 +273,8 @@ class PipeProtocol:
             self.targets[0] = (FD_FILE_INPUT, target)
             return True, file_info["virtual"]
         # Written data goes after what the file holds; a real fd would
-        # write from offset 0 over it.
+        # write from offset 0 over it. "readable" lets a later "<&fd" read it.
+        file_info["readable"] = True
         self.targets[fd] = (
             (FD_DEVNULL, None) if file_info.get("devnull") else (FD_FILE, file_info)
         )

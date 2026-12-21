@@ -51,6 +51,12 @@ class ReadWriteRedirectTests(ShellSessionTestCase):
             b"x\n0\n",
         )
 
+    def test_input_duplication_of_a_read_write_descriptor(self) -> None:
+        self.assertEqual(
+            self._run("echo x > /tmp/f2; exec 5<>/tmp/f2; cat <&5; echo rc=$?"),
+            b"x\nrc=0\n",
+        )
+
     def test_input_duplication_of_a_word_is_ambiguous(self) -> None:
         self.assertEqual(
             self._run("cat <&f1; echo rc=$?"),
