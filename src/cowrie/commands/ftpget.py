@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import getopt
-import os
 import posixpath
 from typing import TYPE_CHECKING, cast
 
@@ -23,6 +22,7 @@ from cowrie.core.download import (
     NOT_ALLOWED,
     RATE_LIMITED,
     outbound_rate_limiter,
+    report_download,
     report_download_refused,
 )
 from cowrie.core.network import outbound_bind_address, resolve_allowed
@@ -360,14 +360,11 @@ Download a file via FTP
             return
 
         # log to cowrie.log
-        self.protocol.events.dispatch(
-            "cowrie.session.file_download",
-            "Downloaded URL (%(url)s) with SHA-256 %(shasum)s to %(outfile)s",
-            url=self.url_log,
-            outfile=self.artifactFile.shasumFilename,
-            shasum=self.artifactFile.shasum,
+        report_download(
+            self.protocol.events,
+            self.artifactFile,
+            self.url_log,
             destfile=self.local_file,
-            duplicate=self.artifactFile.duplicate,
         )
 
         # Update the honeyfs to point to downloaded file
@@ -375,7 +372,7 @@ Download a file via FTP
             self.fakeoutfile,
             0,
             0,
-            os.path.getsize(self.artifactFile.shasumFilename),
+            self.artifactFile.size,
             33188,
         )
         self.fs.update_realfile(

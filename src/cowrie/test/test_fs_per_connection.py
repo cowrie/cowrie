@@ -19,6 +19,7 @@ from unittest import mock
 
 from twisted.internet.protocol import connectionDone
 
+from cowrie.core import artifact
 from cowrie.insults import insults
 from cowrie.shell import fs, protocol
 from cowrie.shell.avatar import CowrieUser
@@ -212,6 +213,28 @@ class RedirectStorageTests(unittest.TestCase):
 
         self.assertFalse(os.path.exists(backing))
         self.assertTrue(os.path.isfile(stored(b"moved\n")))
+
+    def test_output_past_the_quota_is_discarded_and_reported(self) -> None:
+        server, avatar = new_connection()
+        content = b"does-not-fit-in-the-quota\n"
+        run_exec_channel(avatar, b"echo does-not-fit-in-the-quota > /tmp/q")
+        backing = backing_file(server, "/tmp/q")
+        events, dispatched = capture_eventlog()
+
+        with (
+            mock.patch.object(artifact, "_stored_bytes", {}),
+            mock.patch.dict(os.environ, {"COWRIE_HONEYPOT_DOWNLOAD_QUOTA_SIZE": "1"}),
+        ):
+            server.logout(events)
+
+        self.assertFalse(os.path.exists(backing))
+        self.assertFalse(os.path.exists(stored(content)))
+        self.assertEqual(events_of(dispatched, "cowrie.session.file_download"), [])
+        refused = events_of(dispatched, "cowrie.session.file_download.quota_exceeded")
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(refused[0]["destfile"], "/tmp/q")
+        self.assertEqual(refused[0]["shasum"], hashlib.sha256(content).hexdigest())
+        self.assertEqual(refused[0]["size"], len(content))
 
     def test_each_file_is_stored_once_with_its_final_content(self) -> None:
         server, avatar = new_connection()
