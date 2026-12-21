@@ -86,7 +86,7 @@ dev = [
 "mypy==2.4.1; platform_python_implementation=='CPython'",
 "pathspec==1.1.1",
 "pip-audit==2.10.1",
-"pipdeptree==4.2.16",
+"pipdeptree==4.2.21",
 "pre-commit==4.7.0",
 "pylint==4.1.5",
 "pyright==1.1.414",
