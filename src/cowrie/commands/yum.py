@@ -30,7 +30,7 @@ commands = {}
 
 class Command_faked_package_class_factory:
     @staticmethod
-    def getCommand(name: str) -> Callable:
+    def getCommand(name: str) -> Callable[..., Any]:
         class Command_faked_installation(HoneyPotCommand):
             def call(self) -> None:
                 self.write(f"{name}: Segmentation fault\n")
@@ -62,8 +62,8 @@ class Command_yum(HoneyPotCommand):
             case _:
                 self.do_locked()
 
-    def sleep(self, time: float, time2: float | None = None) -> defer.Deferred:
-        d: defer.Deferred = defer.Deferred()
+    def sleep(self, time: float, time2: float | None = None) -> defer.Deferred[Any]:
+        d: defer.Deferred[Any] = defer.Deferred()
         if time2:
             time = random.randint(int(time * 100), int(time2 * 100)) / 100.0
         self.callLater(time, d.callback, None)

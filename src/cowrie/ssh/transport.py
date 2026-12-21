@@ -3,6 +3,9 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+# ABOUTME: The honeypot's SSH transport layer: version exchange, key exchange
+# ABOUTME: and packet framing, with logging of what each client sends.
+
 """
 The lowest level SSH protocol. This handles the key negotiation, the
 encryption and the compression. The transport layer is described in
@@ -20,6 +23,7 @@ from typing import Any
 
 from twisted.conch.ssh import transport
 from twisted.conch.ssh.common import NS, getNS
+from twisted.conch.ssh.connection import MSG_CHANNEL_FAILURE, MSG_CHANNEL_OPEN
 from twisted.internet.protocol import connectionDone
 from twisted.logger import Logger
 from twisted.protocols.policies import ProtocolWrapper, TimeoutMixin
@@ -28,10 +32,13 @@ from twisted.python import failure, randbytes
 from cowrie.core.config import CowrieConfig
 from cowrie.core.events import EventLog, transport_events
 from cowrie.core.utils import escape_nonprintable, hassh_client
+from cowrie.ssh.compression import BoundedDecompressionTransport
 from cowrie.ssh.kex import KexMessageTransport
 
 
-class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
+class HoneyPotSSHTransport(
+    BoundedDecompressionTransport, KexMessageTransport, TimeoutMixin
+):
     _log = Logger()
     startTime: float = 0.0
     gotVersion: bool = False
@@ -52,6 +59,9 @@ class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
     interactive_timeout: int = CowrieConfig.getint(
         "honeypot", "interactive_timeout", fallback=300
     )
+    # True once the client is logged in: from then on the timeout counts the
+    # time without traffic on a channel.
+    _logged_in: bool = False
     ourVersionString: bytes  # set by factory
     transport: Any
     outgoingCompression: Any
@@ -189,9 +199,20 @@ class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
         while packet:
             messageNum = ord(packet[0:1])
             self.dispatchMessage(messageNum, packet[1:])
+            # loseConnection() only schedules the close. A packet that made us
+            # drop the connection must also be the last one we process, even
+            # when the client sent more packets in the same read.
+            if self.transport is None or self.transport.disconnecting:
+                return
             packet = self.getPacket()
 
     def dispatchMessage(self, messageNum: int, payload: bytes) -> None:
+        # A logged-in client that opens a channel, sends data on one or
+        # acknowledges output is at work: start the interactive timeout anew,
+        # so that it ends idle connections and not a long session or a slow
+        # upload. Keepalive requests are not channel messages and do not count.
+        if self._logged_in and MSG_CHANNEL_OPEN <= messageNum <= MSG_CHANNEL_FAILURE:
+            self.resetTimeout()
         try:
             transport.SSHServerTransport.dispatchMessage(self, messageNum, payload)
         except struct.error:
@@ -274,8 +295,9 @@ class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
 
     def timeoutConnection(self) -> None:
         """
-        Make sure all sessions time out eventually.
-        Timeout is reset when authentication succeeds.
+        Make sure all sessions time out eventually: before the login after
+        authentication_timeout, after it once no channel has seen traffic
+        for interactive_timeout.
         """
         self._log.info("Timeout reached in HoneyPotSSHTransport")
         self.transport.loseConnection()
@@ -286,6 +308,7 @@ class HoneyPotSSHTransport(KexMessageTransport, TimeoutMixin):
         """
         # Reset timeout. Not everyone opens shell so need timeout at transport level
         if service.name == b"ssh-connection":
+            self._logged_in = True
             self.setTimeout(self.interactive_timeout)
 
         # when auth is successful we enable compression

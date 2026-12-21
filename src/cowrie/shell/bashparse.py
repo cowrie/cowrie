@@ -26,24 +26,32 @@ line (or a whole multi-line script) into word trees and control tokens, and the
 recursive descent in :meth:`BashParser._parse_list` recognises reserved words
 only at a command position to build the compound structure, exactly as a real
 shell parses. The one clause the grammar recognises itself is ``case``: its
-pattern close is the only ``)`` bash allows without a matching ``(``, and
-keeping every paren paired is what makes a line parse in linear time.
+pattern close is the only ``)`` bash allows without a matching ``(``, so the
+grammar can keep every other paren paired.
 Newlines separate statements like ``;`` so a script is parsed directly rather
 than line-by-line.
 
 The grammar models the subset of bash that Cowrie emulates: lists separated by
-``;`` / newline / ``&&`` / ``||``, pipelines, simple redirections, single/double
+``;`` / newline / ``&&`` / ``||``, pipelines (optionally negated with ``!``),
+simple redirections, single/double
 quoting, ``$VAR`` / ``${VAR}`` expansion, command substitution (``$(...)`` and
 backticks), subshells (``(...)``), the compound commands above, and function
 definitions.
 
 Known deviations from standard bash (none are emulated yet):
 
-* A trailing ``&`` is treated as a literal argument, not a background job.
-* No word expansions beyond ``$VAR`` / ``${VAR}``: tilde (``~``), brace
-  (``{a,b}`` / ``{1..3}``) and ANSI-C quoting (``$'...'``) are passed through
-  literally. The parameter expansion operators (``${x:-y}``, ``${#x}``,
-  ``${x/a/b}`` ...) are a syntax error.
+* A list ended by ``&`` runs in a subshell like a background job, but to its
+  end before the next command starts; there is no job table (``jobs``,
+  ``fg``, ``wait`` for a job) and no "Done" notice.
+* Brace (``{a,b}`` / ``{1..3}``) and ANSI-C quoting (``$'...'``) are passed
+  through literally. Tilde expansion is done (see :meth:`BashParser._tildes`),
+  except for the directory stack forms ``~+N`` / ``~-N``.
+* Of the parameter expansion operators, the length (``${#x}``), the prefix
+  and suffix removals (``${x#p}``, ``${x##p}``, ``${x%p}``, ``${x%%p}``) and
+  the default and alternate values (``${x:-w}``, ``${x-w}``, ``${x:+w}``,
+  ``${x+w}``) are emulated, each with a literal operand: one holding a quote,
+  a backslash or another expansion is a syntax error, as are the remaining
+  operators (``${x:=w}``, ``${x:?w}``, ``${x/a/b}``, ``${x:1:2}`` ...).
 * Arithmetic expansion (``$((...))``, see ``arithmetic``) has no assignment,
   increment or comma operators, and nests parentheses at most three deep.
   A rejected expression fails only its own statement, where bash also
@@ -68,34 +76,34 @@ which a context-free grammar cannot express): each rides on its command as a
 Incomplete input -- an open quote, ``$(``, ``${`` or backtick, a trailing
 backslash, a compound command still missing its closing word, a line ending
 in ``|`` / ``&&`` / ``||``, or a here-document body without its delimiter --
-comes back as a single trailing :class:`SyntaxError_` with ``incomplete``
-set. A shell reading line by line keeps the text and asks for more (the
-``> `` prompt); one given the whole text at once reports it the way bash
-does at end of file. Any other input the grammar cannot parse surfaces as a
+comes back in the result's ``incomplete`` (an :class:`Incomplete`). A shell
+reading line by line keeps the text and asks for more (the ``> `` prompt);
+one given the whole text at once reports it the way bash does at end of
+file. Any other input the grammar cannot parse surfaces as a
 plain syntax error.
 """
 
 from __future__ import annotations
 
-import contextlib
-import gc
+import bisect
+import fnmatch
 import re
-import signal
-import threading
 from dataclasses import dataclass, field
+from operator import itemgetter
 from typing import TYPE_CHECKING, Protocol, Self
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterator
 
 from lark import Lark, Token, Tree
-from lark.exceptions import LarkError, UnexpectedCharacters, UnexpectedEOF
+from lark.exceptions import LarkError, UnexpectedCharacters, UnexpectedToken
+from lark.lark import PostLex
 from twisted.logger import Logger
 
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import arithmetic
 from cowrie.shell.parser import Field, HereDocBody
-from cowrie.shell.prescan import HereDoc, scan
+from cowrie.shell.prescan import ARITH_BODY, HereDoc, ScanResult, scan
 
 # Grammar for the supported bash subset. Whitespace is significant as a word
 # separator, so it is matched explicitly rather than ignored: adjacent atoms
@@ -111,22 +119,12 @@ from cowrie.shell.prescan import HereDoc, scan
 # Keeping one tokeniser means the script-level constructs reuse the same
 # quoting, expansion and redirection lexing as a single interactive line.
 #
-# The grammar is unambiguous: every line has exactly one parse. That is what
-# keeps the Earley parse linear in the input size (issue #40597), and
-# test_bashparse asserts it with an explicit-ambiguity parse of sample lines.
+# The grammar is LALR(1), parsed with Lark's contextual lexer: each token is
+# lexed with only the terminals the parser can accept at that point, and the
+# parse is linear in the input size. Lark settles a shift/reduce conflict by
+# shifting and only logs it, so test_bashparse asserts the grammar has no
+# conflict but the one it documents.
 
-
-def _balanced(depth: int) -> str:
-    """A regex for text whose parentheses balance, nested up to ``depth``."""
-    group = r"\((?:[^()])*\)"
-    for _ in range(depth - 1):
-        group = r"\((?:[^()]|" + group + r")*\)"
-    return r"(?:[^()]|" + group + r")*"
-
-
-# The text between "$((" and "))": balanced parentheses up to three deep,
-# which also holds a nested $((...)) or $(...)
-_ARITH_BODY = _balanced(3)
 
 _GRAMMAR = r"""
 // A line is contents (words, groups, comments) and operators in any order.
@@ -135,49 +133,58 @@ _GRAMMAR = r"""
 // self-delimiting (echo a|b is three tokens); it is optional around an
 // operator. Two left-recursive sequences -- _after_content and _after_op,
 // named for what they end in -- give every whitespace run exactly one place
-// to attach. (Left recursion: Earley handles it in linear time where a
-// right-recursive list is quadratic.)
+// to attach.
 start: _WS? _seq?
 _seq: (_after_content | _after_op) _WS?
 _after_content: _content | _after_content _WS _arg | _after_op _WS? _content
 // After another word, "esac" is an ordinary argument ("echo esac"). In command
 // position it only ever closes a case (LITERAL never matches it), so a case
-// body without a final ";;" cannot absorb the next "esac" as a command.
+// body without a final ";;" cannot absorb the next "esac" as a command. This
+// is the grammar's one shift/reduce conflict: after "a) echo x ", an "esac"
+// could close the case or be an argument; the shift reads it as an argument,
+// as bash does.
 _arg: _content | esac_arg
 esac_arg: ESAC -> word
 _after_op: _op | _after_content _WS? _op | _after_op _WS? _op
 _content: subshell | word | _funcdef | case_clause | _COMMENT
 // A function definition's "()" is one token, so "f()", "f ()" and "f ( )"
 // all read the same way, and the body may follow it directly ("f(){ ...; }").
-_funcdef: word _WS? FUNC_PARENS _content?
-FUNC_PARENS: /\([ \t]*\)/
+// The token takes the spaces before it, so the parser need not decide what a
+// space after a word leads to; its priority makes it win over those spaces.
+_funcdef: word FUNC_PARENS _content?
+FUNC_PARENS.2: /[ \t]*\([ \t]*\)/
 _op: SEP | PIPE | AMP | IO_REDIR | REDIR | NEWLINE
 
 // "(" only ever opens a group and ")" only ever closes one: a "(...)" is a
 // subshell, a "(" that never closes is a syntax error, and the one ")" bash
 // allows without a matching "(" -- the close of a case pattern like "x86*)"
-// -- is recognised by the case_clause rule below. Keeping the parens out of
-// _op matters for parse cost: Earley builds every reading of the input, and
-// if either could stand alone, every "(...)" and "$(...)" could close at any
-// later ")" on the line (issue #40597). A subshell has at least one command:
+// -- is recognised by the case_clause rule below. A subshell has at least one command:
 // "( )" is a syntax error in bash, and an empty "()" is FUNC_PARENS.
 subshell: LPAR body RPAR
 body: _WS? _seq
 
 // "case WORD in [(]PAT[|PAT]...) BODY ;; ... esac". The keywords are only
 // keywords here: elsewhere "case", "in" and "esac" lex as ordinary words.
-case_clause: CASE _WS word _WS IN _blank* case_item* ESAC
-case_item: (LPAR _WS?)? case_patterns _WS? RPAR start (DSEMI _blank*)?
-case_patterns: word (_WS? PIPE _WS? word)*
+// Every item but the last ends with ";;", as in bash. The word may be "esac"
+// ("case esac in ..."); as the first pattern, "esac" closes the case.
+case_clause: CASE _WS (word | esac_arg) _WS IN _blank* case_item* last_case_item? ESAC
+case_item: _case_head DSEMI _blank*
+last_case_item: _case_head -> case_item
+_case_head: (LPAR _WS?)? case_patterns RPAR start
+case_patterns: word (_WS? PIPE _WS? word)* _WS?
 _blank: _WS | NEWLINE
-CASE: /case(?=\s)/
-IN: /in(?=\s)/
+// The lexer reads "case" as CASE wherever a word may start, ahead of LITERAL;
+// _ReservedWords turns it back into a word outside command position, which
+// takes more context than the lexer has. A "case" with no whitespace after
+// it stays a word, so a bare "case" is an error like a bare "for".
+CASE.2: /case(?=[ \t])/
+IN: /in(?!\S)/
 ESAC: /esac(?![^\s;&|<>()])/
 
 // A "#" starts a comment only at a word start (see _COMMENT), so a LITERAL
 // never begins with one; inside a word ("a#b", "''#x") it is ordinary text.
 word: _atom (_atom | HASH_LITERAL)*
-_atom: sq | dq | arith | cmdsub | backtick | dollar_brace | dollar_var | ESC | BARE_DOLLAR | LITERAL
+_atom: sq | dq | arith | cmdsub | backtick | dollar_brace | param_op | dollar_var | ESC | BARE_DOLLAR | LITERAL
 HASH_LITERAL: /#[^ \t\r\n|&;<>()$`'"\\]*/
 
 // An explicit "$(" terminal: BARE_DOLLAR never matches before a "(". A
@@ -189,11 +196,11 @@ arith: ARITH
 ARITH: /\$\(\(@ARITH_BODY@\)\)/
 
 backtick: "`" _bq_atom* "`"
-_bq_atom: dollar_var | dollar_brace | BQ_LITERAL
+_bq_atom: bq_dollar_var | bq_dollar_brace | bq_param_op | BQ_LITERAL
 BQ_LITERAL: /[^`]+/
 
 dq: "\"" _dq_part* "\""
-_dq_part: arith | cmdsub | backtick | dollar_brace | dollar_var | DQ_ESC | DQ_TEXT | BARE_DOLLAR
+_dq_part: dq_arith | dq_cmdsub | dq_backtick | dq_dollar_brace | dq_param_op | dq_dollar_var | DQ_ESC | DQ_TEXT | BARE_DOLLAR
 DQ_TEXT: /[^"$`\\]+/
 // A lone backslash is literal only where it escapes nothing, so "\\" has
 // exactly one reading: one escaped backslash, never two literal ones. The
@@ -207,6 +214,14 @@ SQ: /'[^']*'/
 dollar_brace: "${" BRACE_NAME "}"
 BRACE_NAME: /[_a-zA-Z0-9]+|[?@$#!*]/
 
+// A parameter expansion with an operator: the length "${#x}", or a name, an
+// operator and a literal operand ("${x##*/}", "${x%% *}", "${1:-default}").
+// One token, so the operand may hold spaces and "#"; it ends at the first
+// "}". An operator always follows the name, which a dollar_brace never has,
+// so a "${...}" has one reading.
+param_op: PARAM_OP
+PARAM_OP: /\$\{(?:#[_a-zA-Z0-9]+|[_a-zA-Z0-9]+(?:##?|%%?|:?[-+])[^}$`'"\\]*)\}/
+
 dollar_var: DOLLAR_NAME | DOLLAR_SPECIAL
 DOLLAR_NAME: /\$[_a-zA-Z0-9]+/
 DOLLAR_SPECIAL: /\$[?@$#!*]/
@@ -214,9 +229,10 @@ DOLLAR_SPECIAL: /\$[?@$#!*]/
 ESC: /\\./
 
 // A single-character operator never matches where a longer one starts
-// (";;", "&&", "||", "&>"), so each operator has exactly one reading.
-DSEMI: ";;"
-SEP: "&&" | "||" | /;(?!;)/
+// (";;", ";&", "&&", "||", "&>"), so each operator has exactly one reading.
+// DSEMI is any of the three case item terminators: ";;", ";&" and ";;&".
+DSEMI: /;;&?|;&/
+SEP: "&&" | "||" | /;(?![;&])/
 PIPE: /\|(?!\|)/
 AMP: /&(?![&>])/
 // A redirection with a file descriptor directly attached to it ("2>", "2>&",
@@ -256,102 +272,121 @@ _WS: /([ \t]|\\\r?\n)+/
 // substitution, no quoting -- except that a backslash escapes only $ ` \
 // and a newline (a line continuation); before anything else it is literal.
 heredoc_body: _hd_part*
-_hd_part: arith | cmdsub | backtick | dollar_brace | dollar_var | HD_ESC | HD_TEXT | BARE_DOLLAR
+_hd_part: hd_arith | hd_cmdsub | hd_backtick | hd_dollar_brace | hd_param_op | hd_dollar_var | HD_ESC | HD_TEXT | BARE_DOLLAR
 HD_TEXT: /[^$`\\]+/
 HD_ESC: /\\[$`\\]/ | /\\\r?\n/ | /\\(?![$`\\\r\n])/
-""".replace("@ARITH_BODY@", _ARITH_BODY)
+
+// The expansions once more for each quoting context, under the same tree
+// names. The parser reaches a shared rule in one state whatever the context,
+// and the lexer would then accept what may follow the expansion in any of
+// them (after "$i" in "do echo $i; done", "; done" would lex as text in
+// double quotes). A rule per context keeps the states, and the lexer, apart.
+dq_arith: ARITH -> arith
+dq_cmdsub: CMDSUB_OPEN start ")" -> cmdsub
+dq_backtick: "`" _bq_atom* "`" -> backtick
+dq_dollar_brace: "${" BRACE_NAME "}" -> dollar_brace
+dq_param_op: PARAM_OP -> param_op
+dq_dollar_var: DOLLAR_NAME -> dollar_var
+    | DOLLAR_SPECIAL -> dollar_var
+hd_arith: ARITH -> arith
+hd_cmdsub: CMDSUB_OPEN start ")" -> cmdsub
+hd_backtick: "`" _bq_atom* "`" -> backtick
+hd_dollar_brace: "${" BRACE_NAME "}" -> dollar_brace
+hd_param_op: PARAM_OP -> param_op
+hd_dollar_var: DOLLAR_NAME -> dollar_var
+    | DOLLAR_SPECIAL -> dollar_var
+bq_dollar_brace: "${" BRACE_NAME "}" -> dollar_brace
+bq_param_op: PARAM_OP -> param_op
+bq_dollar_var: DOLLAR_NAME -> dollar_var
+    | DOLLAR_SPECIAL -> dollar_var
+""".replace("@ARITH_BODY@", ARITH_BODY)
+
+# Tokens after which the next word is in command position.
+_COMMAND_START = frozenset(
+    {
+        "SEP",
+        "PIPE",
+        "AMP",
+        "NEWLINE",
+        "DSEMI",
+        "LPAR",
+        "RPAR",
+        "CMDSUB_OPEN",
+        "FUNC_PARENS",
+    }
+)
+# Reserved words a command may follow directly ("do case ...").
+_LEADING_RESERVED = frozenset(
+    {"!", "{", "do", "elif", "else", "if", "then", "until", "while"}
+)
+
+
+class _ReservedWords(PostLex):
+    """Keeps "case" the CASE keyword only where bash reads a reserved word:
+    at the start of the input, after an operator, or after a reserved word
+    that a command follows. Anywhere else the lexer's CASE becomes an
+    ordinary word ("echo case x")."""
+
+    always_accept = ()
+
+    def process(self, stream: Iterator[Token]) -> Iterator[Token]:
+        command_position = True
+        for token in stream:
+            if token.type == "_WS":
+                yield token
+                continue
+            if token.type == "CASE" and not command_position:
+                token = Token.new_borrow_pos("LITERAL", token.value, token)
+            elif token.type == "LITERAL" and command_position:
+                command_position = token.value in _LEADING_RESERVED
+            else:
+                command_position = token.type in _COMMAND_START
+            yield token
+
 
 _parser = Lark(
     _GRAMMAR,
     start=["start", "heredoc_body"],
-    parser="earley",
-    lexer="dynamic",
+    parser="lalr",
+    lexer="contextual",
+    postlex=_ReservedWords(),
     propagate_positions=True,
 )
 
 
 def max_input_size() -> int:
     """Maximum size of shell input fed to the parser in one call
-    ([shell] max_input_size). The Earley parse cost grows superlinearly with
-    input size, so unbounded attacker-controlled input (e.g. an HTML error
-    page downloaded in place of a payload and run with ``sh x``) could block
-    the reactor for hours and exhaust memory."""
+    ([shell] max_input_size). The parse cost grows in step with input size,
+    so unbounded attacker-controlled input (e.g. a multi-megabyte file
+    downloaded in place of a payload and run with ``sh x``) could block the
+    reactor for minutes and use a lot of memory."""
     return CowrieConfig.getint("shell", "max_input_size", fallback=16384)
 
 
 def max_heredoc_size() -> int:
     """Maximum characters kept of one here-document body ([shell]
-    max_heredoc_size). A body is attacker data that never reaches the Earley
+    max_heredoc_size). A body is attacker data that never reaches the
     parser unexpanded (an unquoted body larger than max_input_size is used
     literally), so this is a memory cap only: lines beyond it are dropped
     while the delimiter is still awaited, and the input is still logged."""
     return CowrieConfig.getint("shell", "max_heredoc_size", fallback=1048576)
 
 
-def gc_collect_threshold() -> int:
-    """Input length in characters that triggers post-parse garbage collection.
+def exceeds_input_limit(text: str) -> bool:
+    """Whether ``text`` is too large to be handed to the parser.
 
-    Lark's Earley parser builds cyclic intermediate structures. CPython's
-    reference counting cannot reclaim those structures promptly, so collect
-    after larger inputs instead of allowing a busy honeypot to accumulate
-    them until a later generation-two collection.
+    The limit is ``max_input_size``, but it bounds what the grammar sees,
+    not what the attacker sent: the pre-scanner lifts here-document
+    bodies out before the grammar runs, so a large base64 payload fed to
+    ``base64 -d << EOF`` is fine while the same number of characters of
+    commands is not. The scan stops once the text left for the grammar
+    passes the limit, so refusing a large file costs little.
+    :meth:`BashParser.parse` applies the same limit to what it parses.
     """
-    return CowrieConfig.getint("shell", "gc_collect_threshold", fallback=512)
-
-
-class ParseTimeoutError(Exception):
-    """Raised when a shell parse exceeds ``parse_timeout_seconds``."""
-
-
-def parse_timeout_seconds() -> float:
-    """Maximum wall-clock time for one shell parse; zero disables the limit."""
-    return CowrieConfig.getfloat("shell", "parse_timeout_seconds", fallback=10.0)
-
-
-_HAS_PARSE_ALARM = all(
-    hasattr(signal, name)
-    for name in ("SIGALRM", "ITIMER_REAL", "getitimer", "setitimer")
-)
-
-
-def _raise_parse_timeout(signum: int, frame: object) -> None:
-    raise ParseTimeoutError
-
-
-@contextlib.contextmanager
-def _parse_alarm(seconds: float) -> Iterator[None]:
-    """Apply a POSIX wall-clock limit without disturbing an embedding app.
-
-    Signals are process-global and Python only permits changing their handlers
-    in the main thread. Cowrie uses the alarm only when SIGALRM has its default
-    handler and no real-time alarm is already pending; otherwise the caller's
-    signal handling takes precedence and parsing proceeds normally.
-    """
-    if (
-        seconds <= 0
-        or not _HAS_PARSE_ALARM
-        or threading.current_thread() is not threading.main_thread()
-    ):
-        yield
-        return
-
-    if signal.getsignal(signal.SIGALRM) is not signal.SIG_DFL:
-        yield
-        return
-    delay, interval = signal.getitimer(signal.ITIMER_REAL)
-    if delay or interval:
-        yield
-        return
-
-    previous_handler = signal.signal(signal.SIGALRM, _raise_parse_timeout)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, seconds)
-        try:
-            yield
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-    finally:
-        signal.signal(signal.SIGALRM, previous_handler)
+    limit = max_input_size()
+    if len(text) <= limit:
+        return False
+    return scan(text, max_heredoc=max_heredoc_size(), max_kept=limit).too_long
 
 
 class ShellContext(Protocol):
@@ -374,6 +409,17 @@ class ShellContext(Protocol):
         (trailing newlines stripped) once every command in it has finished."""
         ...
 
+    def expand_tilde(self, prefix: str) -> str | None:
+        """The directory a tilde-prefix names: ``""`` for ``~`` (the home
+        directory), ``"+"`` and ``"-"`` for the current and previous working
+        directory, or a login name. None leaves the word as written."""
+        ...
+
+    def charge_expansion(self, size: int) -> None:
+        """Count ``size`` characters an expansion produced. The shell may
+        raise to stop the evaluation when it has produced too much."""
+        ...
+
 
 @dataclass
 class Command:
@@ -390,7 +436,7 @@ class Command:
     source it starts on.
     """
 
-    items: list[str | Tree | HereDoc] = field(default_factory=list)
+    items: list[str | Tree[Token] | HereDoc] = field(default_factory=list)
     line: str = ""
     op: str | None = None
     lineno: int = 0
@@ -409,17 +455,33 @@ class Pipeline:
 
 
 @dataclass
+class Negation:
+    """``! pipeline``: run ``statement`` and invert its exit status, as bash
+    does for a pipeline preceded by the reserved word ``!`` (0 becomes 1, any
+    other status becomes 0). ``statement`` is a simple command, a compound
+    command, a pipeline or another negation (``! ! cmd``); it is None for a
+    bare ``!`` with nothing after it, whose status is 1. ``op`` joins the
+    negation to the previous statement; the negated statement carries none.
+    """
+
+    statement: Statement | None = None
+    op: str | None = None
+
+
+@dataclass
 class Subshell:
     """A ``(...)`` group, holding its parsed (still unevaluated) inner statements.
 
-    Cowrie does not emulate a subshell's isolated environment, so the caller
-    runs these statements in order with the surrounding line. ``op`` joins this
-    group to the previous statement.
+    The shell runs these statements in a child shell, so a ``cd``, an
+    assignment or an ``exit`` inside the group does not reach the caller.
+    ``op`` joins this group to the previous statement.
     """
 
     statements: list[Statement] = field(default_factory=list)
     op: str | None = None
     redirections: Command | None = None
+    # The list a "&" ended ("a && b &"): bash runs it in a subshell as a job.
+    background: bool = False
 
 
 @dataclass
@@ -479,10 +541,14 @@ class CaseClause:
 
     ``word`` is a :class:`Command` carrying the (unevaluated) word to match;
     ``items`` pairs each list of raw glob patterns with its body.
+    ``terminators`` holds each item's terminator: ";;" (stop), ";&" (run the
+    next body as well) or ";;&" (go on testing the next patterns). An item
+    written without one, the last, counts as ";;".
     """
 
     word: Command | None = None
     items: list[tuple[list[str], list[Statement]]] = field(default_factory=list)
+    terminators: list[str] = field(default_factory=list)
     op: str | None = None
     redirections: Command | None = None
 
@@ -510,15 +576,49 @@ class SyntaxError_:
     # text, which a non-interactive bash quotes after the message.
     lineno: int = 0
     source: str = ""
-    # The input ended before the construct did. ``opener`` names what is
-    # still open: the closing quote, backtick, ``)`` or ``}`` bash reports in
-    # "unexpected EOF while looking for matching `X'", ``\\`` for a trailing
-    # backslash, ``heredoc`` for a body without its delimiter (``heredocs``
-    # lists them, for the warning), or empty for a compound command or
-    # operator still waiting for more words ("unexpected end of file").
-    incomplete: bool = False
+    # For input that ended inside a quote, backtick, ``$(`` or ``${``: the
+    # closing character bash names in "unexpected EOF while looking for
+    # matching `X'".
+    opener: str = ""
+
+
+@dataclass
+class _OpenEnd(SyntaxError_):
+    """Inside the parser: the input ended before a construct did. It stops
+    the descent the way a syntax error does; :meth:`BashParser.parse` lifts
+    it out of the statements into :attr:`ParseResult.incomplete`. ``opener``
+    is as in :class:`Incomplete`."""
+
+
+@dataclass
+class Incomplete:
+    """Input that ended before a construct did: a shell fed line by line
+    reads on, one given the whole text reports an unexpected end of file.
+
+    ``lineno`` is the line bash reports it on. ``opener`` names what is still
+    open: the closing quote, backtick, ``)`` or ``}`` bash reports in
+    "unexpected EOF while looking for matching `X'", ``\\`` for a trailing
+    backslash, ``heredoc`` for a body without its delimiter, or empty for a
+    compound command or operator still waiting for more words ("unexpected
+    end of file"). ``heredocs`` lists the bodies still awaiting their
+    delimiter, also inside an open ``$(`` or ``(``: a shell fed line by line
+    stores the next lines for them, and bash warns about them when the input
+    ends.
+    """
+
+    lineno: int
     opener: str = ""
     heredocs: list[HereDoc] = field(default_factory=list)
+
+
+@dataclass
+class ParseResult:
+    """What :meth:`BashParser.parse` found: the statements, in order, and
+    whether the input ended inside a construct. The statements are those
+    bash would run before it reaches that end."""
+
+    statements: list[Statement]
+    incomplete: Incomplete | None = None
 
 
 class SourceText(str):
@@ -545,6 +645,7 @@ class SourceText(str):
 Statement = (
     Command
     | Pipeline
+    | Negation
     | Subshell
     | BraceGroup
     | ForClause
@@ -589,7 +690,7 @@ _RESERVED = frozenset(
 _CLOSERS = frozenset({"then", "elif", "else", "fi", "do", "done", "esac", "}"})
 
 # Tokens that end a statement, and those that end one pipeline stage.
-_STATEMENT_END = frozenset({"SEP", "NEWLINE"})
+_STATEMENT_END = frozenset({"SEP", "NEWLINE", "AMP"})
 _STAGE_END = _STATEMENT_END | {"PIPE"}
 
 _NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -602,21 +703,26 @@ _IFS_WHITESPACE = " \t\n"
 # The special parameters a ``$x`` / ``${x}`` reference can name.
 _SPECIAL_PARAMS = frozenset("?@$#!*")
 
-_UNQUOTED_EXPANSIONS = frozenset({"dollar_var", "dollar_brace", "cmdsub", "backtick"})
+_UNQUOTED_EXPANSIONS = frozenset(
+    {"dollar_var", "dollar_brace", "param_op", "cmdsub", "backtick"}
+)
+# A PARAM_OP token apart from its "${" and "}": the name, the operator and
+# the operand (the length form "${#x}" is handled before this is used).
+_PARAM_OP = re.compile(r"([_a-zA-Z0-9]+)(##?|%%?|:?[-+])(.*)", re.DOTALL)
 
 
 class _Cursor:
     """A forward cursor over the grammar's flat child stream."""
 
-    def __init__(self, tokens: list[Tree | Token]) -> None:
+    def __init__(self, tokens: list[Tree[Token] | Token]) -> None:
         self.tokens = tokens
         self.pos = 0
 
-    def peek(self, ahead: int = 0) -> Tree | Token | None:
+    def peek(self, ahead: int = 0) -> Tree[Token] | Token | None:
         index = self.pos + ahead
         return self.tokens[index] if 0 <= index < len(self.tokens) else None
 
-    def next(self) -> Tree | Token:
+    def next(self) -> Tree[Token] | Token:
         token = self.tokens[self.pos]
         self.pos += 1
         return token
@@ -634,37 +740,68 @@ class BashParser:
         # here-documents the pre-scanner lifted out of it, by the position
         # of their "<<" in the stripped text.
         self._line_offset = 0
+        self._line_gaps: list[tuple[int, int]] = []
         self._heredocs: dict[int, HereDoc] = {}
 
     # -- public API ---------------------------------------------------------
 
-    def parse(self, text: str, *, first_line: int = 1) -> list[Statement]:
+    def parse(self, text: str, *, first_line: int = 1) -> ParseResult:
         """
         Parse ``text`` into ordered statements. Raises nothing for input the
-        grammar rejects: it returns a single :class:`SyntaxError_` with an
-        empty token so the caller can emit the generic message, matching the
-        previous "unexpected end of file" fallback. Input that merely ends
-        too early comes back with a trailing :class:`SyntaxError_` whose
-        ``incomplete`` flag is set (see the module docstring). ``first_line``
+        grammar rejects: a :class:`SyntaxError_` ends the statements, with an
+        empty token when the caller is to emit the generic message. Input
+        that merely ends too early sets the result's ``incomplete`` (see the
+        module docstring). ``first_line``
         is the line number of the text's first line, so a shell fed line by
         line can number its errors from the start of its input.
+
+        Text longer than ``max_input_size`` once its here-document bodies are
+        lifted out (see :func:`exceeds_input_limit`) comes back as that
+        single :class:`SyntaxError_`, unparsed (see :func:`max_input_size`).
         """
         self._line_offset = first_line - 1
-        scanned = scan(text, max_heredoc=max_heredoc_size())
+        self._line_gaps = []
+        # The newline that ends the last line is not counted: a shell fed
+        # line by line adds it to what was sent.
+        limit = max_input_size() + text.endswith("\n")
+        scanned = scan(text, max_heredoc=max_heredoc_size(), max_kept=limit)
+        if scanned.too_long:
+            return ParseResult([SyntaxError_(token="")])
+        try:
+            statements = self._parse_scanned(text, scanned)
+        except RecursionError:
+            # The statement builder recurses once per nesting level, so a few
+            # hundred nested "(", "{", "!" or compound commands exhaust the
+            # stack. bash runs them; Cowrie refuses the input as a syntax
+            # error rather than let the exception end the session.
+            self._log.info(
+                "shell input nested too deeply to parse ({length} characters)",
+                length=len(text),
+            )
+            return ParseResult([SyntaxError_(token="")])
+        end = statements[-1] if statements else None
+        if not isinstance(end, _OpenEnd):
+            return ParseResult(statements)
+        statements.pop()
+        # Whatever is still open (a quote, "$(", "if", a loop), the lines
+        # that come next belong to the open bodies first.
+        incomplete = Incomplete(end.lineno, end.opener, scanned.open_bodies)
+        return ParseResult(statements, incomplete)
+
+    def _parse_scanned(self, text: str, scanned: ScanResult) -> list[Statement]:
+        """Parse ``text`` as :meth:`parse` does, once the pre-scanner has
+        lifted its here-document bodies out into ``scanned``."""
         if scanned.incomplete in ('"', "'", "`", ")", "}"):
-            return [
-                SyntaxError_(
-                    token="",
-                    lineno=scanned.incomplete_line + self._line_offset,
-                    incomplete=True,
-                    opener=scanned.incomplete,
-                )
-            ]
+            marker = _OpenEnd(
+                token="",
+                lineno=scanned.incomplete_line + self._line_offset,
+                opener=scanned.incomplete,
+            )
+            return self._complete_before(text[: scanned.open_from], marker)
         if scanned.incomplete == "(":
             # bash reports an open "(" group like any unfinished compound.
-            return [
-                SyntaxError_(token="", lineno=self._end_line(text), incomplete=True)
-            ]
+            marker = _OpenEnd(token="", lineno=self._end_line(text))
+            return self._complete_before(text[: scanned.open_from], marker)
         if scanned.truncated:
             self._log.info(
                 "here-document body truncated to {limit} characters",
@@ -674,23 +811,22 @@ class BashParser:
         if scanned.cuts:
             line = SourceText(scanned.stripped, text, scanned.cuts)
         self._heredocs = scanned.heredocs
+        self._line_gaps = scanned.line_gaps
         try:
-            tree = self._lark_parse(line, "start")
-        except UnexpectedCharacters as error:
+            tree = _parser.parse(line, start="start")
+        except (UnexpectedToken, UnexpectedCharacters) as error:
+            if isinstance(error, UnexpectedToken) and error.token.type == "$END":
+                # The grammar ran out of input mid-construct (a case item with
+                # no esac after it): the backstop for anything the descent
+                # below does not see.
+                return [_OpenEnd(token="", lineno=self._end_line(line))]
             return [
                 SyntaxError_(
                     token=self._unexpected_char(line, error),
-                    lineno=error.line + self._line_offset,
+                    lineno=self._source_line(error.line) + self._line_offset,
                 )
             ]
-        except UnexpectedEOF:
-            # The grammar ran out of input mid-construct (a case item with no
-            # esac after it): the backstop for anything the descent below
-            # does not see.
-            return [
-                SyntaxError_(token="", lineno=self._end_line(line), incomplete=True)
-            ]
-        except (LarkError, ParseTimeoutError):
+        except LarkError:
             return [SyntaxError_(token="", lineno=self._end_line(line))]
         statements = self._split_statements(line, tree)
         if statements and isinstance(statements[-1], SyntaxError_):
@@ -700,56 +836,63 @@ class BashParser:
             # line continues onto one not yet read: the statements stand, and
             # a line-fed shell reads on while a whole-text one runs them.
             statements.append(
-                SyntaxError_(
+                _OpenEnd(
                     token="",
                     lineno=self._end_line(line),
-                    incomplete=True,
                     opener=scanned.incomplete,
-                    heredocs=[h for h in self._heredocs.values() if not h.terminated],
                 )
             )
         return statements
 
-    def _lark_parse(self, text: str, start: str) -> Tree:
-        """Run the grammar from ``start`` over ``text`` under the parse time
-        limit, collecting the Earley garbage afterwards for larger input.
-        Raises the Lark error or :class:`ParseTimeoutError`."""
-        timed_out = False
-        try:
-            with _parse_alarm(parse_timeout_seconds()):
-                return _parser.parse(text, start=start)
-        except ParseTimeoutError:
-            timed_out = True
-            self._log.warn(
-                "Shell parse exceeded {timeout}s (input: {length} characters)",
-                timeout=parse_timeout_seconds(),
-                length=len(text),
-            )
-            raise
-        finally:
-            if timed_out or len(text) >= gc_collect_threshold():
-                gc.collect()
+    def _complete_before(self, text: str, marker: _OpenEnd) -> list[Statement]:
+        """The statements of ``text``, the lines before the one an unfinished
+        quote, substitution or group is on, followed by ``marker``: bash runs
+        them before it reaches the end of the input. A syntax error in them
+        comes first and ends the input, without ``marker``; a construct they
+        leave open runs on into that line, so its statements are dropped."""
+        if not text:
+            return [marker]
+        statements = self._parse_scanned(
+            text, scan(text, max_heredoc=max_heredoc_size())
+        )
+        last = statements[-1] if statements else None
+        if isinstance(last, _OpenEnd):
+            statements.pop()
+        elif isinstance(last, SyntaxError_):
+            return statements
+        return [*statements, marker]
 
     def _end_line(self, line: str) -> int:
         """The line bash reports an unexpected end of input on: the one after
         the last."""
-        return len(line.rstrip("\n").split("\n")) + 1 + self._line_offset
+        last = len(line.rstrip("\n").split("\n"))
+        return self._source_line(last) + 1 + self._line_offset
 
-    def _node_line(self, node: Tree | Token | None) -> int:
+    def _source_line(self, line: int) -> int:
+        """The line in the original text of ``line`` of the stripped one, which
+        lacks the lines of here-document bodies."""
+        gaps = self._line_gaps
+        at = bisect.bisect_right(gaps, line, key=itemgetter(0))
+        return line + gaps[at - 1][1] if at else line
+
+    def _node_line(self, node: Tree[Token] | Token | None) -> int:
         """The 1-based source line a grammar node starts on, or 0."""
         if isinstance(node, Token):
-            return node.line + self._line_offset if node.line else 0
+            line = self._source_line(node.line) if node.line else 0
+            return line + self._line_offset if line else 0
         if isinstance(node, Tree) and not node.meta.empty:
-            return node.meta.line + self._line_offset
+            return self._source_line(node.meta.line) + self._line_offset
         return 0
 
     @staticmethod
-    def _unexpected_char(line: str, error: UnexpectedCharacters) -> str:
+    def _unexpected_char(
+        line: str, error: UnexpectedToken | UnexpectedCharacters
+    ) -> str:
         """The token bash names for input the grammar rejects outright: a
-        ")", ";;" or "esac" with nothing to close. Anything else gets the
-        generic "unexpected end of file"."""
+        ")", case item terminator or "esac" with nothing to close. Anything
+        else gets the generic "unexpected end of file"."""
         rest = line[error.pos_in_stream :]
-        for token in (";;", ")"):
+        for token in (";;&", ";;", ";&", ")"):
             if rest.startswith(token):
                 return token
         if re.match(r"esac(?=[ \t\r\n|&;<>()]|$)", rest):
@@ -758,27 +901,27 @@ class BashParser:
 
     # -- statement splitting ------------------------------------------------
 
-    def _split_statements(self, line: str, tree: Tree) -> list[Statement]:
+    def _split_statements(self, line: str, tree: Tree[Token]) -> list[Statement]:
         """Recursive-descent parse of the flat token stream into statements."""
         cursor = _Cursor(list(tree.children))
         return self._parse_list(line, cursor, stop=frozenset())
 
     @staticmethod
-    def _token_type(node: Tree | Token | None) -> str | None:
+    def _token_type(node: Tree[Token] | Token | None) -> str | None:
         return node.type if isinstance(node, Token) else None
 
-    def _is_separator(self, node: Tree | Token | None) -> bool:
-        return self._token_type(node) in ("SEP", "NEWLINE")
+    def _is_separator(self, node: Tree[Token] | Token | None) -> bool:
+        return self._token_type(node) in _STATEMENT_END
 
-    def _separator_op(self, node: Tree | Token) -> str:
+    def _separator_op(self, node: Tree[Token] | Token) -> str:
         """The join operator a separator implies: && / || keep their meaning;
         ``;``, a newline and ``&`` all sequence without gating."""
         if self._token_type(node) == "SEP":
             assert isinstance(node, Token)
             return str(node.value)
-        return ";"  # NEWLINE
+        return ";"  # NEWLINE, AMP
 
-    def _word_literal(self, node: Tree | Token | None) -> str | None:
+    def _word_literal(self, node: Tree[Token] | Token | None) -> str | None:
         """Return the text of a word that is a single unquoted literal atom, else
         None. Keywords are recognised only through this, so a quoted or expanded
         word (``'for'``, ``$kw``) is never treated as reserved."""
@@ -791,15 +934,15 @@ class BashParser:
             return str(atom.value)
         return None
 
-    def _keyword(self, node: Tree | Token | None) -> str | None:
+    def _keyword(self, node: Tree[Token] | Token | None) -> str | None:
         text = self._word_literal(node)
         return text if text in _RESERVED else None
 
     def _parse_list(
         self, line: str, cursor: _Cursor, stop: frozenset[str]
     ) -> list[Statement]:
-        """Parse statements separated by ``;`` / newline / ``&&`` / ``||`` until a
-        reserved stop word or the end of input."""
+        """Parse statements separated by ``;`` / newline / ``&`` / ``&&`` /
+        ``||`` until a reserved stop word or the end of input."""
         statements: list[Statement] = []
         pending_op: str | None = None
         seen = False
@@ -810,11 +953,36 @@ class BashParser:
         while True:
             # Consume the separators between statements, tracking the operator
             # that will join the next statement to the previous one.
+            # What ended the last statement: None directly after it, then the
+            # type of the separator read last.
+            ended_by: str | None = None
             while self._is_separator(cursor.peek()):
                 separator = cursor.next()
-                if self._token_type(separator) == "NEWLINE":
+                kind = self._token_type(separator)
+                if kind == "NEWLINE" and pending_op not in ("&&", "||"):
+                    # A newline after && / || continues the line.
                     line_start = len(statements)
                 value = self._separator_op(separator)
+                if kind == "AMP":
+                    value = "&"
+                # A "&" ends the list directly before it, and no other
+                # operator may follow it on the line ("a & ; b", "& a").
+                misplaced = (
+                    (not seen or ended_by is not None)
+                    if kind == "AMP"
+                    else (kind == "SEP" and ended_by == "AMP")
+                )
+                if misplaced:
+                    del statements[line_start:]
+                    statements.append(
+                        SyntaxError_(token=value, lineno=self._node_line(separator))
+                    )
+                    return statements
+                ended_by = kind
+                if kind == "AMP":
+                    line_start = min(line_start, self._background(statements))
+                    pending_op = ";"
+                    continue
                 if value in ("&&", "||"):
                     if not seen:
                         # A leading && / || is a bash syntax error.
@@ -830,12 +998,9 @@ class BashParser:
             if node is None:
                 if seen and pending_op in ("&&", "||"):
                     # The input ends after && / ||: bash reads on for the
-                    # command the operator needs.
-                    statements.append(
-                        SyntaxError_(
-                            token="", lineno=self._end_line(line), incomplete=True
-                        )
-                    )
+                    # command the operator needs, and runs none of the line.
+                    del statements[line_start:]
+                    statements.append(_OpenEnd(token="", lineno=self._end_line(line)))
                 break
             keyword = self._keyword(node)
             if keyword in stop:
@@ -854,9 +1019,10 @@ class BashParser:
             seen = True
             pending_op = None
             if isinstance(statement, SyntaxError_):
-                if statement.incomplete:
+                if isinstance(statement, _OpenEnd):
                     # bash reports an unexpected end of file after the
-                    # last line.
+                    # last line, and runs none of the line it started on.
+                    del statements[line_start:-1]
                     statement.lineno = self._end_line(line)
                 elif not statement.lineno:
                     # The token found, or, for a `newline' with the input
@@ -870,12 +1036,32 @@ class BashParser:
 
         return statements
 
+    @staticmethod
+    def _background(statements: list[Statement]) -> int:
+        """Wrap the and-or list that ends ``statements`` ("a && b" in
+        "x; a && b &") in a background :class:`Subshell`, as the "&" after it
+        asks, and return the index it now has."""
+        start = len(statements) - 1
+        while start > 0:
+            last = statements[start]
+            if isinstance(last, SyntaxError_) or last.op not in ("&&", "||"):
+                break
+            start -= 1
+        group = statements[start:]
+        first = group[0]
+        assert not isinstance(first, SyntaxError_)
+        op, first.op = first.op, None
+        statements[start:] = [Subshell(statements=group, op=op, background=True)]
+        return start
+
     def _parse_statement(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
         """One statement: a command, or a pipeline of commands joined by ``|``.
 
         A newline may follow a ``|`` (bash keeps reading the pipeline on the
         next line); a ``|`` with no command on either side is a syntax error.
         """
+        if self._word_literal(cursor.peek()) == "!":
+            return self._parse_negation(line, cursor, op)
         if self._token_type(cursor.peek()) == "PIPE":
             return SyntaxError_(token="|")
         stages = [self._parse_command(line, cursor, op)]
@@ -888,9 +1074,10 @@ class BashParser:
             node = cursor.peek()
             if node is None:
                 # The input ends after the "|": bash reads on for the stage.
-                return SyntaxError_(token="", incomplete=True)
-            if self._token_type(node) == "PIPE":
-                return SyntaxError_(token="|")
+                return _OpenEnd(token="")
+            if isinstance(node, Token) and node.type in _STAGE_END:
+                # An operator where the stage should be: "a | | b", "a | ; b".
+                return SyntaxError_(token=str(node.value))
             stages.append(self._parse_command(line, cursor, None))
         if len(stages) == 1:
             return stages[0]
@@ -900,6 +1087,32 @@ class BashParser:
         assert not isinstance(first, SyntaxError_)
         first.op = None  # the join operator belongs to the pipeline
         return Pipeline(stages=stages, op=op)
+
+    def _parse_negation(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
+        """``! pipeline``. Like the other reserved words, ``!`` is recognised
+        only as an unquoted word of its own at the start of a statement, so
+        ``echo !``, ``'!' cmd`` and ``!cmd`` are unchanged. A bare ``!``
+        before ``;``, ``&``, a newline or the end of the input negates an empty
+        command (status 1), as in bash; ``&&``, ``||`` or a closing reserved
+        word straight after it is a syntax error.
+        """
+        cursor.next()  # "!"
+        node = cursor.peek()
+        token_type = self._token_type(node)
+        if node is None or token_type in ("NEWLINE", "AMP"):
+            return Negation(statement=None, op=op)
+        if token_type == "SEP":
+            assert isinstance(node, Token)
+            if node.value == ";":
+                return Negation(statement=None, op=op)
+            return SyntaxError_(token=str(node.value))
+        keyword = self._keyword(node)
+        if keyword in _CLOSERS:
+            return SyntaxError_(token=keyword)
+        statement = self._parse_statement(line, cursor, None)
+        if isinstance(statement, SyntaxError_):
+            return statement
+        return Negation(statement=statement, op=op)
 
     def _parse_command(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
         """One command: a simple command or a compound command, with any
@@ -947,7 +1160,7 @@ class BashParser:
             # ("case x in"), otherwise something after "case" is misplaced.
             cursor.next()
             if cursor.peek() is not None and not self._esac_ahead(cursor):
-                return SyntaxError_(token="", incomplete=True)
+                return _OpenEnd(token="")
             return SyntaxError_(token=self._unexpected(line, cursor))
         if keyword == "{":
             return self._parse_brace_group(line, cursor, op)
@@ -963,7 +1176,7 @@ class BashParser:
         :class:`Command` of operator strings and target words, or None if
         there are none. The runtime evaluates and applies them like a simple
         command's own redirections."""
-        items: list[str | Tree | HereDoc] = []
+        items: list[str | Tree[Token] | HereDoc] = []
         while self._token_type(cursor.peek()) in ("REDIR", "IO_REDIR"):
             operator = cursor.next()
             assert isinstance(operator, Token)
@@ -996,7 +1209,7 @@ class BashParser:
 
     def _parse_simple(self, line: str, cursor: _Cursor, op: str | None) -> Statement:
         """Gather one simple command up to the next ``|`` or statement end."""
-        units: list[Tree | Token] = []
+        units: list[Tree[Token] | Token] = []
         while True:
             node = cursor.peek()
             if node is None or self._token_type(node) in _STAGE_END:
@@ -1021,7 +1234,7 @@ class BashParser:
         return self._make_command(line, units, op)
 
     def _make_command(
-        self, line: str, units: list[Tree | Token], op: str | None
+        self, line: str, units: list[Tree[Token] | Token], op: str | None
     ) -> Statement:
         # A redirection operator must be followed by a target word. A redirect at
         # the end of a statement, or directly before another operator, is a bash
@@ -1029,7 +1242,7 @@ class BashParser:
         # Keep the structure; words are evaluated later by evaluate(). An
         # operator token (PIPE / AMP / REDIR / IO_REDIR) is a fixed string,
         # except "<<WORD", which the pre-scanner's HereDoc stands in for.
-        items: list[str | Tree | HereDoc] = []
+        items: list[str | Tree[Token] | HereDoc] = []
         skip = False
         for i, unit in enumerate(units):
             if skip:
@@ -1058,7 +1271,7 @@ class BashParser:
             return SyntaxError_(token=self._unexpected(line, cursor))
         cursor.next()  # NAME
 
-        words: list[Tree] = []
+        words: list[Tree[Token]] = []
         if self._keyword(cursor.peek()) == "in":
             cursor.next()  # "in"
             while True:
@@ -1125,10 +1338,11 @@ class BashParser:
             return error
         return WhileClause(condition=condition, body=body, until=until, op=op)
 
-    def _case_clause(self, line: str, tree: Tree, op: str | None) -> Statement:
+    def _case_clause(self, line: str, tree: Tree[Token], op: str | None) -> Statement:
         """Build a :class:`CaseClause` from the grammar's ``case_clause`` tree."""
-        word: Tree | None = None
+        word: Tree[Token] | None = None
         items: list[tuple[list[str], list[Statement]]] = []
+        terminators: list[str] = []
         for child in tree.children:
             if not isinstance(child, Tree):
                 continue  # the case / in / esac keywords
@@ -1136,10 +1350,27 @@ class BashParser:
                 word = child
             elif child.data == "case_item":
                 items.append(self._case_item(line, child))
+                terminators.append(
+                    next(
+                        (
+                            str(node)
+                            for node in child.children
+                            if self._token_type(node) == "DSEMI"
+                        ),
+                        ";;",
+                    )
+                )
         assert word is not None
-        return CaseClause(word=Command(items=[word], line=line), items=items, op=op)
+        return CaseClause(
+            word=Command(items=[word], line=line),
+            items=items,
+            terminators=terminators,
+            op=op,
+        )
 
-    def _case_item(self, line: str, item: Tree) -> tuple[list[str], list[Statement]]:
+    def _case_item(
+        self, line: str, item: Tree[Token]
+    ) -> tuple[list[str], list[Statement]]:
         """The raw pattern strings and parsed body of one ``pat[|pat]*) body ;;``."""
         patterns: list[str] = []
         body: list[Statement] = []
@@ -1221,10 +1452,10 @@ class BashParser:
     def _unexpected_error(self, line: str, cursor: _Cursor) -> SyntaxError_:
         """The error for a construct that needed another word here: a
         syntax error naming the token found, or, with the input run out, an
-        incomplete marker (bash reads on: `for i` and `f() {` wait for more,
+        :class:`_OpenEnd` (bash reads on: `for i` and `f() {` wait for more,
         `for` alone does not -- its callers report that themselves)."""
         if cursor.peek() is None:
-            return SyntaxError_(token="", incomplete=True)
+            return _OpenEnd(token="")
         return SyntaxError_(token=self._unexpected(line, cursor))
 
     def _esac_ahead(self, cursor: _Cursor) -> bool:
@@ -1254,7 +1485,7 @@ class BashParser:
             return self._word_source(line, node) or "newline"
         return "newline"
 
-    def _word_source(self, line: str, word: Tree) -> str:
+    def _word_source(self, line: str, word: Tree[Token]) -> str:
         """The raw source text of a word, for keywords and case patterns."""
         if not line or word.meta.empty:
             literal = self._word_literal(word)
@@ -1312,7 +1543,9 @@ class BashParser:
                 or (assignment and (leading or declaration))
             )
             redirect_target = False
-            fields = await self._eval_word(command.line, item, split=not whole)
+            fields = await self._eval_word(
+                command.line, item, split=not whole, assignment=assignment
+            )
             if here_string_fd is not None:
                 tokens.append(HereDocBody("".join(fields) + "\n", fd=here_string_fd))
                 here_string_fd = None
@@ -1343,8 +1576,8 @@ class BashParser:
         ``$``, `````, ``\\`` and a newline (a line continuation) and kept
         before anything else."""
         try:
-            tree = self._lark_parse(text, "heredoc_body")
-        except (LarkError, ParseTimeoutError):
+            tree = _parser.parse(text, start="heredoc_body")
+        except LarkError:
             # An unbalanced "$(" in the body: bash would report it, Cowrie
             # feeds the body as written.
             return text
@@ -1361,26 +1594,12 @@ class BashParser:
                         parts.append(str(part.value))
                 else:  # HD_TEXT, BARE_DOLLAR
                     parts.append(str(part.value))
-            elif part.data == "dollar_var" or part.data == "dollar_brace":
-                parts.append(self._expand_embedded(part))
-            elif part.data == "arith":
-                parts.append(await self._eval_arith(part))
-            elif part.data == "cmdsub":
-                parts.append(
-                    await self.context.command_substitution(
-                        self._group_source(text, part)
-                    )
-                )
-            elif part.data == "backtick":
-                parts.append(
-                    await self.context.command_substitution(
-                        self._backtick_source(text, part)
-                    )
-                )
+            else:
+                parts.append(await self._eval_expansion(text, part))
         return "".join(parts)
 
     @staticmethod
-    def _is_assignment(word: Tree) -> bool:
+    def _is_assignment(word: Tree[Token]) -> bool:
         """Whether a word is NAME=value: its first atom is a literal NAME=."""
         first = word.children[0] if word.children else None
         return (
@@ -1389,7 +1608,9 @@ class BashParser:
             and _ASSIGNMENT_PREFIX.match(first) is not None
         )
 
-    async def _eval_word(self, line: str, word: Tree, *, split: bool) -> list[str]:
+    async def _eval_word(
+        self, line: str, word: Tree[Token], *, split: bool, assignment: bool = False
+    ) -> list[str]:
         """Evaluate a word to its fields.
 
         Literal and quoted text joins the field it is in; an unquoted
@@ -1398,10 +1619,19 @@ class BashParser:
         like ``echo $unset`` or ``$(true)``, while a quoted empty string
         (``""``) is a field. A ``"$@"`` ends a field at each boundary between
         positional parameters; where the word stays one field, those
-        boundaries become spaces, as in ``x="$@"``.
+        boundaries become spaces, as in ``x="$@"``. Tilde-prefixes in the
+        word's unquoted literal text are expanded first (``assignment`` marks
+        a NAME=value word, see :meth:`_tildes`).
         """
         pieces: list[tuple[str, bool] | None] = []
-        for atom in word.children:
+        last = len(word.children) - 1
+        for index, atom in enumerate(word.children):
+            if isinstance(atom, Token) and atom.type == "LITERAL" and "~" in atom:
+                text = self._tildes(
+                    str(atom.value), index == 0, index == last, assignment
+                )
+                pieces.append((text, False))
+                continue
             if isinstance(atom, Tree) and atom.data == "dq":
                 segments = await self._eval_dquoted(line, atom)
                 if not segments:
@@ -1420,6 +1650,42 @@ class BashParser:
                 return []
             return ["".join(" " if piece is None else piece[0] for piece in pieces)]
         return self._split_fields(pieces)
+
+    def _tildes(self, text: str, first: bool, last: bool, assignment: bool) -> str:
+        """Expand the tilde-prefixes in one unquoted literal of a word.
+
+        A tilde-prefix is a ``~`` and the characters after it up to the
+        first ``/`` or ``:``. It starts a word; in a NAME=value word (an
+        assignment, or an argument that looks like one, as bash outside
+        POSIX mode allows) it may also start the value or follow a ``:``
+        (``PATH=~/bin:~/sbin``). A prefix that runs on into a
+        quoted or expanded part of the word is not expanded (``~"/x"``,
+        ``'~'``), and neither is one :meth:`ShellContext.expand_tilde` has no
+        directory for (``~nosuchuser``). The result is not split.
+        """
+        starts: list[int] = []
+        if assignment:
+            # The value starts after the first "=", in the word's first atom.
+            value = text.index("=") + 1 if first else 0
+            if first and text.startswith("~", value):
+                starts.append(value)
+            starts.extend(
+                i + 1
+                for i in range(value, len(text) - 1)
+                if text[i] == ":" and text[i + 1] == "~"
+            )
+        elif first and text.startswith("~"):
+            starts.append(0)
+        for start in sorted(set(starts), reverse=True):
+            end = next(
+                (i for i in range(start + 1, len(text)) if text[i] in "/:"), len(text)
+            )
+            if end == len(text) and not last:
+                continue
+            directory = self.context.expand_tilde(text[start + 1 : end])
+            if directory is not None:
+                text = text[:start] + directory + text[end:]
+        return text
 
     @staticmethod
     def _split_fields(pieces: list[tuple[str, bool] | None]) -> list[str]:
@@ -1458,7 +1724,7 @@ class BashParser:
             fields.append(current)
         return fields
 
-    async def _eval_atom(self, line: str, atom: Tree | Token) -> str:
+    async def _eval_atom(self, line: str, atom: Tree[Token] | Token) -> str:
         if isinstance(atom, Token):
             if atom.type == "ESC":
                 # Unquoted backslash escape: the backslash is removed.
@@ -1467,21 +1733,39 @@ class BashParser:
 
         if atom.data == "sq":
             return self._leaf_value(atom)[1:-1]  # strip surrounding quotes
-        if atom.data == "dollar_var" or atom.data == "dollar_brace":
-            return self._expand_embedded(atom)
-        if atom.data == "arith":
-            return await self._eval_arith(atom)
-        if atom.data == "cmdsub":
-            return await self.context.command_substitution(
-                self._group_source(line, atom)
+        return await self._eval_expansion(line, atom)
+
+    async def _eval_expansion(self, source: str, node: Tree[Token]) -> str:
+        """Expand one ``$``-expansion or backtick substitution found in
+        ``source`` -- unquoted, inside double quotes or in a here-document
+        body -- and report the size of its result to the shell."""
+        if node.data == "dollar_var" or node.data == "dollar_brace":
+            return self._charge(self._expand_embedded(node))
+        if node.data == "param_op":
+            return self._charge(self._expand_param_op(node))
+        if node.data == "arith":
+            return self._charge(await self._eval_arith(node))
+        if node.data == "cmdsub":
+            return self._charge(
+                await self.context.command_substitution(
+                    self._group_source(source, node)
+                )
             )
-        if atom.data == "backtick":
-            return await self.context.command_substitution(
-                self._backtick_source(line, atom)
+        if node.data == "backtick":
+            return self._charge(
+                await self.context.command_substitution(
+                    self._backtick_source(source, node)
+                )
             )
         return ""
 
-    async def _eval_dquoted(self, line: str, dq: Tree) -> list[str]:
+    def _charge(self, text: str) -> str:
+        """Report the size of an expansion's result to the shell and return
+        the result."""
+        self.context.charge_expansion(len(text))
+        return text
+
+    async def _eval_dquoted(self, line: str, dq: Tree[Token]) -> list[str]:
         """Evaluate a double-quoted string to its segments.
 
         It is one segment, except that ``$@`` expands each positional
@@ -1496,6 +1780,7 @@ class BashParser:
             if isinstance(part, Tree) and self._is_at(part):
                 params = self._positional_params()
                 if params:
+                    self._charge("".join(params))
                     segments[-1] += params[0]
                     segments.extend(params[1:])
                 continue
@@ -1505,28 +1790,16 @@ class BashParser:
             return []
         return segments
 
-    async def _eval_dquoted_part(self, line: str, part: Tree | Token) -> str:
+    async def _eval_dquoted_part(self, line: str, part: Tree[Token] | Token) -> str:
         if isinstance(part, Token):
             if part.type in ("DQ_TEXT", "BARE_DOLLAR"):
                 return str(part.value)
             if part.type == "DQ_ESC":
                 return self._unescape_dq(part.value)
             return ""
-        if part.data == "dollar_var" or part.data == "dollar_brace":
-            return self._expand_embedded(part)
-        if part.data == "arith":
-            return await self._eval_arith(part)
-        if part.data == "cmdsub":
-            return await self.context.command_substitution(
-                self._group_source(line, part)
-            )
-        if part.data == "backtick":
-            return await self.context.command_substitution(
-                self._backtick_source(line, part)
-            )
-        return ""
+        return await self._eval_expansion(line, part)
 
-    async def _eval_arith(self, node: Tree) -> str:
+    async def _eval_arith(self, node: Tree[Token]) -> str:
         """Evaluate a ``$((...))``: expand the ``$name`` references and
         command substitutions in it, as inside double quotes, then compute
         it. A rejected expression raises
@@ -1534,7 +1807,7 @@ class BashParser:
         expression = await self._expand_heredoc(self._leaf_value(node)[3:-2])
         return str(arithmetic.evaluate(expression, self.context.get_variable))
 
-    def _is_at(self, node: Tree) -> bool:
+    def _is_at(self, node: Tree[Token]) -> bool:
         """Whether a node is the ``$@`` special parameter."""
         return (
             node.data in ("dollar_var", "dollar_brace")
@@ -1557,7 +1830,7 @@ class BashParser:
             return text[1]
         return text
 
-    def _expand_embedded(self, node: Tree) -> str:
+    def _expand_embedded(self, node: Tree[Token]) -> str:
         """Expand a ``$VAR`` reference that is embedded in a larger word.
 
         A set variable expands to its value (empty included); an unset
@@ -1574,7 +1847,41 @@ class BashParser:
             return ""
         return value
 
-    def _special_param(self, node: Tree) -> str | None:
+    def _expand_param_op(self, node: Tree[Token]) -> str:
+        """Expand a ``${...}`` that carries an operator (see PARAM_OP).
+
+        ``${#x}`` is the length of the value. ``#`` / ``##`` remove the
+        shortest / longest prefix matching the operand, ``%`` / ``%%`` the
+        shortest / longest suffix; the operand is a pattern, matched like a
+        ``case`` pattern. ``-`` gives the operand for an unset parameter and
+        ``+`` for a set one; with a colon an empty value counts as unset.
+        """
+        body = self._leaf_value(node)[2:-1]
+        if body.startswith("#"):
+            return str(len(self.context.get_variable(body[1:]) or ""))
+        match = _PARAM_OP.fullmatch(body)
+        assert match is not None
+        name, operator, operand = match.groups()
+        value = self.context.get_variable(name)
+        if operator[-1] in "-+":
+            is_set = bool(value) if operator[0] == ":" else value is not None
+            if operator[-1] == "-":
+                return (value or "") if is_set else operand
+            return operand if is_set else ""
+        value = value or ""
+        cuts = range(len(value) + 1)
+        if operator[0] == "#":
+            # Prefix: the shortest match is the first cut that matches.
+            for cut in cuts if operator == "#" else reversed(cuts):
+                if fnmatch.fnmatchcase(value[:cut], operand):
+                    return value[cut:]
+            return value
+        for cut in reversed(cuts) if operator == "%" else cuts:
+            if fnmatch.fnmatchcase(value[cut:], operand):
+                return value[:cut]
+        return value
+
+    def _special_param(self, node: Tree[Token]) -> str | None:
         """Expand a special parameter ($?, $@, $#, ...) to its string value, or
         None for an ordinary ``$name`` reference the caller should look up.
 
@@ -1599,13 +1906,13 @@ class BashParser:
             return "${" + self._leaf_value(node) + "}"
         return self._leaf_value(node)
 
-    def _leaf_value(self, node: Tree) -> str:
+    def _leaf_value(self, node: Tree[Token]) -> str:
         """Return the string value of a node's single leaf token."""
         token = node.children[0]
         assert isinstance(token, Token)
         return str(token)
 
-    def _var_name(self, node: Tree) -> tuple[str, str | None]:
+    def _var_name(self, node: Tree[Token]) -> tuple[str, str | None]:
         """Return (name, special) for a dollar_var/dollar_brace node."""
         if node.data == "dollar_brace":
             name = self._leaf_value(node)
@@ -1619,14 +1926,14 @@ class BashParser:
 
     # -- source slicing for substitution / subshells ------------------------
 
-    def _subshell_statements(self, line: str, subshell: Tree) -> list[Statement]:
+    def _subshell_statements(self, line: str, subshell: Tree[Token]) -> list[Statement]:
         """Parse the ``body`` tree of a ``(...)`` group into statements."""
         for child in subshell.children:
             if isinstance(child, Tree) and child.data == "body":
                 return self._split_statements(line, child)
         return []
 
-    def _group_source(self, line: str, node: Tree) -> str:
+    def _group_source(self, line: str, node: Tree[Token]) -> str:
         """Raw source of the inner ``start`` tree of a ``$(...)`` or ``(...)``."""
         for child in node.children:
             if isinstance(child, Tree) and child.data == "start":
@@ -1635,13 +1942,13 @@ class BashParser:
                 return self._slice(line, child.meta.start_pos, child.meta.end_pos)
         return ""
 
-    def _backtick_source(self, line: str, node: Tree) -> str:
+    def _backtick_source(self, line: str, node: Tree[Token]) -> str:
         if node.meta.empty:
             return ""
         # Drop the surrounding backtick delimiters from the matched span.
         return self._slice(line, node.meta.start_pos + 1, node.meta.end_pos - 1)
 
-    def _error_token(self, line: str, subshell: Tree) -> str:
+    def _error_token(self, line: str, subshell: Tree[Token]) -> str:
         """Reconstruct bash's reported token for a misplaced ``(``.
 
         bash points at the ``(`` together with the run of non-space characters

@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from twisted.internet import defer
 
 from backend_pool.ssh_exec import execute_ssh
@@ -28,7 +30,7 @@ class ProxyTestCommand:
         username_proxy,
         password_proxy,
     ):
-        self.deferred = defer.Deferred()
+        self.deferred: defer.Deferred[Any] = defer.Deferred()
         self.backend_data = None
         self.proxy_data = None
 

@@ -147,7 +147,7 @@ class PoolService:
         self.any_vm_up = False  # TODO fix for no VM available
 
         # start producer
-        threads.deferToThread(self.producer_loop)
+        self._producer_start()
 
         # recycle myself after some time
         recycle_period = CowrieConfig.getint(
@@ -307,8 +307,11 @@ class PoolService:
         and simply removes their object from the list
         """
         destroyed_guests = self.get_guest_states([POOL_STATE_DESTROYED])
-        for guest in destroyed_guests:
-            self.guests.remove(guest)
+        # The consumers iterate the list under guest_lock, so the producer
+        # must hold it while it changes the list itself.
+        with self.guest_lock:
+            for guest in destroyed_guests:
+                self.guests.remove(guest)
 
     def __producer_mark_available(self) -> None:
         """
@@ -344,27 +347,49 @@ class PoolService:
             dom, snap, guest_ip = created
 
             # create guest object
-            self.guests.append(
-                Guest(
-                    id=self.guest_id,
-                    state=POOL_STATE_CREATED,
-                    prev_state=None,  # used in case a guest is requested and freed immediately, to revert the state
-                    start_timestamp=time.time(),
-                    guest_ip=guest_ip,
-                    connected=0,
-                    client_ips=list(),
-                    freed_timestamp=-1,
-                    domain=dom,
-                    snapshot=snap,
-                    name="",
-                )
+            guest = Guest(
+                id=self.guest_id,
+                state=POOL_STATE_CREATED,
+                prev_state=None,  # used in case a guest is requested and freed immediately, to revert the state
+                start_timestamp=time.time(),
+                guest_ip=guest_ip,
+                connected=0,
+                client_ips=list(),
+                freed_timestamp=-1,
+                domain=dom,
+                snapshot=snap,
+                name="",
             )
+            # Only the append is locked; booting the guest above is slow.
+            with self.guest_lock:
+                self.guests.append(guest)
 
             self.guest_id += 1
 
             # reset id
             if self.guest_id == 252:
                 self.guest_id = 0
+
+    def _producer_start(self) -> None:
+        """
+        Run one producer iteration on a worker thread, then arm the timer for
+        the next one. Runs on the reactor thread.
+
+        The deferred callback also runs on the reactor thread once the worker
+        is done, which keeps reactor.callLater() where it belongs.
+        """
+        self.loop_next_call = None
+        deferred = threads.deferToThread(self.producer_loop)
+        deferred.addCallback(lambda _result: self._producer_schedule_next())
+
+    def _producer_schedule_next(self) -> None:
+        """
+        Arm the timer for the next producer iteration.
+        Must run on the reactor thread.
+        """
+        self.loop_next_call = reactor.callLater(
+            self.loop_sleep_time, self._producer_start
+        )
 
     def producer_loop(self) -> None:
         # delete old VMs, but do not let pool size be 0
@@ -386,11 +411,6 @@ class PoolService:
 
         # check for created VMs that can become available
         self.__producer_mark_available()
-
-        # sleep until next iteration
-        self.loop_next_call = reactor.callLater(
-            self.loop_sleep_time, self.producer_loop
-        )
 
     # Consumers
     def __consumers_get_guest_ip(self, src_ip: str) -> Guest | None:

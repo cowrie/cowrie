@@ -41,10 +41,10 @@ PROMPT = b"root@unitTest:~# "
 
 def _fake_lookup(
     records: dict[str, list[dns.RRHeader]],
-) -> Callable[[Any], Deferred]:
+) -> Callable[[Any], Deferred[Any]]:
     """A lookupAddress double serving canned answers."""
 
-    def lookup(name: Any) -> Deferred:
+    def lookup(name: Any) -> Deferred[Any]:
         if name in records:
             return succeed((records[name], [], []))
         return fail(names_error.DNSNameError(name))

@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from json.decoder import JSONDecodeError
 from pathlib import Path
 from time import sleep, time
+from typing import Any, cast
 
 from treq import post
 from twisted.internet import defer, reactor, threads
@@ -169,7 +170,7 @@ class Output(output.Output):
             self.logbook[ip] = deque([t], maxlen=self.tolerance_attempts)
 
 
-class LogBook(dict):
+class LogBook(dict[str, Any]):
     """
     Dictionary class with methods for cleaning and dumping its state.
 
@@ -297,7 +298,7 @@ class LogBook(dict):
         for k, v in self.items():
             dump[k] = v
 
-        reactor.callInThread(self.write_dump_file, dump)
+        cast("Any", reactor).callInThread(self.write_dump_file, dump)
 
     def write_dump_file(self, dump):
         # Check self._writing; waits for release; timeout after 10 seconds.
@@ -327,7 +328,7 @@ class Reporter:
         self.logbook = logbook
         self.attempts = attempts
         self.dispatch = dispatch
-        self.headers = {
+        self.headers: dict[bytes | str, bytes | str] = {
             "User-Agent": "Cowrie Honeypot AbuseIPDB plugin",
             "Accept": "application/json",
             "Key": CowrieConfig.get("output_abuseipdb", "api_key"),

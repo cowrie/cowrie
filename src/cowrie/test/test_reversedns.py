@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import Any
 from unittest.mock import patch
 
 from twisted.internet import defer
@@ -39,7 +40,7 @@ def forward_event(dst_ip: str) -> dict[str, str]:
 
 def ptr_result(
     name: str = "host.example.com", ttl: int = 3600
-) -> tuple[list[dns.RRHeader], list, list]:
+) -> tuple[list[dns.RRHeader], list[Any], list[Any]]:
     payload = dns.Record_PTR(name=name, ttl=ttl)
     header = dns.RRHeader(
         name="4.3.2.1.in-addr.arpa", type=dns.PTR, payload=payload, ttl=ttl

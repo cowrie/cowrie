@@ -6,7 +6,7 @@ import ipaddress
 import re
 import socket
 from collections.abc import Generator
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from twisted.internet.defer import Deferred, inlineCallbacks
 from twisted.internet.protocol import Protocol
@@ -132,7 +132,7 @@ def is_ip_address(
 @inlineCallbacks
 def resolve_cname(
     address: str, visited: set[str]
-) -> Generator[Deferred, None, str | None]:
+) -> Generator[Deferred[Any], None, str | None]:
     """
     Resolve a CNAME record recursively and return the final resolved IP address (either IPv4 or IPv6)
     or None if not resolvable. `visited` is a set that tracks the domains we've already resolved to prevent cycles.
@@ -150,7 +150,7 @@ def resolve_cname(
         # Look up the DNS records for the address
         result = yield client.lookupAddress(address)
         if result:
-            headers: list[dns.RRHeader] = result[0]  # type: ignore
+            headers: list[dns.RRHeader] = result[0]  # type: ignore[unreachable]
             # Iterate through the DNS records to find CNAME or A/AAAA record
             for rr in headers:
                 if isinstance(rr.payload, dns.Record_CNAME):
@@ -183,7 +183,7 @@ def resolve_cname(
 
 
 @inlineCallbacks
-def resolve_allowed(address: str) -> Generator[Deferred, None, str | None]:
+def resolve_allowed(address: str) -> Generator[Deferred[Any], None, str | None]:
     """
     Resolve an IP or DNS name once, validate the resolved IP against the
     blocklist, and return that exact IP (or None if unresolvable or blocked).
@@ -207,7 +207,7 @@ def resolve_allowed(address: str) -> Generator[Deferred, None, str | None]:
         if result is None:
             return None
         else:
-            resolved_ip = result  # type: ignore
+            resolved_ip = result  # type: ignore[unreachable]
 
     # At this point, resolved_ip should always be a valid string (IPv4 or IPv6)
     try:
@@ -222,7 +222,7 @@ def resolve_allowed(address: str) -> Generator[Deferred, None, str | None]:
 
 
 @inlineCallbacks
-def communication_allowed(address: str) -> Generator[Deferred, None, bool]:
+def communication_allowed(address: str) -> Generator[Deferred[Any], None, bool]:
     """
     Return True if communication to this address is allowed, False if blocked (for both IPs and DNS names).
     """

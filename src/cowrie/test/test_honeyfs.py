@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from cowrie.core import honeyfs
@@ -19,23 +20,34 @@ from cowrie.core import honeyfs
 ENV_CONTENTS = "COWRIE_HONEYPOT_CONTENTS_PATH"
 
 
-def _file_entry(name: str, contents: bytes | list) -> list:
+def _file_entry(name: str, contents: bytes | list[Any]) -> list[Any]:
     """Build a T_FILE pickle entry: [name, T_FILE, uid, gid, size, mode, ctime,
     contents, target, realfile]."""
-    return [name, honeyfs.T_FILE, 0, 0, len(contents) if isinstance(contents, bytes) else 0, 0o644, 0, contents, None, None]
+    return [
+        name,
+        honeyfs.T_FILE,
+        0,
+        0,
+        len(contents) if isinstance(contents, bytes) else 0,
+        0o644,
+        0,
+        contents,
+        None,
+        None,
+    ]
 
 
-def _dir_entry(name: str, children: list) -> list:
+def _dir_entry(name: str, children: list[Any]) -> list[Any]:
     """Build a T_DIR entry."""
     return [name, honeyfs.T_DIR, 0, 0, 0, 0o755, 0, children, None, None]
 
 
-def _link_entry(name: str, target: str) -> list:
+def _link_entry(name: str, target: str) -> list[Any]:
     """Build a T_LINK entry pointing at an absolute path inside the tree."""
     return [name, honeyfs.T_LINK, 0, 0, 0, 0o777, 0, [], target, None]
 
 
-def _root(children: list) -> list:
+def _root(children: list[Any]) -> list[Any]:
     """Build the root pickle entry (a T_DIR named '/')."""
     return _dir_entry("/", children)
 
@@ -43,7 +55,7 @@ def _root(children: list) -> list:
 class ReadFileTests(unittest.TestCase):
     """read_file extracts bytes from A_CONTENTS, otherwise raises."""
 
-    def _patch_tree(self, root: list) -> None:
+    def _patch_tree(self, root: list[Any]) -> None:
         patcher = patch.object(honeyfs, "_tree", return_value=root)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -56,9 +68,7 @@ class ReadFileTests(unittest.TestCase):
         self.assertEqual(honeyfs.read_file("/etc/issue.net"), b"HELLO\n")
 
     def test_raises_when_contents_is_empty_list(self) -> None:
-        self._patch_tree(
-            _root([_dir_entry("etc", [_file_entry("issue.net", [])])])
-        )
+        self._patch_tree(_root([_dir_entry("etc", [_file_entry("issue.net", [])])]))
 
         with self.assertRaises(FileNotFoundError):
             honeyfs.read_file("/etc/issue.net")
@@ -110,9 +120,7 @@ class ReadFileTests(unittest.TestCase):
 
     def test_raises_on_broken_symlink(self) -> None:
         self._patch_tree(
-            _root(
-                [_dir_entry("etc", [_link_entry("issue.net", "/nope/issue.net")])]
-            )
+            _root([_dir_entry("etc", [_link_entry("issue.net", "/nope/issue.net")])])
         )
 
         with self.assertRaises(FileNotFoundError):
@@ -169,6 +177,24 @@ class BundledPickleContentsTests(unittest.TestCase):
         data = honeyfs.read_honeyfs_bytes("etc/issue.net")
         self.assertIsInstance(data, bytes)
 
+    def test_has_no_docker_entries(self) -> None:
+        # These exist only on a Docker host or inside a Docker image; a plain
+        # Debian server does not have them, so they would give the honeypot
+        # away.
+        tree = honeyfs.get_tree()
+        for path in (
+            "/proc/docker",
+            "/.dockerenv",
+            "/etc/apt/apt.conf.d/docker-autoremove-suggests",
+            "/etc/apt/apt.conf.d/docker-clean",
+            "/etc/apt/apt.conf.d/docker-gzip-indexes",
+            "/etc/apt/apt.conf.d/docker-no-languages",
+            "/etc/dpkg/dpkg.cfg.d/docker-apt-speedup",
+        ):
+            with self.subTest(path=path):
+                self.assertIsNone(honeyfs._find(tree, path))
+        self.assertIsNotNone(honeyfs._find(tree, "/proc/version"))
+
 
 class ReadHoneyfsBytesTests(unittest.TestCase):
     """read_honeyfs_bytes cascades operator override to pickle extraction."""
@@ -188,7 +214,7 @@ class ReadHoneyfsBytesTests(unittest.TestCase):
     def _set_contents_path(self, path: str) -> None:
         os.environ[ENV_CONTENTS] = path
 
-    def _patch_tree(self, root: list) -> None:
+    def _patch_tree(self, root: list[Any]) -> None:
         patcher = patch.object(honeyfs, "_tree", return_value=root)
         patcher.start()
         self.addCleanup(patcher.stop)

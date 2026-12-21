@@ -11,7 +11,6 @@ import time
 from typing import Any
 from urllib import parse
 
-import treq
 from twisted.internet import defer, error, reactor
 from twisted.internet.defer import CancelledError, inlineCallbacks
 from twisted.internet.protocol import ClientCreator, Protocol
@@ -23,12 +22,16 @@ from twisted.web.iweb import UNKNOWN_LENGTH
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
 from cowrie.core.download import (
+    NOT_ALLOWED,
+    RATE_LIMITED,
     BlockedAddress,
     UnreachableAddress,
     capture_download,
+    collect_body,
     fetch,
     outbound_rate_limiter,
     report_download_failure,
+    report_download_refused,
 )
 from cowrie.core.network import (
     DownloadLimitExceeded,
@@ -109,6 +112,7 @@ class Command_wget(HoneyPotCommand):
     currentlength: int = 0  # partial size during download
     totallength: int = 0  # total length
     proglen: int = 0
+    stalled: bool = False  # the artifact ended the transfer before it finished
     wget_version: str = (
         "1.25.0"  # GNU wget version used in --help and User-Agent header
     )
@@ -260,11 +264,12 @@ class Command_wget(HoneyPotCommand):
                 "wget: rate limit exceeded for host: {host}. Simulating connection timeout",
                 host=self.host,
             )
+            report_download_refused(self, url, RATE_LIMITED)
 
             # Simulate connection timeout
-            self.errorWrite(f"Connecting to {self.host}:{self.port}... ")
-            self.errorWrite("failed: Connection timed out.\n")
-            self.errorWrite("Retrying.\n\n")
+            self.report(f"Connecting to {self.host}:{self.port}... ")
+            self.report("failed: Connection timed out.\n")
+            self.report("Retrying.\n\n")
 
             self.exit(1)
             return
@@ -272,13 +277,14 @@ class Command_wget(HoneyPotCommand):
         allowed = yield communication_allowed(self.host)
         if not allowed:
             self._log.info("Attempt to access blocked network address")
+            report_download_refused(self, url, NOT_ALLOWED)
             if not self.quiet:
                 tm = time.strftime("%Y-%m-%d %H:%M:%S")
                 self.errorWrite(f"--{tm}--  {url}\n")
                 self.errorWrite(
                     f"Resolving {self.host} ({self.host})... failed: Temporary failure in name resolution.\n"
                 )
-            self.errorWrite(f"wget: unable to resolve host address ‘{self.host}’\n")
+            self.report(f"wget: unable to resolve host address ‘{self.host}’\n")
             self.exit(1)
             return None
 
@@ -301,6 +307,7 @@ class Command_wget(HoneyPotCommand):
                 return
 
         self.artifact = Artifact("wget-download")
+        self.artifact.on_abort = self.abort_transfer
 
         if not self.quiet:
             tm = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -328,6 +335,19 @@ class Command_wget(HoneyPotCommand):
         except Exception:
             self.error(failure.Failure())
             return
+
+    def abort_transfer(self) -> None:
+        """Stop a transfer the artifact ended: no data for a while, or
+        shutdown. error() reports it as a timeout."""
+        self.stalled = True
+        ftp_client = getattr(self, "ftp_client", None)
+        if ftp_client is not None and ftp_client.transport is not None:
+            # Closing the control connection fails the pending retrieve
+            # through FTPClient, which keeps its own reference to it.
+            ftp_client.transport.abortConnection()
+        elif getattr(self, "deferred", None) is not None:
+            # Cancelling reaches the body read the download is waiting on.
+            self.deferred.cancel()
 
     def httpDownload(self, url: str) -> Any:
         """
@@ -547,7 +567,7 @@ class Command_wget(HoneyPotCommand):
             abort_body(response)
             return None
 
-        deferred = treq.collect(response, self.collect)
+        deferred = collect_body(response, self.collect)
         deferred.addCallback(self.collectioncomplete)
         return deferred
 
@@ -653,6 +673,11 @@ class Command_wget(HoneyPotCommand):
         )
         self.exit()
 
+    def report(self, text: str) -> None:
+        """Write what wget says about a failed transfer; -q silences it."""
+        if not self.quiet:
+            self.errorWrite(text)
+
     def error(self, response):
         """
         handle errors
@@ -664,29 +689,29 @@ class Command_wget(HoneyPotCommand):
         self.exit_code = 1
         report_download_failure(self, self.url.decode())
 
+        if self.stalled or response.check(CancelledError) is not None:
+            self.report("failed: Operation timed out.\n")
+            self.exit()
+            return
+
         if response.check(BlockedAddress) is not None:
             # A redirect reached a host the honeypot must not contact.
-            self.errorWrite(
+            self.report(
                 f"wget: unable to resolve host address ‘{response.value.host}’\n"
             )
             self.exit()
             return
 
         if response.check(UnreachableAddress) is not None:
-            self.errorWrite("failed: Network is unreachable.\n")
+            self.report("failed: Network is unreachable.\n")
             self.exit()
             return
 
         if response.check(error.DNSLookupError) is not None:
-            self.errorWrite(
+            self.report(
                 f"Resolving no.such ({self.host})... failed: Temporary failure in name resolution.\n"
             )
-            self.errorWrite(f"wget: unable to resolve host address ‘{self.host}’\n")
-            self.exit()
-            return
-
-        if response.check(CancelledError) is not None:
-            self.errorWrite("failed: Operation timed out.\n")
+            self.report(f"wget: unable to resolve host address ‘{self.host}’\n")
             self.exit()
             return
 
@@ -695,27 +720,27 @@ class Command_wget(HoneyPotCommand):
             value = getattr(response, "value", None)
             if value and getattr(value, "args", None):
                 details = value.args[0]
-            self.errorWrite(f"wget: FTP error: {details}\n")
+            self.report(f"wget: FTP error: {details}\n")
             self.exit()
             return
 
         if response.check(error.ConnectingCancelledError) is not None:
-            self.errorWrite("cancel failed: Operation timed out.\n")
+            self.report("cancel failed: Operation timed out.\n")
             self.exit()
             return
 
         if response.check(error.ConnectionDone) is not None:
-            self.errorWrite("No data received.\n")
+            self.report("No data received.\n")
             self.exit()
             return
 
         if response.check(error.TCPTimedOutError) is not None:
-            self.errorWrite("failed: Connection timed out.\n")
+            self.report("failed: Connection timed out.\n")
             self.exit()
             return
 
         self._log.failure("Unhandled wget error", failure=response)
-        self.errorWrite("\n")
+        self.report("\n")
         self.exit()
 
 

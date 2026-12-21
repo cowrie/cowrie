@@ -24,6 +24,13 @@ PHIL_PROMPT = b"phil@unitTest:/root$ "
 # Login shell changes to user's home (/home/phil exists in test fs)
 PHIL_HOME_PROMPT = b"phil@unitTest:~$ "
 
+# su sets the target user's supplementary groups (initgroups), so id lists
+# phil's memberships from /etc/group after the primary group.
+PHIL_ID = (
+    b"uid=1000(phil) gid=1000(phil) groups=1000(phil),24(cdrom),25(floppy),"
+    b"29(audio),30(dip),44(video),46(plugdev)\n"
+)
+
 
 class FakeNonRootAvatar(FakeAvatar):
     """A non-root avatar for testing password prompts."""
@@ -37,7 +44,9 @@ class FakeNonRootAvatar(FakeAvatar):
         self.environ["LOGNAME"] = self.username
         self.environ["USER"] = self.username
         self.environ["HOME"] = self.home
-        self.environ["PATH"] = "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games"
+        self.environ["PATH"] = (
+            "/usr/local/bin:/usr/bin:/bin:/usr/local/games:/usr/games"
+        )
 
 
 class SuCommandTests(unittest.TestCase):
@@ -86,7 +95,7 @@ class SuCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"su -c id phil\n")
         self.assertEqual(
             self.tr.value(),
-            b"uid=1000(phil) gid=1000(phil) groups=1000(phil)\n" + ROOT_PROMPT,
+            PHIL_ID + ROOT_PROMPT,
         )
 
     def test_su_nonexistent_user(self) -> None:
@@ -117,7 +126,7 @@ class SuCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"id\n")
         self.assertEqual(
             self.tr.value(),
-            b"uid=1000(phil) gid=1000(phil) groups=1000(phil)\n" + PHIL_PROMPT,
+            PHIL_ID + PHIL_PROMPT,
         )
 
     def test_su_login_shell(self) -> None:
@@ -224,6 +233,14 @@ class SuEnvironmentTests(unittest.TestCase):
 
         self.proto.lineReceived(b"echo $HOME\n")
         self.assertIn(b"/home/phil", self.tr.value())
+
+    def test_su_login_shell_sets_pwd(self) -> None:
+        """su - starts in the home directory, with PWD set and no OLDPWD."""
+        self.proto.lineReceived(b"su - phil\n")
+        self.tr.clear()
+
+        self.proto.lineReceived(b'echo "[$PWD][$OLDPWD]"\n')
+        self.assertEqual(self.tr.value(), b"[/home/phil][]\n" + PHIL_HOME_PROMPT)
 
     def test_su_login_shell_sets_user(self) -> None:
         """Test su - sets USER and LOGNAME."""

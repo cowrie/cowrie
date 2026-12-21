@@ -12,7 +12,7 @@ Telnet Transport and Authentication for the Honeypot
 from __future__ import annotations
 
 import struct
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from twisted.conch.telnet import (
     ECHO,
@@ -22,6 +22,7 @@ from twisted.conch.telnet import (
     AuthenticatingTelnetProtocol,
     ITelnetProtocol,
 )
+from twisted.internet import defer
 from twisted.internet.protocol import connectionDone
 from twisted.logger import Logger
 
@@ -62,6 +63,7 @@ class HoneyPotTelnetAuthProtocol(AuthenticatingTelnetProtocol):
     """
 
     _log = Logger()
+    transport: Any
 
     loginPrompt = b"login: "
     passwordPrompt = b"Password: "
@@ -265,6 +267,52 @@ class HoneyPotTelnetAuthProtocol(AuthenticatingTelnetProtocol):
                     extracted_user = self._extract_cve_2026_24061_user(value)
                     if extracted_user:
                         self.cve_2026_24061_user = extracted_user
+                        self._login_without_password(extracted_user)
+
+    def _login_without_password(self, user: str) -> None:
+        """
+        Log in at once, as the vulnerable telnetd does.
+
+        That telnetd starts login(1) with "-f <user>", and login takes the
+        user as already authenticated: nobody is asked for a password and
+        none is checked, so the user database has no say here. The next line
+        the client sends is a command for the shell.
+
+        If the session cannot be started, the bypass stays armed for the
+        password prompt as before.
+        """
+        if self.state not in ("User", "Password"):
+            return
+        events = cast("CowrieTelnetTransport", self.transport).events
+
+        def logged_in(ial: Any) -> None:
+            self._cbLogin(ial)
+            self.cve_2026_24061_user = None
+            if events:
+                events.dispatch(
+                    "cowrie.telnet.exploit_success",
+                    "CVE-2026-24061 exploit successful: logging in as %(username)s",
+                    cve="CVE-2026-24061",
+                    username=user,
+                    original_username="",
+                    attempted_command="",
+                )
+
+        self.src_ip = self.transport.getPeer().host
+        d = defer.maybeDeferred(
+            self.portal.realm.requestAvatar,
+            user.encode(),
+            self.src_ip,
+            ITelnetProtocol,
+        )
+        d.addCallback(logged_in)
+        d.addErrback(
+            lambda f: self._log.info(
+                "CVE-2026-24061: no session for {user}: {error}",
+                user=user,
+                error=f.getErrorMessage(),
+            )
+        )
 
     def _extract_cve_2026_24061_user(self, value: str) -> str | None:
         """

@@ -10,6 +10,7 @@ Output plugin for HPFeeds
 from __future__ import annotations
 
 import json
+from typing import Any
 
 from hpfeeds.twisted import ClientSessionService
 from twisted.internet import endpoints, reactor, ssl
@@ -32,6 +33,7 @@ class Output(cowrie.core.output.Output):
         if CowrieConfig.has_option("output_hpfeeds3", "channel"):
             self.channel = CowrieConfig.get("output_hpfeeds3", "channel")
 
+        endpoint: Any
         if CowrieConfig.has_option("output_hpfeeds3", "endpoint"):
             endpoint = CowrieConfig.get("output_hpfeeds3", "endpoint")
         else:
@@ -39,7 +41,7 @@ class Output(cowrie.core.output.Output):
             port = CowrieConfig.getint("output_hpfeeds3", "port")
 
             if CowrieConfig.has_option("output_hpfeeds3", "tlscert"):
-                with open(CowrieConfig.get("output_hpfeeds3", "tlscert")) as fp:
+                with open(CowrieConfig.get("output_hpfeeds3", "tlscert"), "rb") as fp:
                     authority = ssl.Certificate.loadPEM(fp.read())
                 options = ssl.optionsForClientTLS(server, authority)
                 endpoint = endpoints.SSL4ClientEndpoint(reactor, server, port, options)

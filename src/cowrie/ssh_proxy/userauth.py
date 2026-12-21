@@ -4,7 +4,12 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
+# ABOUTME: Logs the attacker in to the SSH proxy and records the password they
+# ABOUTME: tried, then starts the proxy's own login to the backend.
+
 from __future__ import annotations
+
+from typing import Any
 
 from twisted.conch.ssh.common import getNS
 
@@ -13,6 +18,8 @@ from cowrie.ssh import userauth
 
 # object is added for Python 2.7 compatibility (#1198) - as is super with args
 class ProxySSHAuthServer(userauth.HoneyPotSSHUserAuthServer):
+    transport: Any
+
     def __init__(self):
         super().__init__()
         self.triedPassword = None
@@ -32,6 +39,8 @@ class ProxySSHAuthServer(userauth.HoneyPotSSHUserAuthServer):
         """
         self.transport.sendPacket(52, b"")
         self.transport.frontendAuthenticated = True
+        # send backend packets that were waiting for the attacker to log in
+        self.transport.to_frontend.release()
 
         # TODO store this somewhere else, and do not call from here
         if self.transport.sshParse.client:

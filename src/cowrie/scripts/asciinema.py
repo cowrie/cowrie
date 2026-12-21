@@ -9,6 +9,7 @@ import json
 import os
 import struct
 import sys
+from typing import Any
 
 OP_OPEN, OP_CLOSE, OP_WRITE, OP_EXEC = 1, 2, 3, 4
 TYPE_INPUT, TYPE_OUTPUT, TYPE_INTERACT = 1, 2, 3
@@ -19,7 +20,7 @@ COLOR_RESET = "\033[0m"
 
 
 def playlog(fd, settings):
-    thelog = {}
+    thelog: dict[str, Any] = {}
     thelog["version"] = 1
     thelog["width"] = 80
     thelog["height"] = 24
@@ -30,12 +31,13 @@ def playlog(fd, settings):
     theenv["TERM"] = "xterm256-color"
     theenv["SHELL"] = "/bin/bash"
     thelog["env"] = theenv
-    stdout = []
+    stdout: list[Any] = []
     thelog["stdout"] = stdout
 
     ssize = struct.calcsize("<iLiiLL")
 
-    currtty, prevtime, prefdir = 0, 0, 0
+    currtty, prefdir = 0, 0
+    prevtime: float = 0.0
     sleeptime = 0.0
 
     color = None

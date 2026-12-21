@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+from twisted.conch.ssh.session import SSHSessionProcessProtocol
 from twisted.internet import defer
 
 from cowrie.core.config import CowrieConfig
@@ -21,8 +23,10 @@ os.environ["COWRIE_SHELL_FILESYSTEM"] = "src/cowrie/data/fs.pickle"
 
 from cowrie.llm import llm as llm_module
 from cowrie.llm import protocol as llm_protocol
+from cowrie.llm import session as llm_session
 from cowrie.ssh.transport import HoneyPotSSHTransport
 from cowrie.test.configoverride import override_option
+from cowrie.test.test_stderr_channel import FakeChannel
 
 
 def _avatar() -> MagicMock:
@@ -58,6 +62,14 @@ class ExecCommandDecodeTests(unittest.TestCase):
         proto = llm_protocol.HoneyPotExecProtocol(_avatar(), b"id\xff")
 
         self.assertEqual(proto.execcmd, "id�")
+
+    def test_exec_stdin_is_not_kept_on_the_protocol(self) -> None:
+        """Nothing reads raw exec stdin here. Keeping it, one byte per
+        keystroke, cost time quadratic in the size of an upload."""
+        proto = llm_protocol.HoneyPotExecProtocol(_avatar(), b"cat")
+        for byte in b"uploaded data":
+            proto.keystrokeReceived(bytes([byte]), None)
+        self.assertEqual(getattr(proto, "input_data", b""), b"")
 
     def test_non_utf8_interactive_line(self) -> None:
         """A typed line need not be valid UTF-8."""
@@ -302,3 +314,39 @@ class RateLimitTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExecLineEndingTests(unittest.TestCase):
+    """An LLM exec answer ends its lines as a real server's would: \\r\\n
+    when the client asked for a pty, bare \\n without one."""
+
+    def run_exec(self, pty: bool) -> bytes:
+        for option in ("internet_facing_ip", "internet_facing_ipv6"):
+            override_option(self, "honeypot", option, "192.0.2.1")
+        channel = FakeChannel()
+        avatar = SimpleNamespace(
+            server=SimpleNamespace(hostname="svr04"),
+            username="root",
+            conn=channel.conn,
+        )
+        session = llm_session.SSHSessionForCowrieUser(avatar)
+        if pty:
+            session.getPty(b"xterm", (25, 80, 0, 0), b"")
+        client = MagicMock()
+        client.get_response.return_value = defer.succeed("a\nb")
+        with (
+            patch.object(
+                llm_protocol,
+                "llm_rate_limiter",
+                return_value=RateLimiter(max_requests=5),
+            ),
+            patch.object(llm_protocol, "get_shared_client", return_value=client),
+        ):
+            session.execCommand(SSHSessionProcessProtocol(channel), b"id")
+        return bytes(channel.stdout)
+
+    def test_without_pty(self) -> None:
+        self.assertEqual(self.run_exec(pty=False), b"a\nb\n")
+
+    def test_with_pty(self) -> None:
+        self.assertEqual(self.run_exec(pty=True), b"a\r\nb\r\n")

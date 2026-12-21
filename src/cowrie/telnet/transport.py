@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch.telnet import AlreadyNegotiating, TelnetTransport
 from twisted.internet.protocol import connectionDone
@@ -52,6 +52,7 @@ class CowrieTelnetTransport(TelnetTransport, TimeoutMixin):
     """
 
     _log = Logger()
+    transport: Any
 
     # The session's event emitter, bound in connectionMade (or, under the
     # PROXY protocol, on the first dataReceived) when the running application
@@ -133,6 +134,11 @@ class CowrieTelnetTransport(TelnetTransport, TimeoutMixin):
         """
         if self._in_login_phase():
             data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        else:
+            # Input after the login starts the idle timeout anew, so that it
+            # ends idle connections and not a session that is at work. Before
+            # the login the authentication timeout stays a fixed limit.
+            self.resetTimeout()
         TelnetTransport.applicationDataReceived(self, data)
 
     def dataReceived(self, data: bytes) -> None:
@@ -195,8 +201,9 @@ class CowrieTelnetTransport(TelnetTransport, TimeoutMixin):
 
     def timeoutConnection(self) -> None:
         """
-        Make sure all sessions time out eventually.
-        Timeout is reset when authentication succeeds.
+        Make sure all sessions time out eventually: before the login after
+        authentication_timeout, after it once no input has arrived for
+        idle_timeout.
         """
         self._log.info("Timeout reached in CowrieTelnetTransport")
         if self.transport:

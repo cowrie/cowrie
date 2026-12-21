@@ -14,14 +14,13 @@ import json
 from io import BytesIO
 from typing import Any
 
-from twisted.internet import reactor, ssl
+from twisted.internet import reactor
 from twisted.logger import Logger
 from twisted.web import client, http_headers
 from twisted.web.client import FileBodyProducer
-from twisted.web.iweb import IPolicyForHTTPS
-from zope.interface import implementer
 
 import cowrie.core.output
+from cowrie.core import https
 from cowrie.core.config import CowrieConfig
 
 
@@ -45,18 +44,15 @@ class Output(cowrie.core.output.Output):
             "output_splunk", "sourcetype", fallback="cowrie"
         )
         self.host = CowrieConfig.get("output_splunk", "host", fallback=None)
-        contextFactory = WhitelistContextFactory()
-        self.agent = client.Agent(reactor, contextFactory)
+        verify_cert = CowrieConfig.getboolean(
+            "output_splunk", "verify_cert", fallback=True
+        )
+        self.agent = client.Agent(reactor, https.policy(verify_cert))
 
     def stop(self) -> None:
         pass
 
     def write(self, event):
-        for i in list(event):
-            # Remove twisted 15 legacy keys
-            if i.startswith("log_"):
-                del event[i]
-
         splunkentry = {}
         if self.index:
             splunkentry["index"] = self.index
@@ -69,7 +65,7 @@ class Output(cowrie.core.output.Output):
         else:
             splunkentry["host"] = event["sensor"]
         splunkentry["event"] = event
-        self.postentry(splunkentry)
+        self.send_limited(lambda: self.postentry(splunkentry))
 
     def postentry(self, entry):
         """
@@ -97,7 +93,12 @@ class Output(cowrie.core.output.Output):
 
         def cbResponse(response):
             if response.code == 200:
-                return
+                # Read the body even though nothing uses it: until it is read
+                # the connection stays open, and the send is not done. A body
+                # without a Content-Length arrives as a partial download.
+                d = client.readBody(response)
+                d.addErrback(lambda failure: failure.trap(client.PartialDownloadError))
+                return d
             else:
                 self._log.info(
                     "SplunkHEC response: {code} {phrase}",
@@ -119,9 +120,3 @@ class Output(cowrie.core.output.Output):
         d.addCallback(cbResponse)
         d.addErrback(cbError)
         return d
-
-
-@implementer(IPolicyForHTTPS)
-class WhitelistContextFactory:
-    def creatorForNetloc(self, hostname, port):
-        return ssl.CertificateOptions(verify=False)

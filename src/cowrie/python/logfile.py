@@ -111,7 +111,7 @@ def levelPredicate() -> LogLevelFilterPredicate:
     return predicate
 
 
-def _observer(outFile: Any) -> Callable[[dict], None]:
+def _observer(outFile: Any) -> Callable[[dict[str, Any]], None]:
     """
     The rendering pipeline shared by the file and stdout loggers:
     stamp the legacy connection prefix, filter by configured level,
@@ -128,7 +128,7 @@ def _observer(outFile: Any) -> Callable[[dict], None]:
         [levelPredicate()],
     )
 
-    def annotated(event: dict) -> None:
+    def annotated(event: dict[str, Any]) -> None:
         # twisted.logger does not read the reactor's ILogContext, so a
         # Logger line emitted inside a connection's context would render
         # under its namespace instead of the [HoneyPotSSHTransport,3,ip]
@@ -149,7 +149,7 @@ def _observer(outFile: Any) -> Callable[[dict], None]:
     return annotated
 
 
-def logger() -> Callable[[dict], None]:
+def logger() -> Callable[[dict[str, Any]], None]:
     """
     Custom logger that can log in a defined timezone and with custom
     roll over properties
@@ -168,7 +168,7 @@ def logger() -> Callable[[dict], None]:
     return _observer(cowrielog)
 
 
-def stdoutLogger() -> Callable[[dict], None]:
+def stdoutLogger() -> Callable[[dict[str, Any]], None]:
     """
     The same filtered, session-prefixed rendering as ``logger()``, to
     stdout: used by ``COWRIE_STDOUT=yes`` and the Docker entry point so

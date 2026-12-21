@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import unittest
 
+from cowrie.commands.printf import MAX_OUTPUT
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
@@ -85,10 +86,21 @@ class PrintfTests(unittest.TestCase):
             b"0x1.8p+0|0x0p+0|0X1.4P+3\n",
         )
 
+    def test_hex_float_of_an_overflowed_argument(self) -> None:
+        self.assertEqual(self.run_line(b"printf '%a|%A' 1e400 -1e400"), b"inf|-INF")
+
     def test_format_escapes(self) -> None:
         self.assertEqual(
             self.run_line(b"printf '\\x41\\101\\u00e9\\q\\n'"),
             "AAé\\q\n".encode(),
+        )
+
+    def test_code_points_past_the_unicode_range(self) -> None:
+        # bash keeps encoding past U+10FFFF, in up to six bytes, and prints
+        # nothing from 0x80000000 up.
+        self.assertEqual(
+            self.run_line(rb"printf '\U00110000|\U7FFFFFFF|\UFFFFFFFF|'"),
+            b"\xf4\x90\x80\x80|\xfd\xbf\xbf\xbf\xbf\xbf||",
         )
 
     def test_backslash_c_in_format_is_literal(self) -> None:
@@ -121,6 +133,56 @@ class PrintfTests(unittest.TestCase):
             self.run_line(b"printf 'abc%'; echo rc=$?"),
             b"-bash: printf: `%': missing format character\nabcrc=1\n",
         )
+
+    def test_star_width_beyond_cap_stops_output(self) -> None:
+        """bash reports a * width past the C int range with this message;
+        the honeypot's range is MAX_OUTPUT, so the field is never built."""
+        self.assertEqual(
+            self.run_line(b"printf '%*d|%s' 700000000 1 x; echo rc=$?"),
+            b"-bash: printf: 700000000: Numerical result out of range\nrc=1\n",
+        )
+
+    def test_negative_star_width_beyond_cap_stops_output(self) -> None:
+        self.assertEqual(
+            self.run_line(b"printf '%*d|' -700000000 1; echo rc=$?"),
+            b"-bash: printf: -700000000: Numerical result out of range\nrc=1\n",
+        )
+
+    def test_star_precision_beyond_cap_stops_output(self) -> None:
+        self.assertEqual(
+            self.run_line(b"printf '%.*f|' 700000000 1; echo rc=$?"),
+            b"-bash: printf: 700000000: Numerical result out of range\nrc=1\n",
+        )
+
+    def test_literal_width_beyond_cap_stops_output(self) -> None:
+        """A literal width past the C int range is an EOVERFLOW from libc:
+        bash reports it and prints nothing more."""
+        self.assertEqual(
+            self.run_line(b"printf 'a%700000000d|%s' 1 x; echo rc=$?"),
+            b"-bash: printf: Value too large for defined data type\narc=1\n",
+        )
+
+    def test_literal_precision_beyond_cap_stops_output(self) -> None:
+        self.assertEqual(
+            self.run_line(b"printf '%.700000000f|' 1; echo rc=$?"),
+            b"-bash: printf: Value too large for defined data type\nrc=1\n",
+        )
+
+    def test_output_beyond_cap_stops(self) -> None:
+        """Format reuse multiplies the output; the total is bounded too."""
+        width = str(MAX_OUTPUT // 2).encode()
+        output = self.run_line(b"printf '%" + width + b"d' 1 1 1 1 1 1; echo rc=$?")
+        error = b"-bash: printf: Value too large for defined data type\n"
+        self.assertTrue(output.startswith(error), output[:100])
+        body = output[len(error) :]
+        # Two fields fit; the third takes the output past the cap and ends it.
+        self.assertEqual(len(body), 3 * (MAX_OUTPUT // 2) + len(b"rc=1\n"))
+
+    def test_width_at_cap_is_honoured(self) -> None:
+        width = str(MAX_OUTPUT).encode()
+        output = self.run_line(b"printf '%*d' " + width + b" 1; echo rc=$?")
+        self.assertEqual(len(output), MAX_OUTPUT + len(b"rc=0\n"))
+        self.assertTrue(output.endswith(b" 1rc=0\n"))
 
     def test_no_arguments_prints_usage(self) -> None:
         self.assertEqual(

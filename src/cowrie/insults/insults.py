@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 import time
 from typing import TYPE_CHECKING, Any
@@ -16,7 +15,7 @@ from twisted.logger import Logger
 from twisted.python.compat import iterbytes
 
 from cowrie.core import ttylog
-from cowrie.core.artifact import temp_download_path
+from cowrie.core.artifact import store_by_hash, temp_download_path
 from cowrie.core.config import CowrieConfig
 from cowrie.shell import protocol
 
@@ -39,6 +38,9 @@ class LoggingServerProtocol(insults.ServerProtocol):
     bytesReceivedLimit: int = CowrieConfig.getint(
         "honeypot", "download_limit_size", fallback=0
     )
+    # A pty merges stderr into stdout, as a terminal shows both. An SSH
+    # session without one sets this False and sends stderr on its own stream.
+    has_pty: bool = True
 
     def __init__(self, protocolFactory=None, *a, **kw):
         self.type: str
@@ -46,10 +48,10 @@ class LoggingServerProtocol(insults.ServerProtocol):
         self.ttylogSize: int = 0
         self.bytesSent: int = 0
         self.bytesReceived: int = 0
-        self.redirFiles: set[list[str]] = set()
         self.redirlogOpen: bool = False  # it will be set at core/protocol.py
         self.stdinlogOpen: bool = False
         self.ttylogOpen: bool = False
+        self.recorder: ttylog.LimitedRecorder | None = None
         self.terminalProtocol: Any
         self.transport: Any
         self.startTime: float
@@ -57,6 +59,10 @@ class LoggingServerProtocol(insults.ServerProtocol):
 
         insults.ServerProtocol.__init__(self, protocolFactory, *a, **kw)
 
+        # Only an exec command is logged as one: its command goes into the
+        # TTY log and its stdin into the stdin log. A shell without a pty
+        # (a subclass) reads command lines as a terminal session does, so
+        # it is logged as interactive.
         if protocolFactory is protocol.HoneyPotExecProtocol:
             self.type = "e"  # Execcmd
         else:
@@ -80,20 +86,15 @@ class LoggingServerProtocol(insults.ServerProtocol):
 
         if self.ttylogEnabled:
             self.ttylogFile = f"{self.ttylogPath}/{time.strftime('%Y%m%d-%H%M%S')}-{transportId}-{channelId}{self.type}.log"
-            ttylog.ttylog_open(self.ttylogFile, self.startTime)
-            self.ttylogOpen = True
-            self.ttylogSize = 0
+            self.ttylogStart()
 
         self.stdinlogFile = temp_download_path("stdin")
 
         if self.type == "e":
             self.stdinlogOpen = True
             # log the command into ttylog
-            if self.ttylogEnabled:
-                (_sess, cmd) = self.protocolArgs
-                ttylog.ttylog_write(
-                    self.ttylogFile, len(cmd), ttylog.TYPE_INTERACT, time.time(), cmd
-                )
+            (_sess, cmd) = self.protocolArgs
+            self.ttylogWrite(ttylog.TYPE_INTERACT, cmd)
         else:
             self.stdinlogOpen = False
 
@@ -102,18 +103,52 @@ class LoggingServerProtocol(insults.ServerProtocol):
         if self.type == "e":
             self.terminalProtocol.execcmd.encode("utf8")
 
-    def write(self, data: bytes) -> None:
-        self.bytesSent += len(data)
-        if self.ttylogEnabled and self.ttylogOpen:
-            ttylog.ttylog_write(
-                self.ttylogFile, len(data), ttylog.TYPE_OUTPUT, time.time(), data
-            )
-            self.ttylogSize += len(data)
+    def ttylogStart(self) -> None:
+        """Open the TTY log, unless its filesystem is short of space or
+        refuses the file; the session then runs unrecorded."""
+        self.recorder = ttylog.LimitedRecorder(
+            self.ttylogFile, self.ttylogPath, on_size_limit=self.ttylogSizeReached
+        )
+        self.ttylogOpen = self.recorder.start(self.startTime)
+        self.ttylogSize = 0
 
-        if self.type == "e":
-            # Exec channel: no PTY was allocated, so write raw bytes without
-            # the \n -> \r\n translation that insults.ServerProtocol.write()
-            # performs (which is only appropriate for PTY sessions).
+    def ttylogWrite(self, direction: int, data: bytes) -> int:
+        """Record ``data`` in the TTY log and return how many bytes went in.
+        Recording stops for the rest of the session at ttylog_limit_size,
+        which also ends the session, when the disk refuses a write, or when
+        free space drops below ttylog_min_free."""
+        if self.recorder is None:
+            return 0
+        return self.recorder.write(direction, data)
+
+    def ttylogSizeReached(self) -> None:
+        """The TTY log reached ttylog_limit_size: end the session."""
+        self._log.info(
+            "TTY log size limit reached, closing session {ttylog}",
+            ttylog=self.ttylogFile,
+        )
+        self.loseConnection()
+
+    def recordOutput(self, data: bytes) -> None:
+        """Count output sent to the client and record it in the TTY log."""
+        self.bytesSent += len(data)
+        self.ttylogSize += self.ttylogWrite(ttylog.TYPE_OUTPUT, data)
+
+    def writeStderr(self, data: bytes) -> None:
+        """Send stderr output: merged into stdout on a pty, otherwise on the
+        SSH channel's stderr stream."""
+        if self.has_pty:
+            self.write(data)
+            return
+        self.recordOutput(data)
+        self.transport.errReceived(data)
+
+    def write(self, data: bytes) -> None:
+        self.recordOutput(data)
+
+        if not self.has_pty:
+            # No pty: write raw bytes without the \n -> \r\n translation that
+            # insults.ServerProtocol.write() performs, as a real pty does.
             self.transport.write(data)
         else:
             insults.ServerProtocol.write(self, data)
@@ -143,10 +178,8 @@ class LoggingServerProtocol(insults.ServerProtocol):
             self.terminalProtocol.resetTimeout()
             with open(self.stdinlogFile, "ab") as f:
                 f.write(data)
-        elif self.ttylogEnabled and self.ttylogOpen:
-            ttylog.ttylog_write(
-                self.ttylogFile, len(data), ttylog.TYPE_INPUT, time.time(), data
-            )
+        else:
+            self.ttylogWrite(ttylog.TYPE_INPUT, data)
 
         # Feed the parent one byte at a time so terminalProtocol can be
         # re-checked between bytes. ServerProtocol.dataReceived loops over the
@@ -159,7 +192,12 @@ class LoggingServerProtocol(insults.ServerProtocol):
         for ch in iterbytes(data):
             if self.terminalProtocol is None:
                 break
-            insults.ServerProtocol.dataReceived(self, ch)
+            if self.has_pty:
+                insults.ServerProtocol.dataReceived(self, ch)
+            else:
+                # Without a pty the channel is a plain pipe: escape sequences
+                # are data, not keys, so every byte reaches the command as is.
+                self.terminalProtocol.keystrokeReceived(ch, None)
 
     def eofReceived(self) -> None:
         """
@@ -176,22 +214,16 @@ class LoggingServerProtocol(insults.ServerProtocol):
 
     def connectionLost(self, reason: failure.Failure = connectionDone) -> None:
         """
-        Finalize the session: hash and store any captured stdin, redirected
-        files, and the TTY log, then drop references to the terminal.
+        Finalize the session: hash and store any captured stdin and the TTY
+        log, then drop references to the terminal. Redirected output is stored
+        when the connection logs out.
         """
         if self.stdinlogOpen:
             try:
                 if os.path.exists(self.stdinlogFile):
-                    with open(self.stdinlogFile, "rb") as f:
-                        shasum = hashlib.sha256(f.read()).hexdigest()
-                    shasumfile = os.path.join(self.downloadPath, shasum)
-                    if os.path.exists(shasumfile):
-                        os.remove(self.stdinlogFile)
-                        duplicate = True
-                    else:
-                        os.rename(self.stdinlogFile, shasumfile)
-                        duplicate = False
-
+                    shasum, shasumfile, duplicate = store_by_hash(
+                        self.stdinlogFile, self.downloadPath
+                    )
                     self.events.dispatch(
                         "cowrie.session.file_download",
                         "Saved stdin contents with SHA-256 %(shasum)s to %(outfile)s",
@@ -205,71 +237,22 @@ class LoggingServerProtocol(insults.ServerProtocol):
             finally:
                 self.stdinlogOpen = False
 
-        if self.redirFiles:
-            for rp in self.redirFiles:
-                rf = rp[0]
-
-                if rp[1]:
-                    url = rp[1]
-                else:
-                    url = rf[rf.find("redir_") + len("redir_") :]
-
-                try:
-                    if not os.path.exists(rf):
-                        continue
-
-                    if os.path.getsize(rf) == 0:
-                        os.remove(rf)
-                        continue
-
-                    with open(rf, "rb") as f:
-                        shasum = hashlib.sha256(f.read()).hexdigest()
-                    shasumfile = os.path.join(self.downloadPath, shasum)
-                    if os.path.exists(shasumfile):
-                        os.remove(rf)
-                        duplicate = True
-                    else:
-                        os.rename(rf, shasumfile)
-                        duplicate = False
-                    self.events.dispatch(
-                        "cowrie.session.file_download",
-                        "Saved redir contents with SHA-256 %(shasum)s to %(outfile)s",
-                        duplicate=duplicate,
-                        outfile=shasumfile,
-                        shasum=shasum,
-                        destfile=url,
-                    )
-                except OSError:
-                    pass
-            self.redirFiles.clear()
-
-        if self.ttylogEnabled and self.ttylogOpen:
-            ttylog.ttylog_close(self.ttylogFile, time.time())
+        if self.ttylogOpen:
             self.ttylogOpen = False
-            shasum = ttylog.ttylog_inputhash(self.ttylogFile)
-            shasumfile = os.path.join(self.ttylogPath, shasum)
-
-            if os.path.exists(shasumfile):
-                duplicate = True
-                os.remove(self.ttylogFile)
-            else:
-                duplicate = False
-                os.rename(self.ttylogFile, shasumfile)
-                umask = os.umask(0)
-                os.umask(umask)
-                os.chmod(shasumfile, 0o666 & ~umask)
-
-            self.events.dispatch(
-                "cowrie.log.closed",
-                "Closing TTY Log: %(ttylog)s after %(duration_ms)d milliseconds",
-                ttylog=shasumfile,
-                size=self.ttylogSize,
-                shasum=shasum,
-                duplicate=duplicate,
-                duration_ms=round((time.time() - self.startTime) * 1000),
-            )
+            self.recorder = None
+            self.ttylogClose()
 
         insults.ServerProtocol.connectionLost(self, reason)
+
+    def ttylogClose(self) -> None:
+        """Finish the TTY log and store it under the hash of its input."""
+        ttylog.close_and_store(
+            self.ttylogFile,
+            self.ttylogPath,
+            self.events,
+            self.ttylogSize,
+            self.startTime,
+        )
 
 
 class LoggingTelnetServerProtocol(LoggingServerProtocol):

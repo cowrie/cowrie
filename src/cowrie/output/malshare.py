@@ -10,6 +10,7 @@ More info https://malshare.com/doc.php
 from __future__ import annotations
 
 import os
+from typing import Any
 from urllib.parse import urlparse
 
 import treq
@@ -70,9 +71,10 @@ class Output(cowrie.core.output.Output):
         ).encode()
         try:
             with open(artifact, "rb") as upload:
+                files: Any = {"upload": (fileName, upload)}
                 response = yield treq.post(
                     url=url,
-                    files={"upload": (fileName, upload)},
+                    files=files,
                     timeout=HTTP_TIMEOUT,
                     allow_redirects=False,
                 )

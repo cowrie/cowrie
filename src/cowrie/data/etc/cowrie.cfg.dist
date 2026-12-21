@@ -79,12 +79,41 @@ etc_path = etc
 txtcmds_path = txtcmds
 
 
+# CPU time (in seconds) one connection may use running shell commands before
+# it is disconnected. Commands run one at a time for all sessions, so CPU time
+# one connection uses is time the others wait. The allowance refills at a
+# tenth of a second per second, so only a connection that keeps the CPU busy
+# reaches the limit; time spent waiting, in 'sleep' or for input, is free.
+# A value of 0 means no limit.
+#
+# (default: 30)
+#session_cpu_limit = 30
+
+
+# Text (in characters) one connection may produce by shell expansion before
+# it is disconnected: the values of variables and the output of command
+# substitutions, added up over the whole connection. Without a limit a
+# variable assigned from itself (x=$x$x) doubles with every statement and
+# exhausts the memory of the host. Text the client types is not counted.
+# A value of 0 means no limit.
+#
+# (default: 1048576)
+#session_expansion_limit = 1048576
+
+
 # Maximum file size (in bytes) for downloaded files to be stored in 'download_path'.
 # A value of 0 means no limit. If the file size is known to be too big from the start,
 # the file will not be stored on disk at all.
 #
 # (default: 0)
 #download_limit_size = 10485760
+
+# Seconds a download may go without receiving data before it is stopped and
+# reported as failed. Whatever arrived is still stored in 'download_path'.
+# A value of 0 means no limit.
+#
+# (default: 60)
+#download_idle_timeout = 60
 
 # TTY logging will log a transcript of the complete terminal interaction in UML
 # compatible format.
@@ -95,10 +124,32 @@ ttylog = true
 # (default: ttylog_path = %(state_path)s/tty)
 ttylog_path = ${honeypot:state_path}/tty
 
+# Maximum size (in bytes) of one session's TTY log. A session of the emulated
+# shell that fills it is disconnected, since a session producing this much
+# terminal traffic is flooding rather than being observed. In the proxies the
+# log stops growing there and the session goes on. A value of 0 means no
+# limit.
+# (default: 10485760)
+#ttylog_limit_size = 10485760
+
+# Free space (in bytes) to keep on the filesystem holding ttylog_path. When
+# less is free, new sessions run without a TTY log and running ones stop
+# recording, so attackers cannot fill the disk through the logs. The space is
+# checked when a log opens and every MiB it grows. A value of 0 disables the
+# check.
+# (default: 0)
+#ttylog_min_free = 0
+
 # Idle timeout determines when logged in sessions are
 # terminated for being idle. In seconds.
 # (default: 180)
 idle_timeout = 180
+
+# Interactive timeout determines when an SSH connection of a logged in
+# client is closed because none of its channels has seen traffic. It also
+# ends connections that never open a shell. In seconds.
+# (default: 300)
+#interactive_timeout = 300
 
 # Authentication Timeout
 # The server disconnects after this time if the user has not successfully logged in.
@@ -213,7 +264,9 @@ timezone = UTC
 
 # Class that implements the checklogin() method.
 #
-# Class must be defined in cowrie/core/auth.py
+# A plain name refers to a class defined in cowrie/core/auth.py.
+# A dotted name such as 'mymodule.MyAuth' imports the class from any
+# module on the Python path.
 # Default is the 'UserDB' class which uses the password database.
 #
 # Alternatively the 'AuthRandom' class can be used, which will let
@@ -640,17 +693,21 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 
 # Maximum size (in bytes) of shell input parsed in one go: a command line, a
 # script file run with sh/bash/./file, or input piped into a shell. Parse cost
-# grows superlinearly with input size, so without a cap a large downloaded
+# grows with input size, so without a cap a large downloaded
 # file run as a script (for example an HTML error page fetched from a dead
 # payload URL) can hang the process. Longer input is refused: a script file
 # with "cannot execute binary file", a command line with a syntax error.
+# The limit applies to the text the parser sees: here-document bodies
+# (cat <<EOF ... EOF) are not counted, only max_heredoc_size limits them.
 # (default: 16384)
 #max_input_size = 16384
 
-# Maximum characters kept of one here-document body (cat <<EOF ... EOF). This is
-# a memory cap only: a body never reaches the parser unexpanded (an unquoted
-# body larger than max_input_size is used literally), so lines beyond the cap
-# are dropped while the delimiter is still awaited, and the input is still
+# Maximum characters kept of the here-document bodies (cat <<EOF ... EOF) of
+# one input: a command line, a script, or the lines typed or piped into a shell
+# until they form whole commands. All bodies count together, as one line can
+# open any number of here-documents. This is a memory cap only: a body never
+# reaches the parser unexpanded (an unquoted body larger than max_input_size is
+# used literally), so lines beyond the cap are dropped, and the input is still
 # logged.
 # (default: 1048576)
 #max_heredoc_size = 1048576
@@ -665,23 +722,6 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 # command text of the attacker is sent to the API.
 # (default: false)
 #llm_fallback = false
-
-# Length in characters of shell input that triggers a garbage-collection sweep after
-# parsing. Lark's Earley parser creates cyclic intermediate structures, which
-# normal reference counting cannot promptly reclaim. Set to 0 to collect after
-# every parse, or raise this to reduce collection work for larger input. Timed-out
-# parses are always collected, regardless of this threshold.
-# (default: 512)
-#gc_collect_threshold = 512
-
-# Maximum wall-clock seconds spent parsing one shell input. This protects the
-# single-threaded reactor from small but ambiguous commands whose parse cost is
-# much larger than their byte size. Set to 0 to disable it. The limit applies
-# only on POSIX in the main thread, and yields to an existing SIGALRM handler
-# or real-time alarm.
-# (default: 10)
-#parse_timeout_seconds = 10
-
 
 # ============================================================================
 # SSH Specific Options
@@ -897,29 +937,6 @@ listen_endpoints = tcp:2223:interface=0.0.0.0
 
 
 # ============================================================================
-# Database logging Specific Options
-# ============================================================================
-
-# XMPP Logging
-# Log to an xmpp server.
-#
-#[database_xmpp]
-#server = sensors.carnivore.it
-#user = anonymous@sensors.carnivore.it
-#password = anonymous
-#muc = dionaea.sensors.carnivore.it
-#signal_createsession = cowrie-events
-#signal_connectionlost = cowrie-events
-#signal_loginfailed = cowrie-events
-#signal_loginsucceeded = cowrie-events
-#signal_command = cowrie-events
-#signal_clientversion = cowrie-events
-#debug=true
-
-
-
-
-# ============================================================================
 # Output Plugins
 # These provide an extensible mechanism to send audit log entries to third
 # parties. The audit entries contain information on clients connecting to
@@ -927,13 +944,6 @@ listen_endpoints = tcp:2223:interface=0.0.0.0
 #
 # Output entries need to start with 'output_' and have the 'enabled' entry.
 # ============================================================================
-
-[output_xmpp]
-enabled=false
-server = conference.cowrie.local
-user = cowrie@cowrie.local
-password = cowrie
-muc = hacker_room
 
 # JSON based logging module
 #
@@ -950,11 +960,6 @@ enabled = false
 host = localhost
 port = 9200
 index = cowrie
-# type has been deprecated since ES 6.0.0
-# use _doc which is the default type. See
-# https://stackoverflow.com/a/53688626 for
-# more information
-#type = _doc
 # set pipeline = geoip to map src_ip to
 # geo location data. You can use a custom
 # pipeline but you must ensure it exists
@@ -979,8 +984,9 @@ index = cowrie
 #ssl = true
 # Path to trusted CA certs on disk
 #ca_certs = /cowrie/cowrie-git/etc/elastic_ca.crt
-# verify SSL certificates
-#verify_certs = true
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it.
+verify_cert = true
 
 # Send login attemp information to SANS DShield
 # See https://isc.sans.edu/ssh.html
@@ -997,6 +1003,9 @@ batch_size = 100
 [output_graylog]
 enabled = false
 url = http://graylog.example.com:122011/gelf
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it.
+verify_cert = true
 #
 # Local Syslog output module
 #
@@ -1101,6 +1110,10 @@ token = 6A0EA6C6-8006-4E39-FC44-C35FF6E561A8
 index = cowrie
 sourcetype = cowrie
 source = cowrie
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it and
+# read the token.
+verify_cert = true
 
 
 # Prometheus logging module
@@ -1148,6 +1161,10 @@ user = user
 passwd = passwd
 # force will upload duplicated files to cuckoo
 force = 0
+# Check the certificate of an https server. Turn this off only for a server
+# with a self-signed certificate: anyone in the path can then pose as it and
+# read the user and password.
+verify_cert = true
 
 # upload to MalShare
 # Register at https://malshare.com/register.php to get your API key
@@ -1176,6 +1193,34 @@ api_key = yourkeyhere
 anonymous = 0
 # Comma-separated list of tags to attach to each submission
 tags = cowrie,honeypot
+
+# Submit captured malware to AlienVault OTX (LevelBlue Open Threat Exchange).
+# Get your API key at https://otx.alienvault.com/api
+# Files are uploaded for static and sandbox analysis. The sample hash, the
+# download URL and the attacker's public IP are reported in one OTX pulse
+# per UTC day. Uploads and public pulses are visible to other OTX users.
+[output_otx]
+enabled = false
+api_key = yourkeyhere
+# Upload captured files for analysis
+upload = true
+# Also submit malware download URLs for analysis
+submit_url = true
+# Report indicators in one pulse per UTC day
+pulse = true
+pulse_name = Cowrie honeypot samples
+# Public pulses are visible to all OTX users. red and amber TLP force this off.
+public = true
+# white, green, amber or red
+tlp = white
+# Comma-separated list of tags to attach to each pulse
+tags = cowrie,honeypot
+# Comma-separated OTX group ids to publish the pulse to
+#group_ids =
+# Include the download URL and the attacker IP as pulse indicators
+include_url = true
+include_src_ip = true
+debug = false
 
 # Sends Cowrie event notifications to a Slack channel.
 # Warning: This will produce a _lot_ of messages unless `simplified = true` 
@@ -1240,10 +1285,10 @@ region = eu-west-1
 # this to its URL (e.g. https://s3.mydomain.com) - can otherwise be blank
 #endpoint =
 #
-# Whether or not to validate the S3 certificate. Set this to 'no' to turn this
-# off. Do not do this for real AWS. It's only needed for self-hosted S3 clone
-# where you don't yet have real certificates.
-#verify = no
+# Check the certificate of the S3 server. Turn this off only for a self-hosted
+# S3 clone with a self-signed certificate, never for real AWS: anyone in the
+# path can then pose as the server.
+verify_cert = true
 
 [output_influx]
 enabled = false
@@ -1305,6 +1350,10 @@ api_key = secret_key
 verify_cert = true
 publish_event = true
 debug = false
+# Set to true to export session events only for sessions with a file
+# transfer or a command flagged by the MISP plugin. Exported events
+# still include the full session context.
+#require_session_indicators = false
 
 # Send message using Telegram bot
 # 1. Create a bot following https://core.telegram.org/bots#6-botfather to get token.

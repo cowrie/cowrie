@@ -4,13 +4,16 @@
 
 # ABOUTME: Tests for the SSH transport's handling of untrusted client bytes.
 # ABOUTME: Covers KEXINIT name-lists with non-printable bytes, disconnect logging,
-# ABOUTME: the cap on an unterminated identification line and unexpected kex messages.
+# ABOUTME: the cap on an unterminated identification line, unexpected kex messages
+# ABOUTME: and the limit on what one compressed packet decompresses to.
 
 from __future__ import annotations
 
 import struct
 import unittest
+import zlib
 from hashlib import md5
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from twisted.conch.ssh.common import NS
@@ -18,15 +21,20 @@ from twisted.conch.ssh.factory import SSHFactory
 from twisted.conch.ssh.transport import (
     DISCONNECT_PROTOCOL_ERROR,
     MSG_DISCONNECT,
+    MSG_IGNORE,
     MSG_KEX_DH_GEX_GROUP,
     MSG_KEX_DH_GEX_INIT,
     MSG_KEX_DH_GEX_REQUEST,
     MSG_KEX_DH_GEX_REQUEST_OLD,
     MSG_SERVICE_REQUEST,
     MSG_UNIMPLEMENTED,
+    SSHCiphers,
 )
+from twisted.internet.testing import StringTransport
 
 from cowrie.ssh import transport as ssh_transport
+from cowrie.ssh.compression import MAX_DECOMPRESSED_PAYLOAD
+from cowrie.ssh_proxy.server_transport import FrontendSSHTransport
 from cowrie.test.eventcapture import capture_events, events_of
 
 
@@ -55,7 +63,7 @@ def _kexinit_payload(kex_algs: list[bytes]) -> bytes:
 class TestKexInitEscaping(unittest.TestCase):
     """A malformed KEXINIT must not crash and must not log raw control bytes."""
 
-    def _kex_event(self, packet: bytes) -> dict:
+    def _kex_event(self, packet: bytes) -> dict[str, Any]:
         t = ssh_transport.HoneyPotSSHTransport()
         t.transport = MagicMock()
         dispatched = capture_events(t)
@@ -114,6 +122,40 @@ class TestMalformedPacket(unittest.TestCase):
         assert event is not None
         self.assertEqual(event["messagenum"], MSG_SERVICE_REQUEST)
         self.assertEqual(event["datalen"], 3)
+
+
+def _plain_packet(message: bytes) -> bytes:
+    """Frame ``message`` as an unencrypted SSH binary packet (RFC 4253 6)."""
+    padding = 8 - (5 + len(message)) % 8
+    if padding < 4:
+        padding += 8
+    return (
+        struct.pack("!LB", 1 + len(message) + padding, padding)
+        + message
+        + b"\0" * padding
+    )
+
+
+class TestStopAfterDrop(unittest.TestCase):
+    """Once a packet makes the server drop the connection, the packets that
+    arrived with it in the same read must not be processed."""
+
+    def test_pipelined_packet_after_malformed_packet_is_ignored(self) -> None:
+        t = ssh_transport.HoneyPotSSHTransport()
+        t.transport = StringTransport()
+        t.buf = b""
+        t.gotVersion = True
+        t.currentEncryptions = SSHCiphers(b"none", b"none", b"none", b"none")
+        t.currentEncryptions.setKeys(b"", b"", b"", b"", b"", b"")
+        dispatched = capture_events(t)
+        truncated = bytes((MSG_SERVICE_REQUEST,)) + b"\x00\x00\x00"
+
+        t.dataReceived(_plain_packet(truncated) + _plain_packet(truncated))
+
+        self.assertTrue(t.transport.disconnecting)
+        self.assertEqual(
+            len(events_of(dispatched, "cowrie.client.malformed_packet")), 1
+        )
 
 
 class TestSendDisconnect(unittest.TestCase):
@@ -182,7 +224,7 @@ class TestUnexpectedKexMessage(unittest.TestCase):
         kexAlg: bytes | None = None,
         primes: dict[int, list[tuple[int, int]]] | None = None,
         negotiated: bool = True,
-    ) -> tuple[ssh_transport.HoneyPotSSHTransport, list[dict], MagicMock]:
+    ) -> tuple[ssh_transport.HoneyPotSSHTransport, list[dict[str, Any]], MagicMock]:
         t = ssh_transport.HoneyPotSSHTransport()
         t.transport = MagicMock()
         t.incomingPacketSequence = self.SEQUENCE
@@ -272,3 +314,46 @@ class TestUnexpectedKexMessage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDecompressionLimit(unittest.TestCase):
+    """A compressed packet may not decompress past MAX_DECOMPRESSED_PAYLOAD."""
+
+    def _transport(self, cls: Any = ssh_transport.HoneyPotSSHTransport) -> Any:
+        t = cls()
+        t.transport = StringTransport()
+        t.buf = b""
+        t.gotVersion = True
+        t.currentEncryptions = SSHCiphers(b"none", b"none", b"none", b"none")
+        t.currentEncryptions.setKeys(b"", b"", b"", b"", b"", b"")
+        # What Twisted's _newKeys() does once "zlib" is negotiated.
+        t.incomingCompression = zlib.decompressobj()
+        return t
+
+    @staticmethod
+    def _compressed_packet(message: bytes) -> bytes:
+        c = zlib.compressobj(9)
+        return _plain_packet(c.compress(message) + c.flush(zlib.Z_SYNC_FLUSH))
+
+    def test_packet_past_the_limit_disconnects(self) -> None:
+        t = self._transport()
+        message = bytes((MSG_IGNORE,)) + NS(b"\0" * MAX_DECOMPRESSED_PAYLOAD)
+        with patch.object(t, "dispatchMessage") as dispatch:
+            t.dataReceived(self._compressed_packet(message))
+        dispatch.assert_not_called()
+        self.assertTrue(t.transport.disconnecting)
+
+    def test_packet_within_the_limit_is_dispatched(self) -> None:
+        t = self._transport()
+        message = bytes((MSG_IGNORE,)) + NS(b"\0" * 65536)
+        with patch.object(t, "dispatchMessage") as dispatch:
+            t.dataReceived(self._compressed_packet(message))
+        dispatch.assert_called_once_with(MSG_IGNORE, message[1:])
+        self.assertFalse(t.transport.disconnecting)
+
+    def test_proxy_transport_has_the_same_limit(self) -> None:
+        t = self._transport(FrontendSSHTransport)
+        message = bytes((MSG_IGNORE,)) + NS(b"\0" * MAX_DECOMPRESSED_PAYLOAD)
+        with patch.object(t, "dispatchMessage") as dispatch:
+            t.dataReceived(self._compressed_packet(message))
+        dispatch.assert_not_called()

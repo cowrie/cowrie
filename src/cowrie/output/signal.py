@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import treq
 from twisted.logger import Logger
@@ -32,11 +33,7 @@ class Output(cowrie.core.output.Output):
         # Nothing to clean up; treq requests are fire-and-forget
         pass
 
-    def write(self, event: dict) -> None:
-        log_keys = [k for k in event if k.startswith("log_")]
-        for k in log_keys:
-            del event[k]
-
+    def write(self, event: dict[str, Any]) -> None:
         msgtxt = f"[Cowrie {event['sensor']}]\nEvent: {event['eventid']}\nSource: {event['src_ip']}\nSession: {event['session']}"
 
         if event["eventid"] == "cowrie.login.success":
@@ -61,12 +58,20 @@ class Output(cowrie.core.output.Output):
         headers: dict[bytes | str, list[bytes | str]] = {
             b"Content-Type": [b"application/json"]
         }
-        d = treq.post(
-            f"{self.api_url}/v2/send",
-            data=payload,
-            headers=headers,
-            allow_redirects=False,
-        )
-        d.addErrback(
-            lambda f: self._log.failure("Signal plugin request failed", failure=f)
-        )
+
+        def send():
+            d = treq.post(
+                f"{self.api_url}/v2/send",
+                data=payload,
+                headers=headers,
+                allow_redirects=False,
+            )
+            # Read the response: treq keeps a connection whose body was not
+            # read open, outside its pool.
+            d.addCallback(treq.content)
+            d.addErrback(
+                lambda f: self._log.failure("Signal plugin request failed", failure=f)
+            )
+            return d
+
+        self.send_limited(send)

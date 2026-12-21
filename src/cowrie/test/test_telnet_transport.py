@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import gc
 import unittest
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 from twisted.conch.telnet import (
@@ -174,8 +174,8 @@ class TestNegotiationDuringConnectionLost(unittest.TestCase):
     def setUp(self) -> None:
         self.transport = CowrieTelnetTransport()
         self.tcp = CollectingTransport()
-        self.transport.protocol = EchoOnlyProtocol()  # type: ignore[assignment]
-        self.transport.transport = self.tcp  # type: ignore[assignment]
+        self.transport.protocol = EchoOnlyProtocol()
+        self.transport.transport = self.tcp
         self.transport.startTime = 0.0
         self.transport.setTimeout = lambda *a: None  # type: ignore[method-assign]
 
@@ -195,7 +195,7 @@ class TestNegotiationDuringConnectionLost(unittest.TestCase):
     def test_connection_lost_after_pending_negotiation_is_clean(self) -> None:
         errors: list[failure.Failure] = []
 
-        def observer(event: dict) -> None:
+        def observer(event: dict[str, Any]) -> None:
             if event.get("isError"):
                 f = event.get("failure")
                 if f is not None:
@@ -257,7 +257,7 @@ class TestInvalidIACSequence(unittest.TestCase):
         self.transport.transport = self.tcp
         self.dispatched = capture_events(self.transport)
 
-    def _capture(self, run: Callable[[], None]) -> list[dict]:
+    def _capture(self, run: Callable[[], None]) -> list[dict[str, Any]]:
         run()
         return [e for e in self.dispatched if e.get("eventid") == "cowrie.telnet.error"]
 
@@ -271,7 +271,7 @@ class TestInvalidIACSequence(unittest.TestCase):
     def test_valid_data_still_delivered(self) -> None:
         # A well-formed stream must pass through untouched.
         protocol = MagicMock()
-        self.transport.protocol = protocol  # type: ignore[assignment]
+        self.transport.protocol = protocol
         errors = self._capture(lambda: self.transport.dataReceived(b"hello"))
 
         protocol.dataReceived.assert_called_once_with(b"hello")
@@ -295,7 +295,7 @@ class TestInvalidIACSequence(unittest.TestCase):
         self.transport._log = MagicMock()
         protocol = MagicMock()
         protocol.dataReceived.side_effect = ValueError("boom")
-        self.transport.protocol = protocol  # type: ignore[assignment]
+        self.transport.protocol = protocol
 
         self.transport.dataReceived(b"hello")
 
@@ -313,7 +313,7 @@ class TestOptionLoggingDeduplication(unittest.TestCase):
         self.transport._logged_options = set()
         self.dispatched = capture_events(self.transport)
 
-    def _capture(self, run: Callable[[], None]) -> list[dict]:
+    def _capture(self, run: Callable[[], None]) -> list[dict[str, Any]]:
         run()
         return [
             e for e in self.dispatched if e.get("eventid") == "cowrie.telnet.option"
@@ -359,10 +359,10 @@ class TestLoginLineEndings(unittest.TestCase):
         transport.transport = MagicMock()
         capture_events(transport)
         auth = HoneyPotTelnetAuthProtocol(MagicMock())
-        auth.transport = transport  # type: ignore[assignment]
+        auth.transport = transport
         auth.factory = MagicMock()
         auth.factory.banner = b"banner\n"
-        transport.protocol = auth  # type: ignore[assignment]
+        transport.protocol = auth
         auth.state = "User"
         lines: list[bytes] = []
 
@@ -422,7 +422,7 @@ class TestLoginLineEndings(unittest.TestCase):
         transport.transport = MagicMock()
         capture_events(transport)
         session = MagicMock()
-        transport.protocol = session  # type: ignore[assignment]
+        transport.protocol = session
 
         transport.dataReceived(b"x\r")
 

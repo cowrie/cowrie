@@ -10,7 +10,7 @@ from __future__ import annotations
 import getopt
 import os
 import posixpath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from twisted.internet import defer, reactor
 from twisted.internet.defer import inlineCallbacks
@@ -19,11 +19,17 @@ from twisted.protocols.ftp import CommandFailed, FTPClient
 
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
-from cowrie.core.download import outbound_rate_limiter
+from cowrie.core.download import (
+    NOT_ALLOWED,
+    RATE_LIMITED,
+    outbound_rate_limiter,
+    report_download_refused,
+)
 from cowrie.core.network import outbound_bind_address, resolve_allowed
 from cowrie.shell.command import HoneyPotCommand
 
 if TYPE_CHECKING:
+    from twisted.internet.interfaces import ITCPTransport
     from twisted.python.failure import Failure
 
 commands = {}
@@ -79,6 +85,8 @@ class Command_ftpget(HoneyPotCommand):
     artifactFile: Artifact
     ftp_client: FTPClient | None
     receiver: FTPFileReceiver | None = None
+    transfer: defer.Deferred[None] | None = None
+    stalled: bool = False  # the artifact ended the transfer before it finished
 
     def help(self) -> None:
         self.errorWrite(
@@ -140,6 +148,17 @@ Download a file via FTP
         if not self.local_file:
             self.local_file = self.remote_file
 
+        self.url_log = "ftp://"
+        if self.username:
+            self.url_log = f"{self.url_log}{self.username}"
+            if self.password:
+                self.url_log = f"{self.url_log}:{self.password}"
+            self.url_log = f"{self.url_log}@"
+        self.url_log = f"{self.url_log}{self.host}"
+        if self.port != 21:
+            self.url_log = f"{self.url_log}:{self.port}"
+        self.url_log = f"{self.url_log}/{self.remote_path}"
+
         # Rate-limit outbound FTP connections per host (matching wget/curl).
         if not ftpget_rate_limiter.check(self.host):
             self._log.info(
@@ -147,6 +166,7 @@ Download a file via FTP
                 "Simulating connection timeout",
                 host=self.host,
             )
+            report_download_refused(self, self.url_log, RATE_LIMITED)
             self.errorWrite(
                 f"ftpget: can't connect to remote host ({self.host}): "
                 "Connection timed out\n"
@@ -168,21 +188,12 @@ Download a file via FTP
         # and the connection differently.
         self.resolved_host = yield resolve_allowed(self.host)
         if self.resolved_host is None:
+            report_download_refused(self, self.url_log, NOT_ALLOWED)
             self.exit(1)
             return
 
-        self.url_log = "ftp://"
-        if self.username:
-            self.url_log = f"{self.url_log}{self.username}"
-            if self.password:
-                self.url_log = f"{self.url_log}:{self.password}"
-            self.url_log = f"{self.url_log}@"
-        self.url_log = f"{self.url_log}{self.host}"
-        if self.port != 21:
-            self.url_log = f"{self.url_log}:{self.port}"
-        self.url_log = f"{self.url_log}/{self.remote_path}"
-
         self.artifactFile = Artifact(self.local_file)
+        self.artifactFile.on_abort = self.abort_transfer
         self.ftp_client = None
         self.fakeoutfile = fakeoutfile
         # True from the moment the data transfer starts until one of the
@@ -191,7 +202,7 @@ Download a file via FTP
         self.transfer_running = False
 
         # Start async download
-        d = self.ftp_download_async()
+        d = self.transfer = self.ftp_download_async()
         if d:
             d.addCallback(self._download_success)
             d.addErrback(self._download_error)
@@ -374,6 +385,19 @@ Download a file via FTP
 
         self.exit()
 
+    def abort_transfer(self) -> None:
+        """Stop a transfer the artifact ended: no data for a while, or
+        shutdown. _download_error() reports it as a timeout."""
+        self.stalled = True
+        if self.ftp_client is not None and self.ftp_client.transport is not None:
+            # Closing the control connection fails the pending retrieve
+            # through FTPClient, which keeps its own reference to it.
+            cast("ITCPTransport", self.ftp_client.transport).abortConnection()
+            if self.receiver is not None and self.receiver.transport is not None:
+                cast("ITCPTransport", self.receiver.transport).abortConnection()
+        elif self.transfer is not None:
+            self.transfer.cancel()
+
     def _download_error(self, failure: Failure) -> None:
         """
         Called when download fails
@@ -391,7 +415,9 @@ Download a file via FTP
         self.exit_code = 1
         error_msg = "Connection error"
 
-        if failure.check(CommandFailed):
+        if self.stalled:
+            error_msg = "Connection timed out"
+        elif failure.check(CommandFailed) and failure.value is not None:
             # FTP command failed (auth, file not found, etc)
             error_msg = f"FTP error: {failure.value.args[0]}"
         else:

@@ -9,7 +9,7 @@ import functools
 import re
 import socket
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch import recvline
 from twisted.conch.insults import insults
@@ -61,7 +61,7 @@ PROMPT_INJECTION_GUIDANCE = (
 )
 
 
-class _LenientFormat(dict):
+class _LenientFormat(dict[str, Any]):
     """Format mapping that leaves unknown placeholders as written.
 
     The template comes from the operator's config, so a typo would otherwise
@@ -350,9 +350,6 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
 class HoneyPotExecProtocol(HoneyPotBaseProtocol):
     _log = Logger()
 
-    # input_data is static buffer for stdin received from remote client
-    input_data = b""
-
     def __init__(self, avatar, execcmd):
         """
         IMPORTANT
@@ -432,7 +429,10 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
         self.terminal.transport.processEnded(ret)
 
     def keystrokeReceived(self, keyID, modifier):
-        self.input_data += keyID
+        # Raw exec stdin is already in the stdin log. Nothing here reads it,
+        # and keeping a copy grown one byte per keystroke cost time quadratic
+        # in the size of an upload.
+        return
 
 
 class HoneyPotInteractiveProtocol(HoneyPotBaseProtocol, recvline.HistoricRecvLine):

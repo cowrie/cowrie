@@ -39,11 +39,26 @@ _console_log = Logger(namespace="cowrie.events")
 # error line.
 FAILURE_LOG_INTERVAL = 100
 
+# Most bytes the proxies keep of one typed command line for the
+# cowrie.command.input event, the default of [shell] max_input_size. The
+# line grows until the client sends Enter, so it needs a bound.
+MAX_COMMAND_INPUT = 16384
+
 
 def _sink_failure_line(message: str) -> None:
     """Default diagnostic emitter for sink failures. The message is data,
     not a format string: exception text may contain braces."""
     _log.error("{log_message}", log_message=message)
+
+
+def printable(message: str) -> str:
+    """Show each character that does not print as a Python escape (\\n,
+    \\x1b, \\u200b), so one event stays one line and attacker input cannot
+    drive the terminal of an operator reading the log."""
+    return "".join(
+        c if c.isprintable() else c.encode("unicode_escape").decode("ascii")
+        for c in message
+    )
 
 
 def _console_line(message: str, system: str = "-") -> None:
@@ -257,4 +272,4 @@ class ConsoleRenderer:
             event.get("session", "-"),
             event.get("src_ip", "-"),
         )
-        self.logmsg(message, system=system)
+        self.logmsg(printable(message), system=system)

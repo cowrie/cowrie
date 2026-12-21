@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 from twisted.internet import task
@@ -117,7 +117,7 @@ class InteractiveProcessEndTests(unittest.TestCase):
         self.proto.makeConnection(self.tr)
         self.tr.clear()
         self.ended: list[int] = []
-        self.tr.transport.processEnded = lambda reason: self.ended.append(
+        cast("Any", self.tr.transport).processEnded = lambda reason: self.ended.append(
             exit_code(reason)
         )
 
@@ -169,7 +169,9 @@ class DelayedShutdownTests(unittest.TestCase):
         proto.makeConnection(tr)
         tr.clear()
         ended: list[int] = []
-        tr.transport.processEnded = lambda reason: ended.append(exit_code(reason))
+        cast("Any", tr.transport).processEnded = lambda reason: ended.append(
+            exit_code(reason)
+        )
         self.addCleanup(proto.connectionLost)
         proto.lineReceived(line)
         return proto, ended

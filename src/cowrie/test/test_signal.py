@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import unittest
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from cowrie.output.signal import Output
@@ -24,7 +25,7 @@ class SignalOutputTests(unittest.TestCase):
         self.output.sender = "+1234567890"
         self.output.recipients = ["+0987654321"]
 
-    def _base_event(self, eventid: str) -> dict:
+    def _base_event(self, eventid: str) -> dict[str, Any]:
         return {
             "eventid": eventid,
             "sensor": "test-sensor",

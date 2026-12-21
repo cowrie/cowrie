@@ -12,24 +12,33 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urljoin, urlparse
 
 import treq
-from twisted.internet.defer import Deferred, inlineCallbacks
+from twisted.internet.defer import Deferred, inlineCallbacks, succeed
 from twisted.internet.endpoints import HostnameEndpoint, wrapClientTLS
-from twisted.web.client import Agent, BrowserLikePolicyForHTTPS
+from twisted.internet.protocol import Protocol, connectionDone
+from twisted.python.failure import Failure
+from twisted.web.client import Agent, BrowserLikePolicyForHTTPS, ResponseDone
+from twisted.web.http import PotentialDataLoss
 
 from cowrie.core.config import CowrieConfig
 from cowrie.core.network import outbound_bind_address, resolve_allowed
 from cowrie.core.rate_limiter import RateLimiter
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
-    from twisted.internet.interfaces import IReactorCore
+    from twisted.internet.interfaces import IPushProducer, IReactorCore
     from twisted.web.client import URI
+    from twisted.web.iweb import IResponse
 
     from cowrie.core.artifact import Artifact
 
 # Redirect codes that send the client to a new location.
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
+
+# Why a download was not attempted, as the "error" of the failed-download event.
+RATE_LIMITED = "rate limit exceeded"
+NOT_ALLOWED = "address not allowed"
+NOT_RESOLVED = "name not resolved"
 
 
 class BlockedAddress(Exception):
@@ -122,7 +131,7 @@ def fetch(
     headers: dict[Any, Any] | None = None,
     timeout: int = 10,
     max_redirects: int = 5,
-) -> Generator[Deferred, Any, Any]:
+) -> Generator[Deferred[Any], Any, Any]:
     """Fetch ``url``, validating every hop and connecting to what was validated.
 
     Redirects are followed here rather than by the agent so each new location
@@ -161,6 +170,58 @@ def fetch(
         url = urljoin(url, location[0])
 
 
+class _BodyReader(Protocol):
+    """Hands each chunk of a response body to a collector, and fires
+    ``finished`` once, when the body ends, fails, or is stopped."""
+
+    def __init__(self, collector: Callable[[bytes], None]) -> None:
+        self.collector = collector
+        self.finished: Deferred[None] | None = None
+
+    def dataReceived(self, data: bytes) -> None:
+        if self.finished is None:
+            return
+        try:
+            self.collector(data)
+        except BaseException:
+            finished, self.finished = self.finished, None
+            self.stop()
+            finished.errback(Failure())
+
+    def connectionLost(self, reason: Failure = connectionDone) -> None:
+        finished, self.finished = self.finished, None
+        if finished is None:
+            return
+        if reason.check(ResponseDone, PotentialDataLoss):
+            finished.callback(None)
+        else:
+            finished.errback(reason)
+
+    def stop(self) -> None:
+        """Close the connection; nothing more reaches the collector."""
+        self.finished = None
+        if self.transport is not None:
+            # A response body's transport is a producer; stopping it closes
+            # the connection.
+            cast("IPushProducer", self.transport).stopProducing()
+
+
+def collect_body(
+    response: IResponse, collector: Callable[[bytes], None]
+) -> Deferred[None]:
+    """Pass each chunk of ``response``'s body to ``collector``, like
+    treq.collect, but cancelling the result closes the connection, so a
+    stalled or unwanted transfer stops instead of running on. A collector
+    that raises also closes it, and the result fails with that error."""
+    if response.length == 0:
+        return succeed(None)
+    reader = _BodyReader(collector)
+    finished: Deferred[None] = Deferred(lambda _: reader.stop())
+    reader.finished = finished
+    response.deliverBody(reader)
+    return finished
+
+
 def capture_download(
     command: Any,
     artifact: Artifact,
@@ -191,6 +252,19 @@ def capture_download(
         outfile=artifact.shasumFilename,
         shasum=artifact.shasum,
         duplicate=artifact.duplicate,
+    )
+
+
+def report_download_refused(command: Any, url: str, error: str) -> None:
+    """Record a download the honeypot itself declined to attempt: the
+    per-host rate limit, an address it will not contact, or a name that does
+    not resolve. The session asked for the URL all the same, so it is
+    reported like any other download that failed."""
+    command.protocol.events.dispatch(
+        "cowrie.session.file_download.failed",
+        "Attempt to download file(s) from URL (%(url)s) failed: %(error)s",
+        url=url,
+        error=error,
     )
 
 

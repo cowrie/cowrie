@@ -19,6 +19,7 @@ from twisted.cred.error import UnauthorizedLogin, UnhandledCredentials
 from twisted.internet import defer
 from twisted.logger import Logger
 from twisted.python import failure
+from twisted.python.reflect import namedAny
 from zope.interface import implementer
 
 from cowrie.core import auth
@@ -28,6 +29,13 @@ from cowrie.core.utils import escape_nonprintable
 
 if TYPE_CHECKING:
     from cowrie.core.events import EventLog
+
+
+def is_possible_username(username: bytes) -> bool:
+    """Whether a Unix account could have this name. POSIX does not allow "/"
+    in a user name, so sshd refuses such a login whatever the password. The
+    session would also have no home directory to start in."""
+    return b"/" not in username
 
 
 @implementer(ICredentialsChecker)
@@ -57,7 +65,9 @@ class HoneypotPublicKeyChecker:
                 **keyfields,
             )
 
-        if CowrieConfig.getboolean("ssh", "auth_publickey_allow_any", fallback=False):
+        if CowrieConfig.getboolean(
+            "ssh", "auth_publickey_allow_any", fallback=False
+        ) and is_possible_username(credentials.username):
             if events:
                 events.dispatch(
                     "cowrie.login.success",
@@ -84,6 +94,14 @@ class HoneypotNoneChecker:
     credentialInterfaces = (conchcredentials.IUsername,)
 
     def requestAvatarId(self, credentials):
+        if not is_possible_username(credentials.username):
+            if credentials.events:
+                credentials.events.dispatch(
+                    "cowrie.login.failed",
+                    "login attempt [%(username)s] failed",
+                    username=escape_nonprintable(credentials.username),
+                )
+            return defer.fail(UnauthorizedLogin())
         if credentials.events:
             credentials.events.dispatch(
                 "cowrie.login.success",
@@ -105,6 +123,24 @@ class HoneypotPasswordChecker:
         conchcredentials.IUsernamePasswordIP,
         conchcredentials.IPluggableAuthenticationModulesIP,
     )
+
+    def __init__(self) -> None:
+        # The class is looked up once, when cowrie starts, so a dotted name
+        # that names nothing stops cowrie there instead of failing each login.
+        authclass = CowrieConfig.get("honeypot", "auth_class", fallback="UserDB")
+
+        # A dotted name selects a class from any importable module; a plain
+        # name is looked up in the auth module, falling back to UserDB
+        if "." in authclass:
+            self.auth_class = namedAny(authclass)
+        elif hasattr(auth, authclass):
+            self.auth_class = getattr(auth, authclass)
+        else:
+            self._log.info(
+                "auth_class: {authclass} not found in cowrie.core.auth, using UserDB",
+                authclass=authclass,
+            )
+            self.auth_class = auth.UserDB
 
     def requestAvatarId(self, credentials):
         if hasattr(credentials, "password"):
@@ -142,22 +178,13 @@ class HoneypotPasswordChecker:
         ip: str,
         events: EventLog | None,
     ) -> bool:
-        # Is the auth_class defined in the config file?
-        authclass = CowrieConfig.get("honeypot", "auth_class", fallback="UserDB")
+        # A new instance for each attempt, so UserDB reads the current
+        # userdb.txt.
+        theauth = self.auth_class()
 
-        # Check if authclass exists in the auth module, fall back to UserDB
-        if hasattr(auth, authclass):
-            authname = getattr(auth, authclass)
-        else:
-            self._log.info(
-                "auth_class: {authclass} not found in cowrie.core.auth, using UserDB",
-                authclass=authclass,
-            )
-            authname = auth.UserDB
-
-        theauth = authname()
-
-        if theauth.checklogin(theusername, thepassword, ip):
+        if is_possible_username(theusername) and theauth.checklogin(
+            theusername, thepassword, ip
+        ):
             if events:
                 events.dispatch(
                     "cowrie.login.success",

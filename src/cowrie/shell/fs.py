@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import copy
 import errno
-import hashlib
 import os
 import posixpath
 import stat
@@ -21,12 +20,12 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 from twisted.logger import Logger
 
 from cowrie.core import honeyfs
-from cowrie.core.artifact import temp_download_path
+from cowrie.core.artifact import sha256_file, temp_download_path
 from cowrie.core.config import CowrieConfig
 from cowrie.core.resources import read_data_bytes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from cowrie.core.events import EventLog
 
@@ -51,6 +50,21 @@ Node: TypeAlias = list[Any]
 
 
 SPECIAL_PATHS: list[str] = ["/sys", "/proc", "/dev/pts"]
+
+
+def _entries(entry: Node) -> Iterator[Node]:
+    """entry and every entry under it, without following links."""
+    pending = [entry]
+    while pending:
+        node = pending.pop()
+        yield node
+        if node[A_TYPE] == T_DIR:
+            pending.extend(node[A_CONTENTS])
+
+
+def _quota_exceeded(path: str) -> OSError:
+    # Linux's wording, whatever system cowrie runs on.
+    return OSError(errno.EDQUOT, "Disk quota exceeded", path)
 
 
 class _statobj:
@@ -123,6 +137,10 @@ class HoneyPotFilesystem:
     # reaching close() only arrive through SFTP.
     events: EventLog
 
+    # The most entries one connection may add, so that it cannot grow the
+    # tree, and the memory it takes, without end.
+    MAX_NEW_ENTRIES: int = 10_000
+
     def __init__(self, arch: str, home: str) -> None:
         try:
             # Shared with every other session until this session first mutates
@@ -141,8 +159,18 @@ class HoneyPotFilesystem:
         self.tempfiles: dict[int, str] = {}
         self.filenames: dict[int, str] = {}
 
-        # Keep count of new files, so we can have an artificial limit
+        # The entries this connection has added: files, directories and the
+        # entries of copied trees. It may add MAX_NEW_ENTRIES.
         self.newcount: int = 0
+
+        # Real files this connection created to hold what it writes, each
+        # mapped to the emulated path it was written to. Only these are
+        # written in place; at logout they are stored by hash.
+        self.backing_files: dict[str, str] = {}
+
+        # Backing files that cp has given to more than one entry. A write
+        # to any of those entries starts a new backing file instead.
+        self.shared_backing_files: set[str] = set()
 
         # Files whose contents are generated when read, like a kernel's /proc
         # entries: path -> function returning the current contents.
@@ -248,6 +276,24 @@ class HoneyPotFilesystem:
             return True
         return False
 
+    def backing_file_paths(self) -> dict[str, str]:
+        """Map each of this connection's backing files to the emulated path
+        that holds it now. A file deleted from the tree keeps the path it
+        was written to."""
+        paths = dict(self.backing_files)
+        if not paths:
+            return paths
+        stack: list[tuple[str, Node]] = [("", self.fs)]
+        while stack:
+            dirpath, directory = stack.pop()
+            for entry in directory[A_CONTENTS]:
+                path = f"{dirpath}/{entry[A_NAME]}"
+                if entry[A_TYPE] == T_DIR:
+                    stack.append((path, entry))
+                elif entry[A_REALFILE] in self.backing_files:
+                    paths[entry[A_REALFILE]] = path
+        return paths
+
     def update_realfile(self, f: Node | None, realfile: str) -> None:
         if f is None:
             return
@@ -351,6 +397,35 @@ class HoneyPotFilesystem:
             directory.remove(existing)
         directory.append(entry)
 
+    def copy_entry(self, entry: Node, dirpath: str, name: str) -> None:
+        """Put a copy of entry, and of everything under it, into the
+        directory at dirpath under name. Every entry copied counts towards
+        MAX_NEW_ENTRIES; a copy that would pass it raises OSError(EDQUOT)
+        and adds nothing."""
+        entries = sum(1 for _ in _entries(entry))
+        if not self._has_room(entries):
+            raise _quota_exceeded(posixpath.join(dirpath, name))
+        copied = copy.deepcopy(entry)
+        copied[A_NAME] = name
+        self.link_entry(copied, dirpath)
+        self.newcount += entries
+        self.shared_backing_files.update(
+            node[A_REALFILE]
+            for node in _entries(copied)
+            if node[A_REALFILE] in self.backing_files
+        )
+
+    def writes_in_place(self, realfile: str | None) -> bool:
+        """Whether a write may change the backing file realfile in place:
+        only one this connection created, and that no copy shares."""
+        return (
+            realfile in self.backing_files and realfile not in self.shared_backing_files
+        )
+
+    def _has_room(self, entries: int) -> bool:
+        """Whether this connection may add entries more entries."""
+        return self.newcount + entries <= self.MAX_NEW_ENTRIES
+
     def unlink_entry(self, entry: Node, dirpath: str) -> None:
         """Remove entry from the directory at dirpath."""
         self._ensure_private_fs()
@@ -365,7 +440,7 @@ class HoneyPotFilesystem:
         mode: int,
         ctime: float | None = None,
     ) -> bool:
-        if self.newcount > 10000:
+        if not self._has_room(1):
             return False
         if ctime is None:
             ctime = time.time()
@@ -376,6 +451,8 @@ class HoneyPotFilesystem:
 
         self._ensure_private_fs()
         _dir = self.get_path(_path)
+        if not self.isdir(_path):
+            raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
         outfile: str = posixpath.basename(path)
         if outfile in [x[A_NAME] for x in _dir]:
             _dir.remove(next(x for x in _dir if x[A_NAME] == outfile))
@@ -392,17 +469,20 @@ class HoneyPotFilesystem:
         mode: int,
         ctime: float | None = None,
     ) -> None:
-        if self.newcount > 10000:
-            raise OSError(errno.EDQUOT, os.strerror(errno.EDQUOT), path)
+        if not self._has_room(1):
+            raise _quota_exceeded(path)
         if ctime is None:
             ctime = time.time()
         if not path.strip("/"):
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path)
         self._ensure_private_fs()
+        parent = posixpath.dirname(path.strip("/"))
         try:
-            directory = self.get_path(posixpath.dirname(path.strip("/")))
+            directory = self.get_path(parent)
         except (IndexError, FileNotFound):
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path) from None
+        if not self.isdir(parent):
+            raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
         directory.append(
             [
                 posixpath.basename(path),
@@ -510,7 +590,10 @@ class HoneyPotFilesystem:
             hostfile: str = temp_download_path("sftp")
             self.mkfile(filename, 0, 0, 0, stat.S_IFREG | mode)
             fd = os.open(hostfile, openFlags, hostmode)
-            self.update_realfile(self.getfile(filename), hostfile)
+            # The file gets its contents at close(), once they are stored
+            # under their hash. Pointing it at the temporary file here would
+            # keep it there: update_realfile() fills in only an empty entry,
+            # and the temporary file is renamed or removed at close().
             self.tempfiles[fd] = hostfile
             self.filenames[fd] = filename
             return fd
@@ -536,8 +619,7 @@ class HoneyPotFilesystem:
         # POSIX allows both while a handle is still open, but Windows refuses
         # them with PermissionError, which ends the upload.
         os.close(fd)
-        with open(self.tempfiles[fd], "rb") as f:
-            shasum: str = hashlib.sha256(f.read()).hexdigest()
+        shasum: str = sha256_file(self.tempfiles[fd])
         shasumfile: str = CowrieConfig.get("honeypot", "download_path") + "/" + shasum
         if os.path.exists(shasumfile):
             os.remove(self.tempfiles[fd])
@@ -624,7 +706,7 @@ class HoneyPotFilesystem:
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT))
         if not p[A_MODE] & stat.S_IFLNK:
             raise OSError
-        return p[A_TARGET]  # type: ignore
+        return p[A_TARGET]  # type: ignore[no-any-return]
 
     def symlink(self, targetPath: str, linkPath: str) -> None:
         raise NotImplementedError

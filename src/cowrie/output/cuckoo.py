@@ -14,31 +14,18 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlparse
 
 from treq.client import HTTPClient
-from twisted.internet import defer, error, reactor, ssl
+from twisted.internet import defer, error, reactor
 from twisted.logger import Logger
 from twisted.web import client
-from twisted.web.iweb import IPolicyForHTTPS
-from zope.interface import implementer
 
 import cowrie.core.output
+from cowrie.core import https
 from cowrie.core.config import CowrieConfig
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
 HTTP_TIMEOUT = 20
-
-
-@implementer(IPolicyForHTTPS)
-class _NoVerifyContextFactory:
-    """
-    Cuckoo deployments are typically local with self-signed certs,
-    so verification is skipped on purpose (matches the old verify=False
-    behaviour of requests).
-    """
-
-    def creatorForNetloc(self, hostname, port):
-        return ssl.CertificateOptions(verify=False)
 
 
 class Output(cowrie.core.output.Output):
@@ -61,7 +48,10 @@ class Output(cowrie.core.output.Output):
         self.api_user = CowrieConfig.get("output_cuckoo", "user")
         self.api_passwd = CowrieConfig.get("output_cuckoo", "passwd", raw=True)
         self.cuckoo_force = int(CowrieConfig.getboolean("output_cuckoo", "force"))
-        self.client = HTTPClient(client.Agent(reactor, _NoVerifyContextFactory()))
+        verify_cert = CowrieConfig.getboolean(
+            "output_cuckoo", "verify_cert", fallback=True
+        )
+        self.client = HTTPClient(client.Agent(reactor, https.policy(verify_cert)))
 
     def stop(self):
         """
@@ -137,9 +127,10 @@ class Output(cowrie.core.output.Output):
         """
         try:
             with open(artifact, "rb") as art:
+                files: Any = {"file": (fileName, art)}
                 response = yield self.client.post(
                     urljoin(self.url_base, b"tasks/create/file"),
-                    files={"file": (fileName, art)},
+                    files=files,
                     auth=(self.api_user, self.api_passwd),
                     timeout=HTTP_TIMEOUT,
                 )

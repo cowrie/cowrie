@@ -22,6 +22,7 @@ protocol implementations and behavior patterns.
 from __future__ import annotations
 
 import struct
+from typing import Any
 
 from twisted.logger import Logger
 
@@ -36,7 +37,7 @@ GREASE_VALUES = {int(k, 16) for k in GREASE_TABLE}
 TLS_VERSION_MAP = {int(k, 16): v for k, v in TLS_MAPPER.items()}
 
 
-def parse_tls_client_hello(data: bytes) -> dict | None:
+def parse_tls_client_hello(data: bytes) -> dict[str, Any] | None:
     """
     Parse a TLS Client Hello packet and extract fields needed for JA4 fingerprinting.
 
@@ -164,7 +165,7 @@ def parse_tls_client_hello(data: bytes) -> dict | None:
         }
 
 
-def parse_http_request(data: bytes) -> dict | None:
+def parse_http_request(data: bytes) -> dict[str, Any] | None:
     """
     Parse HTTP request headers for JA4H fingerprinting.
 

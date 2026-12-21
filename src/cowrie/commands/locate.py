@@ -75,7 +75,7 @@ class Command_locate(HoneyPotCommand):
                     self.write(LOCATE_VERSION)
                     return
             if len(args) > 0:
-                paths_list = []
+                paths_list: list[str] = []
                 curdir = "/"
                 locate_list = self.find_path(args, paths_list, curdir)
                 for length in locate_list:

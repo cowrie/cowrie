@@ -35,8 +35,8 @@ def _make(module: Any) -> Any:
         return module.Output()
 
 
-def _assert_handled(test: unittest.TestCase, deferred: defer.Deferred) -> None:
-    seen: list = []
+def _assert_handled(test: unittest.TestCase, deferred: defer.Deferred[Any]) -> None:
+    seen: list[Any] = []
     deferred.addBoth(seen.append)
     test.assertEqual(len(seen), 1)
     test.assertNotIsInstance(seen[0], Failure)
@@ -49,7 +49,7 @@ class OutputNetworkErrorTests(unittest.TestCase):
         out = _make(axiom)
         out.url = b"https://example.invalid"
         out.headers = {}
-        d_fail: defer.Deferred = defer.fail(_network_failure())
+        d_fail: defer.Deferred[Any] = defer.fail(_network_failure())
         with patch("cowrie.output.axiom.treq.post", return_value=d_fail):
             written = out.write({"timestamp": "2026-01-01T00:00:00Z", "eventid": "t"})
         _assert_handled(self, written)
@@ -57,7 +57,7 @@ class OutputNetworkErrorTests(unittest.TestCase):
     def test_datadog_request_failure_is_handled(self) -> None:
         out = _make(datadog)
         out.agent = Mock()
-        d_fail: defer.Deferred = defer.fail(_network_failure())
+        d_fail: defer.Deferred[Any] = defer.fail(_network_failure())
         out.agent.request.return_value = d_fail
         out.url = b"https://example.invalid"
         out.ddsource = "cowrie"
@@ -71,7 +71,7 @@ class OutputNetworkErrorTests(unittest.TestCase):
     def test_graylog_request_failure_is_handled(self) -> None:
         out = _make(graylog)
         out.agent = Mock()
-        d_fail: defer.Deferred = defer.fail(_network_failure())
+        d_fail: defer.Deferred[Any] = defer.fail(_network_failure())
         out.agent.request.return_value = d_fail
         out.url = b"https://example.invalid"
         out.write({"sensor": "unitTest", "eventid": "t"})
@@ -81,7 +81,7 @@ class OutputNetworkErrorTests(unittest.TestCase):
         out = _make(telegram)
         out.bot_token = "token"
         out.chat_id = "123"
-        d_fail: defer.Deferred = defer.fail(_network_failure())
+        d_fail: defer.Deferred[Any] = defer.fail(_network_failure())
         with patch("cowrie.output.telegram.treq.get", return_value=d_fail):
             out.send_message("hello")
         _assert_handled(self, d_fail)

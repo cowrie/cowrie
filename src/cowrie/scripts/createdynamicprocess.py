@@ -7,12 +7,13 @@
 import datetime
 import json
 import random
+from typing import Any
 
 import psutil
 
 
 def run():
-    command: dict = {}
+    command: dict[str, Any] = {}
     command["command"] = {}
     command["command"]["ps"] = []
 

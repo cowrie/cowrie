@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch.telnet import StatefulTelnetProtocol, TelnetTransport
 from twisted.internet import defer, reactor
@@ -28,6 +28,7 @@ class TelnetClient(StatefulTelnetProtocol):
     """
 
     factory: TelnetFactory
+    transport: Any
 
     def __init__(self):
         # output from server
@@ -139,7 +140,7 @@ class TelnetClientCommand:
 
     def connect(self, host, port, username, password):
         # deferred to signal command and its output is done
-        done_deferred: defer.Deferred = defer.Deferred()
+        done_deferred: defer.Deferred[Any] = defer.Deferred()
 
         # start connection to the Telnet server
         factory = TelnetFactory(

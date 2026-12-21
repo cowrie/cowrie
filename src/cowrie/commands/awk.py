@@ -6,21 +6,46 @@
 awk command
 
 limited implementation: `pattern { print ... }` rules with -F field
-separators, where print takes fields, NR, NF, string literals and
-concatenation.
+separators, where print takes fields, NR, FNR, NF, string literals and
+concatenation. A pattern is a /regex/ or one comparison of a field, NR,
+FNR or NF with a number or a string (`FNR == 2`, `$1 != "udev"`).
 """
 
 from __future__ import annotations
 
 import getopt
+import operator
 import re
 
+from cowrie.shell import matching
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.fs import FileNotFound
 
 commands = {}
 
 _STRING_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "/": "/"}
+
+# One comparison as a pattern: a field or a record counter on the left, a
+# number or a string on the right.
+_COMPARISON = (
+    r"(?P<left>\$NF|\$\d+|FNR|NR|NF)\s*(?P<op>==|!=|<=|>=|<|>)\s*"
+    r'(?P<right>"(?:\\.|[^"\\])*"|\d+(?:\.\d+)?)'
+)
+_COMPARE = {
+    "==": operator.eq,
+    "!=": operator.ne,
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
+# What awk takes for a number when it stands in a field.
+# Matched against the field without its surrounding blanks.
+_LOOKS_NUMERIC = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def _unescape(text: str) -> str:
+    return re.sub(r"\\(.)", lambda e: _STRING_ESCAPES.get(e.group(1), e.group(1)), text)
 
 
 class Command_awk(HoneyPotCommand):
@@ -35,8 +60,11 @@ class Command_awk(HoneyPotCommand):
     # The -F field separator; None splits on runs of whitespace.
     separator: str | None = None
     record_number: int = 0
+    # FNR: the record number within the file being read.
+    file_record_number: int = 0
 
     def start(self) -> None:
+        self.budget = matching.MatchBudget()
         try:
             optlist, args = getopt.gnu_getopt(
                 self.args,
@@ -102,6 +130,7 @@ class Command_awk(HoneyPotCommand):
 
                 try:
                     contents = self.fs.file_contents(pname)
+                    self.file_record_number = 0
                     self.output(contents)
                 except FileNotFound:
                     self.errorWrite(f"awk: {arg}: No such file or directory\n")
@@ -112,25 +141,70 @@ class Command_awk(HoneyPotCommand):
 
     def awk_parser(self, program: str) -> list[dict[str, str]]:
         """
-        search for awk execution patterns, either direct {} code or only executed for a certain regex
+        search for awk execution patterns, either direct {} code or only executed
+        for a certain regex or comparison
         { }
         /regex/ { }
+        FNR == 2 { }
         """
         code = []
         rule = re.compile(
-            r"\s*(?:/(?P<pattern>(?:\\.|[^/\\])*)/)?\s*(?:\{(?P<code>[^}]*)\})?\s*;?"
+            r"\s*(?:/(?P<pattern>(?:\\.|[^/\\])*)/|"
+            + _COMPARISON
+            + r")?\s*(?:\{(?P<code>[^}]*)\})?\s*;?"
         )
         pos = 0
         while pos < len(program):
             m = rule.match(program, pos)
             if not m or m.end() == pos:
                 break
-            if m.group("pattern") is not None or m.group("code") is not None:
+            if (
+                m.group("pattern") is not None
+                or m.group("left") is not None
+                or m.group("code") is not None
+            ):
                 # A pattern without an action prints the matching line.
                 action = m.group("code") if m.group("code") is not None else "print"
-                code.append({"regex": m.group("pattern") or "", "code": action})
+                code.append(
+                    {
+                        "regex": m.group("pattern") or "",
+                        "left": m.group("left") or "",
+                        "op": m.group("op") or "",
+                        "right": m.group("right") or "",
+                        "code": action,
+                    }
+                )
             pos = m.end()
         return code
+
+    def compare(self, rule: dict[str, str], line: str, fields: list[str]) -> bool:
+        """Evaluate a comparison pattern for one record, as awk does: two
+        numbers compare as numbers, anything else as strings. A field counts
+        as a number when it looks like one; a field that does not exist is
+        the empty string."""
+        left = rule["left"]
+        numeric = True
+        if left == "NR":
+            text = str(self.record_number)
+        elif left == "FNR":
+            text = str(self.file_record_number)
+        elif left == "NF":
+            text = str(len(fields))
+        else:
+            if left == "$NF":
+                text = fields[-1] if fields else line
+            else:
+                index = int(left[1:])
+                values = [line, *fields]
+                text = values[index] if index < len(values) else ""
+            numeric = _LOOKS_NUMERIC.fullmatch(text.strip()) is not None
+        right = rule["right"]
+        compare = _COMPARE[rule["op"]]
+        if right.startswith('"'):
+            return bool(compare(text, _unescape(right[1:-1])))
+        if numeric:
+            return bool(compare(float(text), float(right)))
+        return bool(compare(text, f"{float(right):.6g}"))
 
     def split_fields(self, line: str) -> list[str]:
         if self.separator is None:
@@ -138,8 +212,8 @@ class Command_awk(HoneyPotCommand):
         if len(self.separator) == 1:
             return line.split(self.separator)
         try:
-            return re.split(self.separator, line)
-        except re.error:
+            return self.budget.compile(self.separator).split(line)
+        except matching.error:
             return line.split(self.separator)
 
     def evaluate_print(self, arguments: str, line: str, fields: list[str]) -> str:
@@ -149,7 +223,7 @@ class Command_awk(HoneyPotCommand):
         if not arguments.strip():
             return line
         values = [line, *fields]
-        term = re.compile(r'\s*(\$NF|\$\d+|NR|NF|"(?:\\.|[^"\\])*"|\d+|,)')
+        term = re.compile(r'\s*(\$NF|\$\d+|FNR|NR|NF|"(?:\\.|[^"\\])*"|\d+|,)')
         output: list[str] = []
         current = ""
         pos = 0
@@ -169,14 +243,12 @@ class Command_awk(HoneyPotCommand):
                 current += values[index] if index < len(values) else ""
             elif token == "NR":
                 current += str(self.record_number)
+            elif token == "FNR":
+                current += str(self.file_record_number)
             elif token == "NF":
                 current += str(len(fields))
             elif token.startswith('"'):
-                current += re.sub(
-                    r"\\(.)",
-                    lambda e: _STRING_ESCAPES.get(e.group(1), e.group(1)),
-                    token[1:-1],
-                )
+                current += _unescape(token[1:-1])
             else:
                 current += token
         output.append(current)
@@ -198,12 +270,17 @@ class Command_awk(HoneyPotCommand):
 
         for inputline in inputlines:
             self.record_number += 1
+            self.file_record_number += 1
             fields = self.split_fields(inputline)
             for c in self.code:
+                if c["left"] and not self.compare(c, inputline, fields):
+                    continue
                 try:
-                    if c["regex"] and not re.search(c["regex"], inputline):
+                    if c["regex"] and not self.budget.compile(c["regex"]).search(
+                        inputline
+                    ):
                         continue
-                except re.error:
+                except matching.error:
                     continue
                 for statement in c["code"].split(";"):
                     m = re.match(r"\s*print\b(.*)", statement, re.DOTALL)

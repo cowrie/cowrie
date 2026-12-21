@@ -342,6 +342,22 @@ Attributes:
     * `password`: password (password and keyboard-interactive attempts)
     * `fingerprint`, `key`, `type`: the offered key (public-key attempts)
 
+cowrie.otx.submitted
+====================
+
+The AlienVault OTX output plugin finished submitting a file, a URL or a
+pulse to OTX.
+
+Attributes:
+
+    * `action`: ``file``, ``url`` or ``pulse``
+    * `result`: ``success`` or ``error``
+    * `sha256`: checksum of the file (``file`` and ``pulse`` actions)
+    * `url`: the submitted URL (``url`` action)
+    * `pulse_id`: OTX pulse the indicators were added to (``pulse`` action)
+    * `http_status`: HTTP status code (on HTTP errors)
+    * `detail`: status text returned by OTX, if any
+
 cowrie.proxy.backend_connect_error
 ==================================
 
@@ -460,12 +476,18 @@ Attributes:
 cowrie.session.file_download.failed
 ===================================
 
-A download the attacker attempted did not complete.
+A download the attacker attempted did not complete. This includes a download
+Cowrie itself declined to attempt: the per-host rate limit was reached, the
+address is one Cowrie will not contact, or the name did not resolve.
 
 Attributes:
 
     * `url`: the URL that failed
-    * `error`: the failure reason (where available)
+    * `error`: the failure reason (where available); `rate limit exceeded`,
+      `address not allowed` or `name not resolved` for a download that was
+      not attempted. Only `tftp` reports `name not resolved`; `wget`, `curl`
+      and `ftpget` report `address not allowed` for a name that did not
+      resolve as well
 
 cowrie.session.file_upload
 ==========================

@@ -18,6 +18,9 @@ commands = {}
 
 
 class Command_ls(HoneyPotCommand):
+    # GNU ls treats a failed write as serious trouble.
+    closed_stdout_status = 2
+
     def uid2name(self, uid: int) -> str:
         try:
             name: str = Passwd().getpwuid(uid)["pw_name"]
@@ -40,6 +43,9 @@ class Command_ls(HoneyPotCommand):
         self.showHidden = False
         self.showDirectories = False
         self.showHumanReadable = False
+        # Like GNU ls: columns on a terminal, one name per line into a pipe or
+        # a file. `ls /sys/block | wc -l` and `for f in $(ls)` count on it.
+        self.onePerLine = not self.pp.isatty(1)
         func = self.do_ls_normal
 
         # Parse options or display no files
@@ -58,6 +64,10 @@ class Command_ls(HoneyPotCommand):
                 func = self.do_ls_l
             if x in ("-h"):
                 self.showHumanReadable = True
+            if x in ("-1"):
+                self.onePerLine = True
+            if x in ("-C", "-x"):
+                self.onePerLine = False
 
             if x in ("-a"):
                 self.showHidden = True
@@ -65,9 +75,7 @@ class Command_ls(HoneyPotCommand):
                 self.showDirectories = True
 
         for arg in args:
-            resolved = self.protocol.fs.resolve_path(arg, self.cwd)
-            # bash expands ~ before ls runs, so ls names it by the expanded path
-            paths.append((resolved, resolved if arg.startswith("~") else arg))
+            paths.append((self.protocol.fs.resolve_path(arg, self.cwd), arg))
 
         if not paths:
             func(path, path)
@@ -109,7 +117,9 @@ class Command_ls(HoneyPotCommand):
         line = [x[fs.A_NAME] for x in files]
         if not line:
             return
-        count = 0
+        if self.onePerLine:
+            self.write("".join(f"{x}\n" for x in line))
+            return
         maxlen = max(len(x) for x in line)
 
         try:
@@ -117,14 +127,12 @@ class Command_ls(HoneyPotCommand):
         except AttributeError:
             wincols = 80
 
-        perline = int(wincols / (maxlen + 1))
-        for f in line:
-            if count == perline:
-                count = 0
-                self.write("\n")
-            self.write(f.ljust(maxlen + 1))
-            count += 1
-        self.write("\n")
+        # Names are padded to the column width only when another name follows
+        # on the same line, so no line ends in spaces.
+        perline = max(1, wincols // (maxlen + 1))
+        for start in range(0, len(line), perline):
+            row = line[start : start + perline]
+            self.write("".join(f.ljust(maxlen + 1) for f in row[:-1]) + row[-1] + "\n")
 
     def do_ls_l(self, path: str, name: str) -> None:
         """

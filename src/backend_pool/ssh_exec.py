@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from twisted.conch.ssh import channel, common, connection, transport, userauth
 from twisted.internet import defer, protocol, reactor
@@ -107,7 +107,7 @@ class ClientCommandFactory(protocol.ClientFactory):
 
 
 def execute_ssh(host, port, username, password, command, callback=None):
-    done_deferred = defer.Deferred()
+    done_deferred: defer.Deferred[Any] = defer.Deferred()
 
     factory = ClientCommandFactory(username, password, command, done_deferred, callback)
     reactor.connectTCP(host, port, factory)

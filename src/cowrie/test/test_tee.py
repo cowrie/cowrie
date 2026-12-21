@@ -64,3 +64,14 @@ class ShellTeeCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"test\n")
         self.proto.handle_CTRL_D()
         self.assertEqual(self.tr.value(), b"test\n" + PROMPT)
+
+    def test_tee_preserves_binary_and_unterminated_input(self) -> None:
+        self.proto.lineReceived(b"printf '\\x00\\xff\\xfe' | tee /tmp/bin")
+        self.assertEqual(self.tr.value(), b"\x00\xff\xfe" + PROMPT)
+        self.tr.clear()
+        self.proto.lineReceived(b"printf abc | tee")
+        self.assertEqual(self.tr.value(), b"abc" + PROMPT)
+
+    def test_tee_empty_stdin_exits(self) -> None:
+        self.proto.lineReceived(b"printf '' | tee /tmp/empty")
+        self.assertEqual(self.tr.value(), PROMPT)

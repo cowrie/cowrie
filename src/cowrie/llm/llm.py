@@ -69,7 +69,7 @@ class SimpleResponseReceiver(protocol.Protocol):
 
     _log = Logger()
 
-    def __init__(self, status_code: int, d: defer.Deferred, max_size: int) -> None:
+    def __init__(self, status_code: int, d: defer.Deferred[Any], max_size: int) -> None:
         self.status_code = status_code
         self.buf = b""
         self.d = d
@@ -188,7 +188,7 @@ class LLMClient:
             }
         )
 
-    def _format_request_body(self, prompt: list[str]) -> dict:
+    def _format_request_body(self, prompt: list[str]) -> dict[str, Any]:
         """Structure the request body for the LLM API.
 
         Anthropic Messages API requires the system prompt as a top-level

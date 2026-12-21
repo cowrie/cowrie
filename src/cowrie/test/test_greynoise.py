@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from typing import Any
 from unittest.mock import patch
 
 from twisted.internet import defer, error
@@ -43,7 +44,7 @@ class GreyNoiseRequestFailureTests(unittest.TestCase):
             "cowrie.output.greynoise.treq.get", return_value=defer.fail(failure)
         ):
             d = self.output.scanip(CONNECT_EVENT)
-        results: list = []
+        results: list[Any] = []
         d.addBoth(results.append)
         # The Deferred fired, and not with a lingering Failure.
         self.assertEqual(len(results), 1)

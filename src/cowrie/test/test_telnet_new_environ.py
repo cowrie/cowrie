@@ -12,8 +12,10 @@ that exploits the USER environment variable via NEW-ENVIRON telnet option.
 from __future__ import annotations
 
 import unittest
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from unittest.mock import MagicMock, patch
+
+from twisted.conch.telnet import ITelnetProtocol
 
 from cowrie.telnet.transport import CowrieTelnetTransport
 from cowrie.telnet.userauth import (
@@ -427,6 +429,107 @@ class TestCVE2026_24061Emulation(unittest.TestCase):
                 self.assertEqual(call.get("username"), "root")
                 break
         self.assertTrue(exploit_success_logged, "Exploit success should be logged")
+
+
+class TestCVE2026_24061LoginAtOnce(unittest.TestCase):
+    """The vulnerable telnetd never asks for a password: the shell is there at once."""
+
+    EXPLOIT: ClassVar[list[bytes]] = [
+        bytes([NEW_ENVIRON_IS]),
+        bytes([NEW_ENVIRON_VAR]),
+        *[bytes([c]) for c in b"USER"],
+        bytes([NEW_ENVIRON_VALUE]),
+        *[bytes([c]) for c in b"-f root"],
+    ]
+
+    def setUp(self) -> None:
+        self.portal = MagicMock()
+        self.session = MagicMock()
+        self.portal.realm.requestAvatar.return_value = (
+            ITelnetProtocol,
+            self.session,
+            MagicMock(),
+        )
+        self.protocol = HoneyPotTelnetAuthProtocol(self.portal)
+        self.protocol.environ_received = {}
+        self.protocol.windowSize = [40, 80]
+        self.mock_transport = MagicMock()
+        self.mock_transport.getPeer.return_value.host = "192.0.2.7"
+        self.protocol.transport = self.mock_transport
+        self.dispatched = capture_events(self.mock_transport)
+
+    def successes(self) -> list[dict[str, object]]:
+        return [
+            event
+            for event in self.dispatched
+            if event.get("eventid") == "cowrie.telnet.exploit_success"
+        ]
+
+    @patch("cowrie.telnet.userauth.CowrieConfig")
+    @patch("cowrie.telnet.userauth.HoneyPotTelnetAuthProtocol._log")
+    def test_shell_without_a_password_when_vulnerable(
+        self, mock_log: MagicMock, mock_config: MagicMock
+    ) -> None:
+        """No login is asked of the user database, and the next line is a command."""
+        mock_config.getboolean.return_value = True
+        mock_config.getint.return_value = 300
+
+        self.protocol.telnet_NEW_ENVIRON(self.EXPLOIT)
+
+        self.portal.realm.requestAvatar.assert_called_once_with(
+            b"root", "192.0.2.7", ITelnetProtocol
+        )
+        self.portal.login.assert_not_called()
+        self.assertEqual(self.protocol.state, "Command")
+        self.assertIs(self.mock_transport.protocol, self.session)
+        self.session.makeConnection.assert_called_once_with(self.mock_transport)
+        self.assertIsNone(self.protocol.cve_2026_24061_user)
+        self.assertEqual(len(self.successes()), 1)
+        self.assertEqual(self.successes()[0].get("username"), "root")
+
+        self.protocol.telnet_Command(b"id")
+        self.session.dataReceived.assert_called_once_with(b"id\r")
+
+    @patch("cowrie.telnet.userauth.CowrieConfig")
+    @patch("cowrie.telnet.userauth.HoneyPotTelnetAuthProtocol._log")
+    def test_no_shell_when_not_vulnerable(
+        self, mock_log: MagicMock, mock_config: MagicMock
+    ) -> None:
+        mock_config.getboolean.return_value = False
+
+        self.protocol.telnet_NEW_ENVIRON(self.EXPLOIT)
+
+        self.portal.realm.requestAvatar.assert_not_called()
+        self.assertEqual(self.protocol.state, "User")
+        self.assertEqual(self.successes(), [])
+
+    @patch("cowrie.telnet.userauth.CowrieConfig")
+    @patch("cowrie.telnet.userauth.HoneyPotTelnetAuthProtocol._log")
+    def test_no_second_session_once_logged_in(
+        self, mock_log: MagicMock, mock_config: MagicMock
+    ) -> None:
+        mock_config.getboolean.return_value = True
+        mock_config.getint.return_value = 300
+
+        self.protocol.telnet_NEW_ENVIRON(self.EXPLOIT)
+        self.protocol.telnet_NEW_ENVIRON(self.EXPLOIT)
+
+        self.portal.realm.requestAvatar.assert_called_once()
+        self.assertEqual(len(self.successes()), 1)
+
+    @patch("cowrie.telnet.userauth.CowrieConfig")
+    @patch("cowrie.telnet.userauth.HoneyPotTelnetAuthProtocol._log")
+    def test_bypass_stays_armed_if_no_session_starts(
+        self, mock_log: MagicMock, mock_config: MagicMock
+    ) -> None:
+        mock_config.getboolean.return_value = True
+        self.portal.realm.requestAvatar.side_effect = NotImplementedError
+
+        self.protocol.telnet_NEW_ENVIRON(self.EXPLOIT)
+
+        self.assertEqual(self.protocol.state, "User")
+        self.assertEqual(self.protocol.cve_2026_24061_user, "root")
+        self.assertEqual(self.successes(), [])
 
 
 if __name__ == "__main__":
