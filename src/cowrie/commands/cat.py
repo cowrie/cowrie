@@ -17,6 +17,37 @@ from cowrie.shell.fs import FileNotFound
 
 commands = {}
 
+CAT_VERSION = """cat (GNU coreutils) 9.1
+Copyright (C) 2022 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by Torbjorn Granlund and Richard M. Stallman.
+"""
+
+
+def show_nonprinting(data: bytes, show_tabs: bool) -> bytes:
+    """
+    GNU cat -v: ^ and M- notation for control and high bytes, except for
+    TAB, which is shown as ^I only with -T.
+    """
+    out = bytearray()
+    for ch in data:
+        if ch == 9 and not show_tabs:
+            out.append(ch)
+            continue
+        if ch >= 128:
+            out += b"M-"
+            ch -= 128
+        if ch == 127:
+            out += b"^?"
+        elif ch >= 32:
+            out.append(ch)
+        else:
+            out += b"^" + bytes([ch + 64])
+    return bytes(out)
+
 
 class Command_cat(HoneyPotCommand):
     """
@@ -27,12 +58,33 @@ class Command_cat(HoneyPotCommand):
     closed_stdout_error = "standard output: Bad file descriptor"
 
     number = False
+    number_nonblank = False
+    squeeze_blank = False
+    show_ends = False
+    show_tabs = False
+    nonprinting = False
     linenumber = 1
+    # Like GNU cat: newlines in a row at the start of a line, at most 2.
+    # 0 is the start of the output or the line after a non-empty one, and
+    # -1 is the middle of a line.
+    newlines = 0
 
     def start(self) -> None:
         try:
             optlist, args = getopt.gnu_getopt(
-                self.args, "AbeEnstTuv", ["help", "number", "version"]
+                self.args,
+                "AbeEnstTuv",
+                [
+                    "help",
+                    "number",
+                    "number-nonblank",
+                    "show-all",
+                    "show-ends",
+                    "show-nonprinting",
+                    "show-tabs",
+                    "squeeze-blank",
+                    "version",
+                ],
             )
         except getopt.GetoptError as err:
             self.errorWrite(
@@ -43,12 +95,33 @@ class Command_cat(HoneyPotCommand):
             return
 
         for o, _a in optlist:
-            if o in ("--help"):
+            if o == "--help":
                 self.help()
                 self.exit()
                 return
-            elif o in ("-n", "--number"):
+            if o == "--version":
+                self.write(CAT_VERSION)
+                self.exit()
+                return
+            if o in ("-n", "--number"):
                 self.number = True
+            elif o in ("-b", "--number-nonblank"):
+                self.number = True
+                self.number_nonblank = True
+            elif o in ("-s", "--squeeze-blank"):
+                self.squeeze_blank = True
+            elif o in ("-E", "--show-ends"):
+                self.show_ends = True
+            elif o in ("-T", "--show-tabs"):
+                self.show_tabs = True
+            elif o in ("-v", "--show-nonprinting"):
+                self.nonprinting = True
+            elif o in ("-A", "--show-all"):
+                self.nonprinting = self.show_ends = self.show_tabs = True
+            elif o == "-e":
+                self.nonprinting = self.show_ends = True
+            elif o == "-t":
+                self.nonprinting = self.show_tabs = True
 
         if len(args) > 0:
             for arg in args:
@@ -75,9 +148,21 @@ class Command_cat(HoneyPotCommand):
             self.output(self.input_data)
             self.exit()
 
+    def formatting(self) -> bool:
+        """
+        True when an option changes what cat writes.
+        """
+        return (
+            self.number
+            or self.squeeze_blank
+            or self.show_ends
+            or self.show_tabs
+            or self.nonprinting
+        )
+
     def output(self, inb: bytes | None) -> None:
         """
-        This is the cat output, with optional line numbering
+        This is the cat output, with the options that change it
         """
         if inb is None:
             return
@@ -86,15 +171,36 @@ class Command_cat(HoneyPotCommand):
         # What follows the last newline: nothing, or a line that does not end
         # in one. cat writes that line as it is and adds no newline.
         last = lines.pop()
-        chunks = [line + b"\n" for line in lines]
+        chunks = [(line, True) for line in lines]
         if last:
-            chunks.append(last)
-        for chunk in chunks:
-            if self.number:
-                # GNU cat: the number right-aligned in six columns, then a tab.
-                self.write(f"{self.linenumber:>6}\t")
-                self.linenumber = self.linenumber + 1
-            self.writeBytes(chunk)
+            chunks.append((last, False))
+        for line, newline in chunks:
+            if line == b"" and self.newlines >= 0:
+                # An empty line. -s keeps only the first of several in a row,
+                # and -b leaves it without a number.
+                self.newlines = min(self.newlines + 1, 2)
+                if self.newlines == 2 and self.squeeze_blank:
+                    continue
+                if self.number and not self.number_nonblank:
+                    self.write_number()
+            elif line:
+                if self.newlines >= 0 and self.number:
+                    self.write_number()
+                if self.nonprinting:
+                    line = show_nonprinting(line, self.show_tabs)
+                elif self.show_tabs:
+                    line = line.replace(b"\t", b"^I")
+                self.writeBytes(line)
+                self.newlines = -1
+            if newline:
+                if self.newlines == -1:
+                    self.newlines = 0
+                self.writeBytes(b"$\n" if self.show_ends else b"\n")
+
+    def write_number(self) -> None:
+        # GNU cat: the number right-aligned in six columns, then a tab.
+        self.write(f"{self.linenumber:>6}\t")
+        self.linenumber = self.linenumber + 1
 
     def lineReceived(self, line: str) -> None:
         """
@@ -119,9 +225,9 @@ class Command_cat(HoneyPotCommand):
             # Live exec-channel stdin (e.g. `cat > file`): the bytes were
             # streamed to the stdin log rather than buffered as input_data, so
             # start() left us parked for EOF. Emit them now, verbatim unless
-            # line numbering was requested, so a redirect target is not left
+            # an option changes the output, so a redirect target is not left
             # empty.
-            if self.number:
+            if self.formatting():
                 self.output(data)
             else:
                 self.writeBytes(data)

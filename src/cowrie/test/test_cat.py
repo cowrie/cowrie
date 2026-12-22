@@ -92,6 +92,62 @@ class ShellCatCommandTests(unittest.TestCase):
                 self.proto.lineReceived(line)
                 self.assertEqual(self.tr.value(), expected + PROMPT)
 
+    def test_cat_options_change_the_output(self) -> None:
+        # The options cat accepts and lists in --help, checked against GNU
+        # cat 9.1.
+        for line, expected in (
+            (
+                b"printf 'a\\n\\nb\\n' | cat -b",
+                b"     1\ta\n\n     2\tb\n",
+            ),
+            (
+                b"printf 'a\\n\\nb\\n' | cat -bn",
+                b"     1\ta\n\n     2\tb\n",
+            ),
+            (b"printf 'a\\n\\n\\n\\nb\\n' | cat -s", b"a\n\nb\n"),
+            (b"printf '\\n\\n\\na\\n' | cat -s", b"\na\n"),
+            (
+                b"printf 'a\\n\\n\\nb\\n' | cat -sn",
+                b"     1\ta\n     2\t\n     3\tb\n",
+            ),
+            (b"printf 'a\\n\\nb' | cat -E", b"a$\n$\nb"),
+            (b"printf 'a\\tb\\n' | cat -T", b"a^Ib\n"),
+            (b"printf 'a\\tb\\001\\n' | cat -v", b"a\tb^A\n"),
+            (b"printf '\\177\\211\\351\\377\\n' | cat -v", b"^?M-^IM-iM-^?\n"),
+            (b"printf 'a\\tb\\001\\n' | cat -A", b"a^Ib^A$\n"),
+            (b"printf 'a\\tb\\001\\n' | cat -e", b"a\tb^A$\n"),
+            (b"printf 'a\\tb\\001\\n' | cat -t", b"a^Ib^A\n"),
+            (b"printf 'a\\tb\\n' | cat -u", b"a\tb\n"),
+            (
+                b"printf 'a\\n\\n\\nb\\tc\\n' | cat --number-nonblank"
+                b" --squeeze-blank --show-ends --show-tabs",
+                b"     1\ta$\n$\n     2\tb^Ic$\n",
+            ),
+            (b"printf '\\001\\n' | cat --show-all", b"^A$\n"),
+            (b"printf '\\001\\n' | cat --show-nonprinting", b"^A\n"),
+        ):
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line)
+                self.assertEqual(self.tr.value(), expected + PROMPT)
+
+    def test_cat_options_carry_over_files(self) -> None:
+        # Line numbers, runs of empty lines and a line without a newline
+        # go on from one file to the next.
+        self.proto.lineReceived(b"printf 'a' > f1; printf 'b\\n\\n' > f2")
+        self.proto.lineReceived(b"printf '\\nc\\n' > f3")
+        self.tr.clear()
+        self.proto.lineReceived(b"cat -ns f1 f2 f3")
+        self.assertEqual(self.tr.value(), b"     1\tab\n     2\t\n     3\tc\n" + PROMPT)
+
+    def test_cat_version(self) -> None:
+        self.proto.lineReceived(b"cat --version")
+        self.assertTrue(
+            self.tr.value().startswith(b"cat (GNU coreutils) 9.1\n"),
+            self.tr.value(),
+        )
+        self.assertTrue(self.tr.value().endswith(b"Stallman.\n" + PROMPT))
+
     def test_cat_command_004(self) -> None:
         self.proto.lineReceived(b"cat\n")
         self.proto.lineReceived(b"test\n")
