@@ -64,6 +64,8 @@ Unreleased
 * ``kill``, ``pkill``, ``killall``, ``pgrep`` and ``pidof`` work on the
   process list: a killed process leaves ``ps`` and ``top``.
 * New commands: ``sort``, ``basename`` and ``dirname``.
+* New commands: ``md5sum``, ``sha1sum``, ``sha224sum``, ``sha256sum``,
+  ``sha384sum`` and ``sha512sum``.
 * ``id`` takes the GNU coreutils options, such as ``-u`` and ``-un``,
   and names other users.
 * The shell runs a list that ends in ``&`` as a background job, and
