@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import configparser
 import getopt
-import random
 import re
 import stat
 import time
+from time import monotonic
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import UUID
 
@@ -22,8 +22,6 @@ if TYPE_CHECKING:
     from cowrie.shell.fs import HoneyPotFilesystem
 
 
-DRIVER_VERSION = "550.163.01"
-CUDA_VERSION = "12.4"
 GPU_UUID = "GPU-61c61e61-027b-49ce-9af3-5af297e005d1"
 GPU_BUS_ID = "00000000:01:00.0"
 
@@ -36,30 +34,52 @@ class GPUProfile(NamedTuple):
     fan: str
     ecc: str
     mig: str
-    driver: str = DRIVER_VERSION
-    cuda: str = CUDA_VERSION
+    driver: str
+    cuda: str
     bus_id: str = GPU_BUS_ID
     uuid: str = GPU_UUID
 
 
-PROFILES = {
-    "t4": GPUProfile("Tesla T4", 15360, 70, 10, "N/A", "0", "N/A"),
-    "rtx 3090": GPUProfile(
-        "NVIDIA GeForce RTX 3090", 24576, 350, 25, "0%", "N/A", "N/A"
-    ),
-    "rtx 4090": GPUProfile(
-        "NVIDIA GeForce RTX 4090", 24564, 450, 25, "0%", "N/A", "N/A"
-    ),
-    "a100": GPUProfile("NVIDIA A100-PCIE-40GB", 40536, 250, 35, "N/A", "0", "Disabled"),
-}
+class GPUSample(NamedTuple):
+    temperature: int
+    power: int
+    fan: int | None
+    memory_used: int
+    utilization: int | None
+    memory_utilization: int | None
+    pstate: str
+
+
 PATH = "/usr/bin/nvidia-smi"
 GPU_INDEX = 0
-MIN_TEMP, MAX_TEMP = 30, 50
+TELEMETRY_FIELDS = frozenset(
+    {
+        "temperature.gpu",
+        "utilization.gpu",
+        "utilization.memory",
+        "power.draw",
+        "fan.speed",
+        "memory.used",
+        "pstate",
+    }
+)
+UNAVAILABLE_FIELDS = {
+    "clocks.current.graphics": "MHz",
+    "clocks.current.memory": "MHz",
+    "voltage.graphics": "mV",
+}
+CLOCK_ALIASES = {
+    "clocks.gr": "clocks.current.graphics",
+    "clocks.mem": "clocks.current.memory",
+}
 CSV_UNITS = {
     "memory.total": "MiB",
+    "memory.used": "MiB",
     "utilization.gpu": "%",
+    "utilization.memory": "%",
     "power.draw": "W",
     "fan.speed": "%",
+    **UNAVAILABLE_FIELDS,
 }
 _log = Logger()
 
@@ -72,7 +92,7 @@ SUMMARY = """{timestamp}
 |                                         |                        |               MIG M. |
 |=========================================+========================+======================|
 | {index:>3}  {profile.name:<30.30} Off |   {profile.bus_id} Off | {profile.ecc:>20} |
-| {fan:>4} {temperature:>2}C    P8   {power:>22} | {memory:>22} |      0%      Default |
+| {fan:>4} {sample.temperature:>2}C    {sample.pstate}   {power:>22} | {memory:>22} |    {utilization:>4}      Default |
 |                                         |                        | {profile.mig:>20} |
 +-----------------------------------------+------------------------+----------------------+
 
@@ -81,7 +101,7 @@ SUMMARY = """{timestamp}
 |  GPU   GI   CI        PID   Type   Process name                              GPU Memory |
 |        ID   ID                                                               Usage      |
 |=========================================================================================|
-|  No running processes found                                                             |
+|  {process_status:<87}|
 +-----------------------------------------------------------------------------------------+
 """
 
@@ -141,14 +161,9 @@ def install(filesystem: HoneyPotFilesystem) -> GPUProfile | None:
     try:
         if not CowrieConfig.getboolean("shell", "nvidia_smi_enabled", fallback=False):
             return None
-        name = CowrieConfig.get("shell", "nvidia_smi_profile", fallback="T4")
-        key = name.strip().lower()
-        profile = custom_profile() if key == "custom" else PROFILES.get(key)
+        profile = custom_profile()
     except (configparser.Error, ValueError) as error:
         _log.warn("Invalid nvidia-smi configuration: {error}", error=error)
-        return None
-    if profile is None:
-        _log.warn("Unknown nvidia-smi GPU profile {profile!r}", profile=name)
         return None
     if filesystem.exists(PATH):
         return profile if filesystem.isfile(PATH) else None
@@ -169,24 +184,36 @@ class Command_nvidia_smi(HoneyPotCommand):
         else:
             self.query(profile)
 
-    def sample(self, profile: GPUProfile) -> tuple[int, int, int | None]:
-        """Return temperature, idle power, and supported fan speed together."""
+    def sample(self, profile: GPUProfile) -> GPUSample:
+        """Sample a workload cycle at the connection's current elapsed second."""
         server = self.protocol.user.server
-        previous = server.gpu_temperature
-        temperature = (
-            random.randint(35, 40)
-            if previous is None
-            else max(MIN_TEMP, min(MAX_TEMP, previous + random.choice((-1, 1))))
-        )
-        server.gpu_temperature = temperature
-        power = max(
-            0, min(profile.power_limit, profile.idle_power + (temperature - 35) // 5)
-        )
-        fan = None
+        now = monotonic()
+        if server.gpu_started_at is None:
+            server.gpu_started_at = now
+        second = int(now - server.gpu_started_at) % 44
+        # Load ramps up, holds, then stops. Heat builds more slowly and lingers.
+        load = max(0.0, min(1.0, (second - 4) / 8, (26 - second) / 6))
+        heat = max(0.0, min(1.0, (second - 5) / 15, (44 - second) / 24))
+        temperature = round(34 + 24 * heat)
+        fan: int | None = None
         if profile.fan != "N/A":
             speed = int(profile.fan.removesuffix("%"))
             fan = min(100, speed + max(0, temperature - 40))
-        return temperature, power, fan
+        # NVIDIA's aggregate utilization counters are unavailable in MIG mode.
+        utilization = None if profile.mig == "Enabled" else round(70 * load)
+        memory_utilization = None if profile.mig == "Enabled" else round(42 * load)
+        return GPUSample(
+            temperature,
+            round(
+                profile.idle_power
+                + (profile.power_limit - profile.idle_power) * 0.7 * load
+            ),
+            fan,
+            round(profile.memory * 0.4 * load),
+            utilization,
+            memory_utilization,
+            "P2" if load else "P8",
+        )
 
     def query(self, profile: GPUProfile) -> None:
         try:
@@ -206,25 +233,31 @@ class Command_nvidia_smi(HoneyPotCommand):
             return
 
         fields = [field.strip() for field in flags["--query-gpu"].split(",")]
+        fields = [CLOCK_ALIASES.get(field, field) for field in fields]
         values = {
             "index": str(GPU_INDEX),
             "name": profile.name,
             "memory.total": f"{profile.memory} MiB",
-            "temperature.gpu": "",
-            "utilization.gpu": "0 %",
-            "power.draw": "",
-            "fan.speed": "",
+            **dict.fromkeys(UNAVAILABLE_FIELDS, "N/A"),
         }
         for field in fields:
-            if field not in values:
+            if field not in values and field not in TELEMETRY_FIELDS:
                 self.errorWrite(f'Field "{field}" is not a valid field to query.\n')
                 self.exit_code = 2
                 return
-        if {"temperature.gpu", "power.draw", "fan.speed"}.intersection(fields):
-            temperature, power, fan = self.sample(profile)
-            values["temperature.gpu"] = str(temperature)
-            values["power.draw"] = f"{power:.2f} W"
-            values["fan.speed"] = "N/A" if fan is None else f"{fan} %"
+        if TELEMETRY_FIELDS.intersection(fields):
+            sample = self.sample(profile)
+            values.update(
+                {
+                    "temperature.gpu": str(sample.temperature),
+                    "power.draw": f"{sample.power:.2f} W",
+                    "fan.speed": percent(sample.fan, " "),
+                    "memory.used": f"{sample.memory_used} MiB",
+                    "utilization.gpu": percent(sample.utilization, " "),
+                    "utilization.memory": percent(sample.memory_utilization, " "),
+                    "pstate": sample.pstate,
+                }
+            )
         if output_format == "csv":
             headers = (
                 f"{field} [{CSV_UNITS[field]}]" if field in CSV_UNITS else field
@@ -234,18 +267,26 @@ class Command_nvidia_smi(HoneyPotCommand):
         self.write(", ".join(values[field] for field in fields) + "\n")
 
     def summary(self, profile: GPUProfile) -> None:
-        temperature, power, fan = self.sample(profile)
+        sample = self.sample(profile)
         self.write(
             SUMMARY.format(
                 timestamp=time.asctime(),
                 index=GPU_INDEX,
                 profile=profile,
-                temperature=temperature,
-                power=f"{power}W / {profile.power_limit}W",
-                fan="N/A" if fan is None else f"{fan}%",
-                memory=f"0MiB / {profile.memory}MiB",
+                sample=sample,
+                power=f"{sample.power}W / {profile.power_limit}W",
+                fan=percent(sample.fan),
+                memory=f"{sample.memory_used}MiB / {profile.memory}MiB",
+                utilization=percent(sample.utilization),
+                process_status="Process information unavailable"
+                if sample.pstate == "P2"
+                else "No running processes found",
             )
         )
+
+
+def percent(value: int | None, space: str = "") -> str:
+    return "N/A" if value is None else f"{value}{space}%"
 
 
 commands = {PATH: Command_nvidia_smi}

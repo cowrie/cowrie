@@ -132,7 +132,7 @@ class CowrieServer:
     def __init__(self, realm: IRealm) -> None:
         self.fs: fs.HoneyPotFilesystem | None = None
         self.gpu_profile: nvidia_smi.GPUProfile | None = None
-        self.gpu_temperature: int | None = None
+        self.gpu_started_at: float | None = None
         self.cpu = CpuAllowance()
         self.expansion = ExpansionAllowance()
         self.process = None
