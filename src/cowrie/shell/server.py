@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from twisted.logger import Logger
 
+from cowrie.commands import nvidia_smi
 from cowrie.core.artifact import store_by_hash
 from cowrie.core.config import CowrieConfig
 from cowrie.core.resources import open_data_binary
@@ -130,6 +131,8 @@ class CowrieServer:
 
     def __init__(self, realm: IRealm) -> None:
         self.fs: fs.HoneyPotFilesystem | None = None
+        self.gpu_profile: nvidia_smi.GPUProfile | None = None
+        self.gpu_temperature: int | None = None
         self.cpu = CpuAllowance()
         self.expansion = ExpansionAllowance()
         self.process = None
@@ -200,6 +203,7 @@ class CowrieServer:
         if self.fs is not None:
             return
         self.fs = fs.HoneyPotFilesystem(self.arch, home)
+        self.gpu_profile = nvidia_smi.install(self.fs)
 
         processes = CowrieConfig.get("shell", "processes", fallback=None)
         try:

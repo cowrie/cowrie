@@ -570,6 +570,14 @@ log_raw = false
 # processes = /path/to/custom-cmdoutput.json
 
 
+# Emulate one GPU through /usr/bin/nvidia-smi in the virtual shell.
+# Supports the summary, -L, and --query-gpu with --format=csv or csv,noheader.
+# Profiles: T4, RTX 3090, RTX 4090, A100 (PCIe 40 GB), or custom.
+# Set custom specifications in [nvidia_smi] when selecting custom.
+nvidia_smi_enabled = false
+nvidia_smi_profile = T4
+
+
 # Fake architectures/OS
 # When Cowrie receives a command like /bin/cat XXXX (where XXXX is an executable)
 # it replies with the content of a dummy executable bundled with cowrie
@@ -711,6 +719,23 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 # logged.
 # (default: 1048576)
 #max_heredoc_size = 1048576
+
+
+[nvidia_smi]
+# Required for the custom GPU profile.
+# name = NVIDIA H100 80GB HBM3
+# memory_mib = 81559
+# power_limit_w = 700
+# idle_power_w = 72
+# driver_version = 550.54.15
+# cuda_version = 12.4
+
+# Optional. Use N/A for unsupported fan, ECC, or MIG readings.
+# fan = N/A
+# ecc_errors = 0
+# mig_mode = Disabled
+# pci_bus_id = 00000000:17:00.0
+# uuid = GPU-61c61e61-027b-49ce-9af3-5af297e005d1
 
 
 # ============================================================================
