@@ -13,7 +13,7 @@ from configparser import ConfigParser
 from typing import Any
 from unittest.mock import patch
 
-from twisted.internet import defer
+from twisted.internet import defer, threads
 
 try:
     from botocore.stub import Stubber
@@ -72,7 +72,7 @@ class UploadTests(unittest.TestCase):
             if uploaded:
                 stub.add_response("put_object", {})
             failures: list[Any] = []
-            with patch.object(s3.threads, "deferToThread", defer.maybeDeferred):
+            with patch.object(threads, "deferToThread", defer.maybeDeferred):
                 out.upload("sha", __file__).addErrback(failures.append)
             stub.assert_no_pending_responses()
         self.assertEqual(bool(failures), head_status == 500)
