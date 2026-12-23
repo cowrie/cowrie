@@ -69,6 +69,7 @@ command_modules = [
     "ssh",
     "su",
     "sudo",
+    "systemctl",
     "tar",
     "tee",
     "test",
