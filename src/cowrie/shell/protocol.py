@@ -11,7 +11,7 @@ import socket
 import time
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING
 
 from twisted.conch import recvline
 from twisted.conch.insults import insults
@@ -20,6 +20,7 @@ from twisted.logger import Logger
 from twisted.protocols.policies import TimeoutMixin
 
 import cowrie.commands
+from cowrie.commands import nvidia_smi
 from cowrie.core.config import CowrieConfig
 from cowrie.core.resources import list_data_files, read_data_bytes
 from cowrie.shell import command, honeypot, procfs
@@ -65,7 +66,8 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
     # instances created without __init__ (tests).
     _process_ended: bool = False
 
-    commands: ClassVar[dict[str, type[command.HoneyPotCommand]]] = {}
+    # Protocols with optional commands copy this registry before adding them.
+    commands: dict[str, type[command.HoneyPotCommand]] = {}  # noqa: RUF012
     for c in cowrie.commands.command_modules:
         try:
             module = import_module(f"cowrie.commands.{c}")
@@ -78,6 +80,8 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         self.environ = avatar.environ
         self.hostname: str = self.user.server.hostname
         self.fs = self.user.server.fs
+        if getattr(self.user.server, "gpu_profile", None) is not None:
+            self.commands = self.commands | nvidia_smi.commands
         # The stdio wiring being handed to the command now starting, which the
         # command keeps as its own (HoneyPotCommand.pp). It stays set to the
         # most recently started command's afterwards, which is what a capture

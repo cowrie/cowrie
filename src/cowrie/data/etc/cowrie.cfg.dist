@@ -570,6 +570,12 @@ log_raw = false
 # processes = /path/to/custom-cmdoutput.json
 
 
+# Emulate one GPU through /usr/bin/nvidia-smi in the virtual shell.
+# Supports the summary, -L, and --query-gpu with --format=csv or csv,noheader.
+# Set the GPU specifications in [nvidia_smi].
+nvidia_smi_enabled = false
+
+
 # Fake architectures/OS
 # When Cowrie receives a command like /bin/cat XXXX (where XXXX is an executable)
 # it replies with the content of a dummy executable bundled with cowrie
@@ -711,6 +717,23 @@ ssh_version = OpenSSH_7.9p1, OpenSSL 1.1.1a  20 Nov 2018
 # logged.
 # (default: 1048576)
 #max_heredoc_size = 1048576
+
+
+[nvidia_smi]
+# Required when GPU emulation is enabled. Set these to match the device.
+# name =
+# memory_mib =
+# power_limit_w =
+# idle_power_w =
+# driver_version =
+# cuda_version =
+
+# Optional. Use N/A for unsupported fan, ECC, or MIG readings.
+# fan = N/A
+# ecc_errors = N/A
+# mig_mode = N/A
+# pci_bus_id =
+# uuid =
 
 
 # ============================================================================

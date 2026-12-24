@@ -61,3 +61,60 @@ The command still needs an entry in the virtual filesystem pickle, the same
 way files in ``honeyfs`` need matching metadata. If a command is not present
 under ``txtcmds_path``, Cowrie falls back to the bundled ``cowrie.data/txtcmds``
 output.
+
+Emulating an NVIDIA GPU
+***********************
+
+Enable one emulated GPU in ``cowrie.cfg`` for the shell backend::
+
+  [shell]
+  nvidia_smi_enabled = true
+
+  [nvidia_smi]
+  name = NVIDIA Example GPU
+  memory_mib = 24576
+  power_limit_w = 300
+  idle_power_w = 25
+  driver_version = 550.163.01
+  cuda_version = 12.4
+
+The feature is disabled by default. Replace the example specifications with
+those of the GPU you want to emulate. Existing installations that selected a
+preset must provide these values under ``[nvidia_smi]``. Configurations that
+already define their GPU there continue to work.
+
+The name must be printable ASCII without commas or double quotes. Memory and
+power limits must be positive integers, and idle power must be between zero
+and the limit. Optional ``fan`` sets the baseline from ``0%`` through ``100%``.
+Optional ``ecc_errors`` takes a nonnegative integer and ``mig_mode`` accepts
+``Enabled`` or ``Disabled``. The three fields default to ``N/A``. The optional
+``pci_bus_id`` and ``uuid`` override the emulated PCI address and GPU UUID.
+Missing or invalid specifications leave GPU emulation disabled.
+
+The command supports the default summary, ``-L``, and queries such as::
+
+  nvidia-smi --query-gpu=index,name,memory.total --format=csv
+
+Use ``--format=csv,noheader`` to omit the header. The query fields include
+``index``, ``name``, ``memory.total``, ``memory.used``, ``temperature.gpu``,
+``utilization.gpu``, ``utilization.memory``, ``power.draw``, ``fan.speed``,
+and ``pstate``. ``clocks.current.graphics``, ``clocks.current.memory`` and
+their aliases ``clocks.gr`` and ``clocks.mem`` report ``N/A`` because the
+emulator has no clock specifications. The optional ``voltage.graphics``
+query also reports ``N/A``. Unsupported fans and aggregate utilization in
+MIG mode report ``N/A``.
+
+The first telemetry read starts a cycle for that connection. Idle, ramp-up,
+sustained load, and cooldown are sampled by elapsed seconds. Utilization,
+memory use, power, and performance state follow the same synthetic activity.
+Temperature gradually rises and cools, and a supported fan responds to it.
+Summary and CSV reads within the same elapsed second use the same values.
+During an emulated workload the summary reports process information as
+unavailable because the aggregate readings have no corresponding process.
+
+With emulation enabled, the exact path ``/usr/bin/nvidia-smi`` runs the
+registered command directly. When Cowrie resolves ``nvidia-smi`` through
+``PATH``, or finds it through an alternate path such as ``/bin/nvidia-smi``
+on a merged ``/usr`` filesystem, it uses matching ``txtcmds`` output first.
+Move any existing static ``nvidia-smi`` output outside ``txtcmds_path`` to use
+the emulation for those invocations as well.
