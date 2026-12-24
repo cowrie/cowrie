@@ -147,7 +147,7 @@ class Output(cowrie.core.output.Output):
             m["fields"].update(
                 {
                     "username": event["username"],
-                    "password": event["password"],
+                    "password": event.get("password", ""),
                 }
             )
 

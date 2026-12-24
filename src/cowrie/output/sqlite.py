@@ -96,7 +96,7 @@ class Output(cowrie.core.output.Output):
                     event["session"],
                     1,
                     event["username"],
-                    event["password"],
+                    event.get("password", ""),
                     event["timestamp"],
                 ),
             )
@@ -109,7 +109,7 @@ class Output(cowrie.core.output.Output):
                     event["session"],
                     0,
                     event["username"],
-                    event["password"],
+                    event.get("password", ""),
                     event["timestamp"],
                 ),
             )
@@ -141,7 +141,7 @@ class Output(cowrie.core.output.Output):
                 (
                     event["session"],
                     event["timestamp"],
-                    event["url"],
+                    event.get("url", ""),
                     event["outfile"],
                     event["shasum"],
                 ),
@@ -151,7 +151,13 @@ class Output(cowrie.core.output.Output):
             self.simpleQuery(
                 "INSERT INTO `downloads` (`session`, `timestamp`, `url`, `outfile`, `shasum`) "
                 "VALUES (?, ?, ?, ?, ?)",
-                (event["session"], event["timestamp"], event["url"], None, None),
+                (
+                    event["session"],
+                    event["timestamp"],
+                    event.get("url", ""),
+                    None,
+                    None,
+                ),
             )
 
         elif event["eventid"] == "cowrie.session.file_upload":

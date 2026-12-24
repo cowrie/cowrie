@@ -108,5 +108,32 @@ class TelegramHtmlEscapingTests(unittest.TestCase):
         self.assertIn("<pre>ls</pre>", sent[0])
 
 
+class TelegramLoginTests(unittest.TestCase):
+    def test_login_with_a_public_key_is_reported(self) -> None:
+        """A login with a public key has a fingerprint and no password."""
+        out, sent = _make()
+
+        out.write(
+            _event(
+                eventid="cowrie.login.success",
+                username="root",
+                key="ssh-rsa AAAA",
+                fingerprint="aa:bb",
+            )
+        )
+
+        self.assertIn("Username: <code>root</code>", sent[0])
+        self.assertIn("Key: <code>aa:bb</code>", sent[0])
+        self.assertNotIn("Password", sent[0])
+
+    def test_login_without_authentication_is_reported(self) -> None:
+        out, sent = _make()
+
+        out.write(_event(eventid="cowrie.login.success", username="root"))
+
+        self.assertIn("Username: <code>root</code>", sent[0])
+        self.assertNotIn("Password", sent[0])
+
+
 if __name__ == "__main__":
     unittest.main()

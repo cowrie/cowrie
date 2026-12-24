@@ -52,7 +52,10 @@ class Output(cowrie.core.output.Output):
 
         if event["eventid"] == "cowrie.login.success":
             msgtxt += "\nUsername: <code>" + esc(event["username"]) + "</code>"
-            msgtxt += "\nPassword: <code>" + esc(event["password"]) + "</code>"
+            if "password" in event:
+                msgtxt += "\nPassword: <code>" + esc(event["password"]) + "</code>"
+            elif "fingerprint" in event:
+                msgtxt += "\nKey: <code>" + esc(event["fingerprint"]) + "</code>"
             self.send_message(msgtxt)
         elif event["eventid"] in ["cowrie.command.failed", "cowrie.command.input"]:
             msgtxt += "\nCommand: <pre>" + esc(event["input"]) + "</pre>"
