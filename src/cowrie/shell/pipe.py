@@ -207,7 +207,12 @@ class PipeProtocol:
                 self.targets.pop(op["fd"], None)
 
         if isinstance(pending_stdin, str):
-            self.input_data = self.protocol.fs.file_contents(pending_stdin)
+            try:
+                self.input_data = self.protocol.fs.file_contents(pending_stdin)
+            except IsADirectoryError:
+                # A shell can open a directory for reading; there is nothing
+                # to read from it.
+                self.input_data = b""
         elif pending_stdin is not None:
             self.input_data = pending_stdin
 

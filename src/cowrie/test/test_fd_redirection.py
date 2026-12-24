@@ -779,6 +779,16 @@ class RedirectIntoExistingPathTests(unittest.TestCase):
         output = run_session(b"echo new >> /tmp/newfile", b"ls -l /tmp/newfile")
         self.assertTrue(output.startswith(b"-rw-r--r-- 1 root root 4 "), output)
 
+    def test_directory_as_input_reads_nothing(self) -> None:
+        # The open succeeds, so the command runs, as in bash.
+        for line, expected in (
+            (b"echo hi < /etc; echo $?", b"hi\n0\n"),
+            (b": < /etc; echo $?", b"0\n"),
+            (b"{ echo a; } < /root; echo $?", b"a\n0\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(run_session(line), expected)
+
     def test_directory_target_is_an_error(self) -> None:
         for line, word in (
             (b"echo x > /etc", b"/etc"),
