@@ -24,7 +24,9 @@ class Command_sleep(HoneyPotCommand):
     Sleep
     """
 
-    pattern = re.compile(r"^(\d+)[mhs]?$")
+    # A decimal number as GNU sleep reads it. float() alone would also take
+    # "nan" and "1_0", which GNU sleep refuses.
+    pattern = re.compile(r"((?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)[smhd]?")
 
     def print_usage_error(self, error_msg: str = "") -> None:
         """Print usage error message"""
@@ -95,16 +97,16 @@ Written by Jim Meyering and Paul Eggert.
         # Handle multiple arguments
         # From help: given two or more arguments,
         # pause for the amount of timespecified by the sum of their values
-        _time = 0
+        _time = 0.0
         for arg in arglist:
-            m = re.match(self.pattern, arg)
+            m = self.pattern.fullmatch(arg)
             if not m:
                 self.print_usage_error(f"invalid time interval ‘{arg}’")
                 self.exit(1)
                 return
 
-            # Ignore time suffix (s/m/h) and accumulate value as seconds
-            _time += int(m.group(1))
+            # Ignore time suffix (s/m/h/d) and accumulate value as seconds
+            _time += float(m.group(1))
 
         self.callLater(_time, self.exit)
 
