@@ -159,7 +159,7 @@ class Output(cowrie.core.output.Output):
                     event["session"],
                     1,
                     event["username"],
-                    event["password"],
+                    event.get("password", ""),
                     event["time"],
                 ),
             )
@@ -172,7 +172,7 @@ class Output(cowrie.core.output.Output):
                     event["session"],
                     0,
                     event["username"],
-                    event["password"],
+                    event.get("password", ""),
                     event["time"],
                 ),
             )
