@@ -51,6 +51,7 @@ command_modules = [
     "nc",
     "netstat",
     "nohup",
+    "nproc",
     "passwd",
     "perl",
     "php",
