@@ -37,6 +37,7 @@ IGNORECASE = regex.IGNORECASE
 MULTILINE = regex.MULTILINE
 Match = regex.Match
 error = regex.error
+escape = regex.escape
 
 T = TypeVar("T")
 
