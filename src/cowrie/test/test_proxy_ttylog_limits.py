@@ -30,6 +30,19 @@ DEFAULT_LIMIT = 10485760
 CHUNK = b"x" * 65536
 
 
+class TTYLogDirectoryTests(unittest.TestCase):
+    """A tty log directory removed while Cowrie runs is created again."""
+
+    def test_open_creates_missing_directory(self) -> None:
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base)
+        logfile = os.path.join(base, "tty", "day", "session.log")
+
+        ttylog.ttylog_open(logfile, 0.0)
+
+        self.assertTrue(os.path.isfile(logfile))
+
+
 class ProxyTTYLogLimitTests(unittest.TestCase):
     """Whatever the backend sends is recorded; past ttylog_limit_size the
     proxy stops recording instead of filling the disk."""
