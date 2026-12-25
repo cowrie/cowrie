@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from cowrie.core.events import printable
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.pipe import PipeProtocol
 
@@ -86,10 +87,13 @@ class Command_busybox(HoneyPotCommand):
             self.exit()
             return
 
+        # An argument can carry line breaks expanded from a command's
+        # output; escape them so this stays one log line, as the shell's
+        # own Command found diagnostic does.
         self.protocol.events.dispatch(
             "cowrie.command.success",
             "Command found: %(input)s",
-            input=line,
+            input=printable(line),
         )
         pp = PipeProtocol(
             self.protocol,
