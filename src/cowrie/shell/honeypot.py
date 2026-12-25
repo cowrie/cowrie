@@ -83,15 +83,34 @@ MAX_FUNCTION_DEPTH = 1000
 ASSIGNMENT_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 
 
+# Most characters of an expanded command kept in a log line or event. The
+# line as typed is already recorded by the cowrie.command.input event; the
+# expanded form is a diagnostic, and an argument expanded from a command's
+# output can run to the connection's whole expansion allowance (1 MiB by
+# default), so logging it in full would let one command flood the log.
+MAX_LOGGED_COMMAND = 1024
+
+
+def _bounded_command(command: str) -> str:
+    """Keep at most MAX_LOGGED_COMMAND characters of ``command``, noting
+    how many were left out so a truncated value is never mistaken for the
+    whole command."""
+    if len(command) <= MAX_LOGGED_COMMAND:
+        return command
+    omitted = len(command) - MAX_LOGGED_COMMAND
+    return f"{command[:MAX_LOGGED_COMMAND]}... [{omitted} more characters]"
+
+
 def _single_line(command: str) -> str:
     """Escape what does not print so one command stays on one log line.
 
     An argument can carry line breaks and terminal control sequences, typed
     inside quotes or expanded from a command's output. The Command found
     diagnostic writes this text straight to the log, so it is escaped the
-    way the event lines around it are.
+    way the event lines around it are, and bounded like the command in a
+    cowrie.command.failed event.
     """
-    return printable(command)
+    return _bounded_command(printable(command))
 
 
 class ExpansionLimitReached(Exception):
@@ -1532,7 +1551,7 @@ class HoneyPotShell:
             self.protocol.events.dispatch(
                 "cowrie.command.failed",
                 "Command not found: %(input)s",
-                input=cmd + " " + " ".join(args),
+                input=_bounded_command(cmd + " " + " ".join(args)),
             )
             if exec_seen:
                 # exec reports a failed lookup as its own error.
