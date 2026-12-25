@@ -63,6 +63,7 @@ command_modules = [
     "rm",
     "scp",
     "sed",
+    "seq",
     "service",
     "shutdown",
     "sleep",
