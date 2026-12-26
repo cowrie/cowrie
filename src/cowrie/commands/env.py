@@ -28,6 +28,8 @@ ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 
 class Command_env(HoneyPotCommand):
     consumes_stdin = True
+    # Set by the child command's exit() before resume() runs.
+    last_exit_code: int = 0
 
     def start(self) -> None:
         ignore = False
