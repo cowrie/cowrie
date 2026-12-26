@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 sudu787
+#
 # SPDX-License-Identifier: BSD-3-Clause
 """Tests for proxy backend username mapping."""
 
