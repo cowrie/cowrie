@@ -56,13 +56,15 @@ def playlog(fd, settings):
 
         if str(tty) == str(currtty) and op == OP_WRITE:
             # the first stream seen is considered 'output'
-            if prefdir == 0:
+            # TYPE_INTERACT is for exec commands, don't use it to set prefdir
+            if prefdir == 0 and direction != TYPE_INTERACT:
                 prefdir = direction
             if direction == TYPE_INTERACT:
                 color = COLOR_INTERACT
             elif direction == TYPE_INPUT:
                 color = COLOR_INPUT
-            if direction == prefdir:
+            # TYPE_INTERACT (exec command) is always shown
+            if direction == prefdir or direction == TYPE_INTERACT:
                 curtime = float(sec) + float(usec) / 1000000
                 if prevtime != 0:
                     sleeptime = curtime - prevtime
