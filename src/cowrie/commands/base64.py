@@ -109,7 +109,7 @@ Written by Simon Josefsson.
                 else:
                     self.wrap = int(digits or "0")
 
-        if len(args) == 0:
+        if len(args) == 0 or args == ["-"]:
             if self.input_data is not None:
                 self.dojob(self.input_data)
             else:

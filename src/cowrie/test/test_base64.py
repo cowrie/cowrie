@@ -52,6 +52,13 @@ class ShellBase64CommandTests(unittest.TestCase):
         self.proto.lineReceived(b"printf '' | base64 -d")
         self.assertEqual(self.tr.value(), PROMPT)
 
+    def test_dash_operand_reads_standard_input(self) -> None:
+        self.proto.lineReceived(b"printf cowrie | base64 -")
+        self.assertEqual(self.tr.value(), b"Y293cmll\n" + PROMPT)
+        self.tr.clear()
+        self.proto.lineReceived(b"printf Y293cmll | base64 -d -")
+        self.assertEqual(self.tr.value(), b"cowrie" + PROMPT)
+
     def test_base64_empty_file(self) -> None:
         self.proto.lineReceived(b"base64 /dev/null")
         self.assertEqual(self.tr.value(), PROMPT)
