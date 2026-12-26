@@ -74,15 +74,36 @@ class UserDB:
                 )
                 dblines = _USERDB_DEFAULTS
 
+        # The second field can name a proxy backend account. Keep the rules
+        # in file order, including entries using the legacy x placeholder.
+        self.backend_users: list[tuple[Pattern[bytes] | bytes, bytes]] = []
         for user in dblines:
             if not user.startswith("#"):
                 try:
-                    login = user.split(":")[0].encode("utf8")
-                    password = user.split(":")[2].strip().encode("utf8")
+                    fields = user.split(":")
+                    login = fields[0].encode("utf8")
+                    backend_user = fields[1].strip().encode("utf8")
+                    password = fields[2].strip().encode("utf8")
                 except IndexError:
                     continue
                 else:
                     self.adduser(login, password)
+                    self.backend_users.append((self.re_or_bytes(login), backend_user))
+
+    def backend_username(self, username: bytes) -> bytes | None:
+        """Return the first matching username's optional proxy account.
+
+        The mapping is per frontend username, independent of password rules.
+        Empty, legacy and invalid account names use the configured default.
+        """
+        for rule, backend_user in self.backend_users:
+            if self.match_rule(rule, username):
+                if backend_user != b"x" and re.fullmatch(
+                    rb"[A-Za-z_][A-Za-z0-9_.-]*\$?", backend_user
+                ):
+                    return backend_user
+                return None
+        return None
 
     def checklogin(
         self, thelogin: bytes, thepasswd: bytes, src_ip: str = "0.0.0.0"
@@ -135,6 +156,16 @@ class UserDB:
 
         p = self.re_or_bytes(passwd)
         self.userdb[(user, p)] = policy
+
+
+def proxy_backend_username(username: bytes | None) -> bytes:
+    """Resolve a proxy account without changing frontend authentication."""
+    default = CowrieConfig.get("proxy", "backend_user").encode()
+    if username is not None and CowrieConfig.getboolean(
+        "proxy", "use_userdb_backend_user", fallback=False
+    ):
+        return UserDB().backend_username(username) or default
+    return default
 
 
 class AuthRandom:

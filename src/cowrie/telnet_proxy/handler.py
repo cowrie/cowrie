@@ -15,6 +15,7 @@ from enum import Enum, auto
 from twisted.logger import Logger
 
 from cowrie.core import ttylog
+from cowrie.core.auth import proxy_backend_username
 from cowrie.core.checkers import HoneypotPasswordChecker
 from cowrie.core.config import CowrieConfig
 from cowrie.core.events import MAX_COMMAND_INPUT
@@ -259,6 +260,7 @@ class TelnetHandler:
                 "User input login: {username}",
                 username=self.usernameState.decode("unicode-escape"),
             )
+            self.backendLogin = proxy_backend_username(self.usernameState)
             # actually send to backend
             self.currentData = self.backendLogin + b"\r" + terminatingChar
             self.sendData = True
@@ -351,6 +353,7 @@ class TelnetHandler:
         hasNegotiationLogin = negotiationLoginPattern.search(self.currentData)
         if hasNegotiationLogin:
             self.usernameState = hasNegotiationLogin.group(2)
+            self.backendLogin = proxy_backend_username(self.usernameState)
             username_str = self.usernameState.decode("unicode-escape")
             self._log.info(
                 "Detected username {username} in negotiation, spoofing for backend...",
@@ -380,5 +383,6 @@ class TelnetHandler:
             # spoof username in data sent
             # username is always sent correct, password is the one sent wrong if we don't want to authenticate
             self.currentData = negotiationLoginPattern.sub(
-                rb"\1" + self.backendLogin + rb"\3", self.currentData
+                lambda match: match.group(1) + self.backendLogin + match.group(3),
+                self.currentData,
             )

@@ -6,7 +6,9 @@
 # processing will stop on first match
 # 
 # Field #1 contains the username
-# Field #2 is currently unused
+# Field #2 is the proxy backend username when use_userdb_backend_user is
+# enabled in [proxy]. Use x to fall back to backend_user. The first matching
+# username rule supplies the mapping, regardless of its password rule.
 # Field #3 contains the password 
 # '*' for any username or password
 # '!' at the start of a password will not grant this password access
