@@ -9,13 +9,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from twisted.conch.ssh.common import getNS
 
 from cowrie.core.auth import UserDB, proxy_backend_username
 from cowrie.core.config import CowrieConfig
-from cowrie.ssh_proxy.client_transport import BackendSSHTransport
+from cowrie.ssh_proxy.client_transport import BackendSSHFactory, BackendSSHTransport
 from cowrie.telnet_proxy.handler import TelnetHandler
 
 
@@ -62,19 +62,18 @@ class ProxyUsernameMappingTests(unittest.TestCase):
         self.assertEqual(proxy_backend_username(b"admin"), b"fallback")
 
     def test_ssh_remembers_username_before_secure_connection(self) -> None:
-        transport = BackendSSHTransport.__new__(BackendSSHTransport)
-        transport.factory = SimpleNamespace(
-            server=SimpleNamespace(frontendAuthenticated=True, to_backend=Mock())
-        )
+        factory = BackendSSHFactory()
+        factory.server = SimpleNamespace(frontendAuthenticated=True, to_backend=Mock())
+        transport = BackendSSHTransport(factory)
         transport.canAuth = False
         transport.authSent = False
         transport.frontendTriedUsername = None
-        transport.sendPacket = Mock()
-        transport.authenticateBackend(b"admin", b"secret")
-        transport.sendPacket.assert_not_called()
-        transport.canAuth = True
-        transport.authenticateBackend()
-        payload = transport.sendPacket.call_args.args[1]
+        with patch.object(transport, "sendPacket") as send_packet:
+            transport.authenticateBackend(b"admin", b"secret")
+            send_packet.assert_not_called()
+            transport.canAuth = True
+            transport.authenticateBackend()
+            payload = send_packet.call_args.args[1]
         self.assertEqual(getNS(payload)[0], b"operator")
         queue = transport.factory.server.to_backend
         queue.release.assert_not_called()
@@ -85,8 +84,8 @@ class ProxyUsernameMappingTests(unittest.TestCase):
         handler = TelnetHandler.__new__(TelnetHandler)
         handler.currentData = b"admin\r\n"
         handler.usernameState = b""
-        handler.sendFrontend = Mock()
-        handler.processUsernameInput()
+        with patch.object(handler, "sendFrontend"):
+            handler.processUsernameInput()
         self.assertEqual(handler.currentData, b"operator\r\n")
 
     def test_telnet_negotiation_uses_mapped_username(self) -> None:
