@@ -242,17 +242,16 @@ class Command_seq(HoneyPotCommand):
         self, first: str, step: str, last: str, fmt: str | None, equal_width: bool
     ) -> list[str]:
         fixed = all(FIXED.fullmatch(arg.strip()) for arg in (first, step, last))
+        start, inc, end = (
+            Decimal(float(first)),
+            Decimal(float(step)),
+            Decimal(float(last)),
+        )
         if fixed:
             try:
                 start, inc, end = Decimal(first), Decimal(step), Decimal(last)
             except InvalidOperation:
                 fixed = False
-        if not fixed:
-            start, inc, end = (
-                Decimal(float(first)),
-                Decimal(float(step)),
-                Decimal(float(last)),
-            )
 
         values: list[Decimal] = []
         n = 0
