@@ -55,6 +55,20 @@ class ShellRmdirCommandTests(unittest.TestCase):
         self.assertIn(b"/tmp/AAA", self.tr.value())
 
 
+class RmdirIsolationTests(unittest.TestCase):
+    """rmdir in one session leaves every other session's filesystem alone."""
+
+    def test_rmdir_does_not_reach_other_sessions(self) -> None:
+        # Nothing may have written in this session yet: rmdir is its first
+        # change, while its filesystem is still the shared one.
+        proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+        proto.makeConnection(FakeTransport("", "31337"))
+        self.addCleanup(proto.connectionLost)
+        proto.lineReceived(b"rmdir /srv")
+        self.assertFalse(proto.fs.exists("/srv"))
+        self.assertTrue(FakeServer().fs.exists("/srv"))
+
+
 class ShellTouchCommandTests(unittest.TestCase):
     """Tests for cowrie/commands/fs.py touch."""
 
