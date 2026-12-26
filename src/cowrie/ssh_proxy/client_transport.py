@@ -15,6 +15,7 @@ from twisted.internet import defer, protocol
 from twisted.logger import Logger
 from twisted.protocols.policies import TimeoutMixin
 
+from cowrie.core.auth import proxy_backend_username
 from cowrie.core.config import CowrieConfig
 from cowrie.ssh_proxy.util import bin_string_to_hex, string_to_hex
 
@@ -53,6 +54,7 @@ class BackendSSHTransport(transport.SSHClientTransport, TimeoutMixin):
         self.factory: BackendSSHFactory = factory
         self.canAuth: bool = False
         self.authDone: bool = False
+        self.authSent: bool = False
 
         # keep these from when frontend authenticates
         self.frontendTriedUsername = None
@@ -82,40 +84,38 @@ class BackendSSHTransport(transport.SSHClientTransport, TimeoutMixin):
 
         # we keep these here in case frontend has authenticated and backend hasn't established the secure channel yet;
         # in that case, tried credentials are stored to be used whenever usearauth with backend can be performed
-        if tried_username and tried_password:
+        if tried_username is not None:
             self.frontendTriedUsername = tried_username
             self.frontendTriedPassword = tried_password
 
         # do nothing if frontend is not authenticated, or backend has not established a secure channel
-        if not self.factory.server.frontendAuthenticated or not self.canAuth:
+        if (
+            not self.factory.server.frontendAuthenticated
+            or not self.canAuth
+            or self.authSent
+        ):
             return
 
         # we authenticate with the backend using the credentials provided
         # TODO create the account in the backend before (contact the pool of VMs for example)
         # so these credentials from the config may not be needed after all
-        username = CowrieConfig.get("proxy", "backend_user")
+        username = proxy_backend_username(self.frontendTriedUsername)
         password = CowrieConfig.get("proxy", "backend_pass")
         self._log.info(
-            "Will auth with backend: {username}/{password}",
+            "Will auth with backend as {username!r}",
             username=username,
-            password=password,
         )
 
         self.sendPacket(5, bin_string_to_hex(b"ssh-userauth"))
         payload = (
-            bin_string_to_hex(username.encode())
+            bin_string_to_hex(username)
             + string_to_hex("ssh-connection")
             + string_to_hex("password")
             + b"\x00"
             + bin_string_to_hex(password.encode())
         )
+        self.authSent = True
         self.sendPacket(50, payload)
-
-        # send packets from the frontend that were waiting to go to the backend
-        self.factory.server.to_backend.release()
-
-        # backend auth is done, attackers will now be connected to the backend
-        self.authDone = True
 
     def connectionLost(self, reason=None):
         events = self.factory.server.events
@@ -151,8 +151,16 @@ class BackendSSHTransport(transport.SSHClientTransport, TimeoutMixin):
         self.factory.server.transport.loseConnection()
 
     def dispatchMessage(self, messageNum, payload):
-        if messageNum in [6, 52]:
-            return  # TODO consume these in authenticateBackend
+        if messageNum == 6:  # SSH_MSG_SERVICE_ACCEPT
+            return
+        if messageNum == 52 and self.authSent:  # SSH_MSG_USERAUTH_SUCCESS
+            self.authDone = True
+            self.factory.server.to_backend.release()
+            return
+        if messageNum == 51 and self.authSent:  # SSH_MSG_USERAUTH_FAILURE
+            self._log.info("Backend authentication failed")
+            self.transport.loseConnection()
+            return
 
         if messageNum == 98:
             # looking for RFC 4254 - 6.10. Returning Exit Status
