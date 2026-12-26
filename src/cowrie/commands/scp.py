@@ -131,9 +131,8 @@ class Command_scp(HoneyPotCommand):
             # Update the honeyfs to point to downloaded file. The entry is
             # absent when mkfile could not create it (e.g. the filesystem is at
             # its new-file quota), in which case there is nothing to point at.
-            f = self.fs.getfile(fname)
-            if f:
-                self.fs.update_realfile(f, hash_path)
+            if self.fs.getfile(fname):
+                self.fs.update_realfile(fname, hash_path)
                 self.fs.chown(fname, self.user["uid"], self.user["gid"])
 
     def parse_scp_data(self, data: bytes) -> bytes:

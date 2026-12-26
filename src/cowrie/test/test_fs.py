@@ -287,8 +287,9 @@ class WalkerTests(unittest.TestCase):
 
 
 class CopyOnWriteTests(unittest.TestCase):
-    """Sessions share the base tree until they mutate it, then copy it once.
-    The shared base must never be mutated by a session."""
+    """Sessions share the base tree. A session copies the entries it changes,
+    with the directories above them, and shares the rest. The shared base must
+    never be mutated by a session."""
 
     def setUp(self) -> None:
         honeyfs._tree.cache_clear()
@@ -306,6 +307,62 @@ class CopyOnWriteTests(unittest.TestCase):
         self.assertIsNot(a.fs, b.fs)
         self.assertIn("only_in_a", a.listdir("/tmp"))
         self.assertNotIn("only_in_a", b.listdir("/tmp"))
+
+    def test_a_change_copies_only_the_entries_on_its_path(self) -> None:
+        base = honeyfs.get_tree()
+        a = fs.HoneyPotFilesystem("arch", "/root")
+        a.chmod("/etc/passwd", 0o600)
+        self.assertIsNot(a.getfile("/etc/passwd"), honeyfs._find(base, "/etc/passwd"))
+        self.assertIs(a.getfile("/etc/group"), honeyfs._find(base, "/etc/group"))
+        self.assertIs(a.getfile("/usr"), honeyfs._find(base, "/usr"))
+
+    def test_reading_after_a_change_copies_nothing(self) -> None:
+        a = fs.HoneyPotFilesystem("arch", "/root")
+        a.mkfile("/tmp/x", 0, 0, 0, 0o644)
+        self.assertTrue(a.exists("/etc/passwd"))
+        a.listdir("/etc")
+        a.file_contents("/etc/passwd")
+        self.assertIs(
+            a.getfile("/etc/passwd"), honeyfs._find(honeyfs.get_tree(), "/etc/passwd")
+        )
+
+    def test_a_change_through_a_symlink_lands_on_its_target(self) -> None:
+        a = fs.HoneyPotFilesystem("arch", "/root")
+        self.assertTrue(a.islink("/bin"))
+        a.chmod("/bin/ls", 0o700)
+        a.mkfile("/bin/new", 0, 0, 0, 0o644)
+        self.assertEqual(a.stat("/usr/bin/ls").st_mode & 0o777, 0o700)
+        self.assertTrue(a.exists("/usr/bin/new"))
+        self.assertTrue(a.islink("/bin"))
+
+    def test_no_change_reaches_the_base_tree(self) -> None:
+        """Each method that changes an entry, as the first one of a session
+        and on an entry of the base tree."""
+        base = honeyfs.get_tree()
+        snapshot = copy.deepcopy(base)
+        entry = _file_entry("linked")
+        changes = {
+            "mkfile": lambda f: f.mkfile("/etc/passwd", 0, 0, 0, 0o644),
+            "mkdir": lambda f: f.mkdir("/srv/new", 0, 0, 4096, 0o755),
+            "rmdir": lambda f: f.rmdir("/srv"),
+            "remove": lambda f: f.remove("/etc/passwd"),
+            "rename": lambda f: f.rename("/etc/passwd", "/etc/group"),
+            "rename a directory": lambda f: f.rename("/etc", "/srv/etc"),
+            "chmod": lambda f: f.chmod("/etc/passwd", 0),
+            "chown": lambda f: f.chown("/etc/passwd", 7, 7),
+            "utime": lambda f: f.utime("/etc/passwd", 1, 1),
+            "update_size": lambda f: f.update_size("/etc/passwd", 1),
+            "update_realfile": lambda f: f.update_realfile("/etc/passwd", __file__),
+            "link_entry": lambda f: f.link_entry(entry, "/etc"),
+            "unlink_entry": lambda f: f.unlink_entry(f.getfile("/etc/group"), "/etc"),
+            "copy_entry": lambda f: f.copy_entry(f.getfile("/etc"), "/srv", "etc"),
+        }
+        for name, change in changes.items():
+            with self.subTest(name):
+                a = fs.HoneyPotFilesystem("arch", "/root")
+                change(a)
+                self.assertNotEqual(a.fs, snapshot)
+                self.assertEqual(base, snapshot)
 
     def test_second_mutation_does_not_copy_again(self) -> None:
         a = fs.HoneyPotFilesystem("arch", "/root")

@@ -62,6 +62,22 @@ def _entries(entry: Node) -> Iterator[Node]:
             pending.extend(node[A_CONTENTS])
 
 
+class _PrivateNode(list[Any]):
+    """An entry copied out of the shared tree for one session. The type is the
+    mark: any other entry may still be shared, and must not be changed."""
+
+    __slots__ = ()
+
+
+def _private_copy(node: Node) -> _PrivateNode:
+    """A copy of one entry. A directory gets its own list of children; the
+    children themselves stay shared."""
+    copied = _PrivateNode(node)
+    if isinstance(copied[A_CONTENTS], list):
+        copied[A_CONTENTS] = copied[A_CONTENTS][:]
+    return copied
+
+
 def _quota_exceeded(path: str) -> OSError:
     # Linux's wording, whatever system cowrie runs on.
     return OSError(errno.EDQUOT, "Disk quota exceeded", path)
@@ -143,13 +159,12 @@ class HoneyPotFilesystem:
 
     def __init__(self, arch: str, home: str) -> None:
         try:
-            # Shared with every other session until this session first mutates
-            # the tree, at which point _ensure_private_fs() copies it.
+            # Shared with every other session. _private_entry() copies the
+            # entries this session changes, and only those.
             self.fs: Node = honeyfs.get_tree()
         except Exception:
             self._log.failure("ERROR: Failed to load filesystem")
             sys.exit(2)
-        self._private_fs: bool = False
 
         # Keep track of arch so we can return appropriate binary
         self.arch: str = arch
@@ -187,23 +202,29 @@ class HoneyPotFilesystem:
             except Exception as e:
                 self._log.info("Failed to load honeyfs {error!r}", error=e)
 
-    def _ensure_private_fs(self) -> None:
-        """Copy the shared base tree the first time this session mutates it.
+    def _private_entry(self, path: str, follow_symlinks: bool = True) -> Node | None:
+        """The entry at path, for changing it.
 
-        Every mutating method calls this before fetching the node it will
-        change, so writes land on a private copy and the base tree stays
-        pristine for other sessions. Read-only sessions never copy.
+        Every mutating method gets the entry it changes here. The entry and
+        the directories above it are copied unless this session already has
+        its own, so the change lands on a private copy and the shared tree
+        stays pristine for other sessions. An entry getfile() returned
+        earlier may be the shared one: never change that.
         """
-        if not self._private_fs:
-            self.fs = copy.deepcopy(self.fs)
-            self._private_fs = True
+        return self._walk(path, follow_symlinks, private=True)
+
+    def _private_children(self, path: str) -> Node:
+        """get_path() for changing the directory at path."""
+        node = self._private_entry(path)
+        if node is None:
+            raise FileNotFound
+        return node[A_CONTENTS]  # type: ignore[no-any-return]
 
     def init_honeyfs(self, honeyfs_path: str) -> None:
         """
         Explore the honeyfs at 'honeyfs_path' and set all A_REALFILE attributes on
         the virtual filesystem.
         """
-        self._ensure_private_fs()
         for path, _directories, filenames in os.walk(honeyfs_path):
             for filename in filenames:
                 realfile_path: str = os.path.join(path, filename)
@@ -211,7 +232,7 @@ class HoneyPotFilesystem:
 
                 f: Node | None = self.getfile(virtual_path, follow_symlinks=False)
                 if f and f[A_TYPE] == T_FILE:
-                    self.update_realfile(f, realfile_path)
+                    self.update_realfile(virtual_path, realfile_path)
 
     def resolve_path(self, pathspec: str, cwd: str) -> str:
         """
@@ -294,7 +315,9 @@ class HoneyPotFilesystem:
                     paths[entry[A_REALFILE]] = path
         return paths
 
-    def update_realfile(self, f: Node | None, realfile: str) -> None:
+    def update_realfile(self, path: str, realfile: str) -> None:
+        """Serve the file at path from realfile, unless it has a real file."""
+        f: Node | None = self._private_entry(path)
         if f is None:
             return
         if (
@@ -308,8 +331,16 @@ class HoneyPotFilesystem:
 
     def getfile(self, path: str, follow_symlinks: bool = True) -> Node | None:
         """
-        This returns the Cowrie file system object for a path
+        This returns the Cowrie file system object for a path. It is for
+        reading only: other sessions may share it.
         """
+        return self._walk(path, follow_symlinks, private=False)
+
+    def _walk(self, path: str, follow_symlinks: bool, private: bool) -> Node | None:
+        """Resolve path to its entry. With private, every entry passed on the
+        way, and the one returned, is this session's own copy."""
+        if private and not isinstance(self.fs, _PrivateNode):
+            self.fs = _private_copy(self.fs)
         if path == "/":
             return self.fs
         pieces: list[str] = [piece for piece in path.strip("/").split("/") if piece]
@@ -321,10 +352,11 @@ class HoneyPotFilesystem:
                 return None
             if piece not in [x[A_NAME] for x in p[A_CONTENTS]]:
                 return None
-            for x in p[A_CONTENTS]:
+            children: list[Node] = p[A_CONTENTS]
+            for i, x in enumerate(children):
                 if x[A_NAME] == piece:
                     if piece == pieces[-1] and not follow_symlinks:
-                        p = x
+                        p = self._child(children, i, private)
                     elif x[A_TYPE] == T_LINK:
                         if not x[A_TARGET]:
                             # Empty target (e.g. a /proc/<pid>/cwd link
@@ -332,23 +364,31 @@ class HoneyPotFilesystem:
                             return None
                         if x[A_TARGET][0] == "/":
                             # Absolute link
-                            fileobj = self.getfile(
-                                x[A_TARGET], follow_symlinks=follow_symlinks
-                            )
+                            fileobj = self._walk(x[A_TARGET], follow_symlinks, private)
                         else:
                             # Relative link
-                            fileobj = self.getfile(
+                            fileobj = self._walk(
                                 "/".join((cwd, x[A_TARGET])),
-                                follow_symlinks=follow_symlinks,
+                                follow_symlinks,
+                                private,
                             )
                         if not fileobj:
                             # Broken link
                             return None
                         p = fileobj
                     else:
-                        p = x
+                        p = self._child(children, i, private)
             # cwd = '/'.join((cwd, piece))
         return p
+
+    @staticmethod
+    def _child(children: list[Node], i: int, private: bool) -> Node:
+        """The entry at index i of a directory's children. With private, the
+        directory must be this session's own; a shared child is replaced in
+        it by a copy first."""
+        if private and not isinstance(children[i], _PrivateNode):
+            children[i] = _private_copy(children[i])
+        return children[i]
 
     def file_contents(self, target: str) -> bytes:
         """
@@ -390,8 +430,7 @@ class HoneyPotFilesystem:
         The caller owns entry: it must not still be linked elsewhere in the
         tree (move callers unlink_entry it from its old parent first).
         """
-        self._ensure_private_fs()
-        directory = self.get_path(dirpath)
+        directory = self._private_children(dirpath)
         name = entry[A_NAME]
         for existing in [x for x in directory if x[A_NAME] == name]:
             directory.remove(existing)
@@ -428,8 +467,7 @@ class HoneyPotFilesystem:
 
     def unlink_entry(self, entry: Node, dirpath: str) -> None:
         """Remove entry from the directory at dirpath."""
-        self._ensure_private_fs()
-        self.get_path(dirpath).remove(entry)
+        self._private_children(dirpath).remove(entry)
 
     def mkfile(
         self,
@@ -449,8 +487,7 @@ class HoneyPotFilesystem:
         if any([_path.startswith(_p) for _p in SPECIAL_PATHS]):
             raise PermissionDenied
 
-        self._ensure_private_fs()
-        _dir = self.get_path(_path)
+        _dir = self._private_children(_path)
         if not self.isdir(_path):
             raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), path)
         outfile: str = posixpath.basename(path)
@@ -475,10 +512,9 @@ class HoneyPotFilesystem:
             ctime = time.time()
         if not path.strip("/"):
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path)
-        self._ensure_private_fs()
         parent = posixpath.dirname(path.strip("/"))
         try:
-            directory = self.get_path(parent)
+            directory = self._private_children(parent)
         except (IndexError, FileNotFound):
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT), path) from None
         if not self.isdir(parent):
@@ -625,7 +661,7 @@ class HoneyPotFilesystem:
             os.remove(self.tempfiles[fd])
         else:
             os.rename(self.tempfiles[fd], shasumfile)
-        self.update_realfile(self.getfile(self.filenames[fd]), shasumfile)
+        self.update_realfile(self.filenames[fd], shasumfile)
         self.events.dispatch(
             "cowrie.session.file_upload",
             'SFTP Uploaded file "%(filename)s" to %(outfile)s',
@@ -661,8 +697,7 @@ class HoneyPotFilesystem:
             raise OSError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), p)
         if len(self.get_path(p)) > 0:
             raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY), p)
-        self._ensure_private_fs()
-        pdir = self.get_path(parent, follow_symlinks=True)
+        pdir = self._private_children(parent)
         for i in pdir[:]:
             if i[A_NAME] == name:
                 pdir.remove(i)
@@ -670,22 +705,19 @@ class HoneyPotFilesystem:
         return False
 
     def utime(self, path: str, _atime: float, mtime: float) -> None:
-        self._ensure_private_fs()
-        p: Node | None = self.getfile(path)
+        p: Node | None = self._private_entry(path)
         if not p:
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT))
         p[A_CTIME] = mtime
 
     def chmod(self, path: str, perm: int) -> None:
-        self._ensure_private_fs()
-        p: Node | None = self.getfile(path)
+        p: Node | None = self._private_entry(path)
         if not p:
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT))
         p[A_MODE] = stat.S_IFMT(p[A_MODE]) | perm
 
     def chown(self, path: str, uid: int, gid: int) -> None:
-        self._ensure_private_fs()
-        p: Node | None = self.getfile(path)
+        p: Node | None = self._private_entry(path)
         if not p:
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT))
         if uid != -1:
@@ -694,7 +726,6 @@ class HoneyPotFilesystem:
             p[A_GID] = gid
 
     def remove(self, path: str) -> None:
-        self._ensure_private_fs()
         p: Node | None = self.getfile(path, follow_symlinks=False)
         if not p:
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT))
@@ -715,8 +746,7 @@ class HoneyPotFilesystem:
         """Move oldpath to newpath, replacing newpath if it already exists —
         the rename(2) semantics real mv(1) and the SFTP client rely on.
         """
-        self._ensure_private_fs()
-        old: Node | None = self.getfile(oldpath, follow_symlinks=False)
+        old: Node | None = self._private_entry(oldpath, follow_symlinks=False)
         if not old:
             raise OSError(errno.ENOENT, os.strerror(errno.ENOENT))
         self.unlink_entry(old, posixpath.dirname(oldpath))
@@ -757,8 +787,7 @@ class HoneyPotFilesystem:
         return path
 
     def update_size(self, filename: str, size: int) -> None:
-        self._ensure_private_fs()
-        f: Node | None = self.getfile(filename)
+        f: Node | None = self._private_entry(filename)
         if not f:
             return
         if f[A_TYPE] != T_FILE:

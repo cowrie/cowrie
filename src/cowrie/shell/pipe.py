@@ -345,7 +345,7 @@ class PipeProtocol:
 
         with open(safeoutfile, "ab") as backing:
             backing.write(contents)
-        self.protocol.fs.update_realfile(self.protocol.fs.getfile(outfile), safeoutfile)
+        self.protocol.fs.update_realfile(outfile, safeoutfile)
         self.protocol.fs.backing_files[safeoutfile] = outfile
         return safeoutfile
 
