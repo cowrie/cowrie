@@ -30,6 +30,12 @@ class ShellCutCommandTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.proto.connectionLost()
 
+    def test_named_file_takes_precedence_over_pipe(self) -> None:
+        self.proto.lineReceived(b"printf 'file:chosen\\n' > /tmp/cut-input")
+        self.tr.clear()
+        self.proto.lineReceived(b"printf 'pipe:ignored\\n' | cut -d: -f1 /tmp/cut-input")
+        self.assertEqual(self.tr.value(), b"file\n" + PROMPT)
+
     def test_cut_single_field_tab_delimiter(self) -> None:
         """cut -f1 on tab-delimited input selects the first field."""
         self.proto.lineReceived(b"echo 'one\ttwo\tthree' | cut -f1\n")
