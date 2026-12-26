@@ -45,6 +45,9 @@ def ttylog_open(logfile: str, stamp: float) -> None:
     @param logfile: logfile name
     @param stamp: timestamp
     """
+    # The directory may have been removed since it was set up.
+    if directory := os.path.dirname(logfile):
+        os.makedirs(directory, exist_ok=True)
     with open(logfile, "ab") as f:
         sec, usec = int(stamp), int(1000000 * (stamp - int(stamp)))
         f.write(struct.pack(TTYSTRUCT, OP_OPEN, 0, 0, 0, sec, usec))
