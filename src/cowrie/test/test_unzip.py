@@ -31,9 +31,7 @@ class UnzipTests(unittest.TestCase):
             z.writestr("explicit/", "")
             z.writestr("implicit/nested/file.txt", "hello")
         self.proto.fs.mkfile("/root/payload.zip", 0, 0, 0, stat.S_IFREG | 0o644)
-        self.proto.fs.update_realfile(
-            self.proto.fs.getfile("/root/payload.zip"), self.zippath
-        )
+        self.proto.fs.update_realfile("/root/payload.zip", self.zippath)
 
     def tearDown(self) -> None:
         self.proto.connectionLost()

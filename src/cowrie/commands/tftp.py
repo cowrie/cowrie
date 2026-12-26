@@ -510,9 +510,7 @@ class Command_tftp(HoneyPotCommand):
                 size,
                 33188,
             )
-            self.fs.update_realfile(
-                self.fs.getfile(self.fakeoutfile), self.artifactFile.shasumFilename
-            )
+            self.fs.update_realfile(self.fakeoutfile, self.artifactFile.shasumFilename)
             self.fs.chown(self.fakeoutfile, self.user["uid"], self.user["gid"])
 
         self._safe_exit()

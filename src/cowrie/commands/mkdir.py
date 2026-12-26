@@ -142,7 +142,7 @@ class Command_rmdir(HoneyPotCommand):
                         )
                         self.exit_code = 1
                         continue
-                    directory.remove(i)
+                    self.fs.unlink_entry(i, posixpath.dirname(pname))
                     break
 
 
