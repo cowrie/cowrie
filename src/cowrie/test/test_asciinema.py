@@ -68,6 +68,27 @@ class PlaylogDecodeTests(unittest.TestCase):
 
         self.assertEqual(log["stdout"][0][1], "a�b")
 
+    def test_exec_session_keeps_the_command_output(self) -> None:
+        """An exec session's ttylog starts with the command as TYPE_INTERACT,
+        which is not the direction the output is recorded in."""
+        cmd = b"uname -s"
+        record = struct.pack(
+            "<iLiiLL",
+            asciinema.OP_WRITE,
+            1,  # tty
+            len(cmd),
+            asciinema.TYPE_INTERACT,
+            0,  # sec
+            0,  # usec
+        )
+        ttylog = io.BytesIO(record + cmd + _ttylog(b"Linux\n").getvalue())
+
+        asciinema.playlog(ttylog, {"colorify": False, "output": self.outfile})
+
+        with open(self.outfile) as f:
+            written = [entry[1] for entry in json.load(f)["stdout"]]
+        self.assertEqual(written, ["uname -s", "Linux\r\n"])
+
 
 if __name__ == "__main__":
     unittest.main()
