@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from cowrie.commands.id import parse_db
 from cowrie.shell.command import HoneyPotCommand
 
 commands = {}
@@ -35,20 +36,6 @@ Written by David MacKenzie and James Youngman.
 TRY_HELP = "Try 'groups --help' for more information.\n"
 
 LONG_OPTIONS = ("help", "version")
-
-
-def _parse_db(contents: bytes, fields: int) -> list[list[str]]:
-    """Split a colon-separated database such as /etc/passwd into rows with
-    at least ``fields`` fields, skipping blank, comment and short lines."""
-    rows = []
-    for raw in contents.decode("utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        row = line.split(":")
-        if len(row) >= fields:
-            rows.append(row)
-    return rows
 
 
 class Command_groups(HoneyPotCommand):
@@ -84,8 +71,8 @@ class Command_groups(HoneyPotCommand):
                 return
             users.append(arg)
 
-        self.passwd_rows = _parse_db(self.read_db("/etc/passwd"), 7)
-        self.group_rows = _parse_db(self.read_db("/etc/group"), 4)
+        self.passwd_rows = parse_db(self.read_db("/etc/passwd"), 7)
+        self.group_rows = parse_db(self.read_db("/etc/group"), 4)
 
         if not users:
             self.write(" ".join(self.groups_for(None)) + "\n")

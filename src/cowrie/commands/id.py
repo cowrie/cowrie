@@ -84,7 +84,7 @@ class Account:
     groups: list[tuple[int, str | None]] = field(default_factory=list)
 
 
-def _parse_db(contents: bytes, fields: int) -> list[list[str]]:
+def parse_db(contents: bytes, fields: int) -> list[list[str]]:
     """Split a colon-separated database such as /etc/passwd into rows with
     at least ``fields`` fields, skipping blank, comment and short lines."""
     rows = []
@@ -139,8 +139,8 @@ class Command_id(HoneyPotCommand):
             self.fail("option --zero not permitted in default format")
             return
 
-        self.passwd_rows = _parse_db(self.read_db("/etc/passwd"), 7)
-        self.group_rows = _parse_db(self.read_db("/etc/group"), 4)
+        self.passwd_rows = parse_db(self.read_db("/etc/passwd"), 7)
+        self.group_rows = parse_db(self.read_db("/etc/group"), 4)
         use_name = "name" in flags
         zero = "zero" in flags
         terminator = b"\0" if zero else b"\n"
