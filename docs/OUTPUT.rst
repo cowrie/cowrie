@@ -631,3 +631,17 @@ Attributes:
     * `total`: number of engines consulted (known URLs)
     * `scan_date`: when the URL was last scanned (known URLs)
     * `scans`: per-engine scan results (known URLs)
+
+cowrie.vpndetection.result
+==========================
+
+Whether the attacker's IP address belongs to a VPN, Tor or a privacy relay,
+according to VPNDetection. The verdict is also in the `message` text.
+
+Attributes:
+
+    * `is_vpn`: whether the address is a VPN; absent when the lookup did not
+      answer it, which it always does with an API key
+    * `is_tor`: whether the address is a Tor relay
+    * `is_relay`: whether the address is a privacy relay, such as iCloud
+      Private Relay

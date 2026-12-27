@@ -92,5 +92,7 @@ ALL: frozenset[str] = frozenset(
         # VirusTotal lookups
         "cowrie.virustotal.scanfile",
         "cowrie.virustotal.scanurl",
+        # VPNDetection lookups
+        "cowrie.vpndetection.result",
     }
 )
