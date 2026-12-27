@@ -72,6 +72,15 @@ class ShellTouchCommandTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tr.clear()
 
+    def test_touch_empty_operand(self) -> None:
+        self.proto.lineReceived(b"touch '' /tmp/after-empty")
+        self.assertIn(
+            b"touch: cannot touch '': No such file or directory\n", self.tr.value()
+        )
+        self.tr.clear()
+        self.proto.lineReceived(b"ls -d /tmp/after-empty")
+        self.assertIn(b"/tmp/after-empty\n", self.tr.value())
+
     def test_touch_processes_all_arguments_after_failure(self) -> None:
         """touch /nonexistent/f1 f2 still creates f2."""
         self.proto.lineReceived(b"touch /nonexistent/f1 f2")
