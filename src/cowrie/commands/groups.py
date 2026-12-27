@@ -8,7 +8,7 @@
 
 from __future__ import annotations
 
-from cowrie.commands.id import parse_db
+from cowrie.commands.id import parse_db, parse_long_option, read_db
 from cowrie.shell.command import HoneyPotCommand
 
 commands = {}
@@ -56,7 +56,7 @@ class Command_groups(HoneyPotCommand):
                 users.extend(args)
                 break
             if arg.startswith("--"):
-                option, error = self.long_option(arg)
+                option, error = parse_long_option(arg, LONG_OPTIONS)
                 if error:
                     self.errorWrite(f"groups: {error}\n{TRY_HELP}")
                     self.exit_code = 1
@@ -71,8 +71,8 @@ class Command_groups(HoneyPotCommand):
                 return
             users.append(arg)
 
-        self.passwd_rows = parse_db(self.read_db("/etc/passwd"), 7)
-        self.group_rows = parse_db(self.read_db("/etc/group"), 4)
+        self.passwd_rows = parse_db(read_db(self.fs, "/etc/passwd"), 7)
+        self.group_rows = parse_db(read_db(self.fs, "/etc/group"), 4)
 
         if not users:
             self.write(" ".join(self.groups_for(None)) + "\n")
@@ -84,32 +84,6 @@ class Command_groups(HoneyPotCommand):
                 self.exit_code = 1
                 continue
             self.write(f"{user} : {' '.join(groups)}\n")
-
-    def long_option(self, arg: str) -> tuple[str, str]:
-        """The option ``arg`` names and the message for a bad one (empty
-        when it is --help or --version). Unambiguous abbreviations are
-        accepted, as getopt_long accepts them."""
-        name, has_value, _ = arg[2:].partition("=")
-        if name in LONG_OPTIONS:
-            matches = [name]
-        else:
-            matches = [option for option in LONG_OPTIONS if option.startswith(name)]
-        if not matches:
-            return "", f"unrecognized option '{arg}'"
-        if len(matches) > 1:
-            choices = " ".join(f"'--{option}'" for option in matches)
-            return "", f"option '--{name}' is ambiguous; possibilities: {choices}"
-        if has_value:
-            return "", f"option '--{matches[0]}' doesn't allow an argument"
-        return matches[0], ""
-
-    def read_db(self, path: str) -> bytes:
-        try:
-            contents: bytes = self.fs.file_contents(path)
-        except Exception:
-            # A database the attacker removed reads as empty.
-            return b""
-        return contents
 
     def groups_for(self, user: str | None) -> list[str] | None:
         """The group names of the session user (``user`` None) or of a
