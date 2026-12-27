@@ -489,6 +489,19 @@ Attributes:
       and `ftpget` report `address not allowed` for a name that did not
       resolve as well
 
+cowrie.session.file_download.quota_exceeded
+===========================================
+
+A file entered the honeypot but was not stored, because it did not fit in
+``[honeypot] download_quota_size``.
+
+Attributes:
+
+    * `shasum`: SHA-256 checksum of the file
+    * `size`: size of the file in bytes
+    * `url`: source URL (absent for stdin and redirect captures)
+    * `destfile`: path the attacker wrote to (where applicable)
+
 cowrie.session.file_upload
 ==========================
 
@@ -501,6 +514,19 @@ Attributes:
     * `shasum`: SHA-256 checksum of the file
     * `destfile`: path the attacker wrote to (SCP)
     * `duplicate`: whether this file has been seen before (SCP)
+
+cowrie.session.file_upload.quota_exceeded
+=========================================
+
+A file was uploaded through SFTP or SCP but was not stored, because it did
+not fit in ``[honeypot] download_quota_size``.
+
+Attributes:
+
+    * `shasum`: SHA-256 checksum of the file
+    * `size`: size of the file in bytes
+    * `filename`: name of the uploaded file
+    * `destfile`: path the attacker wrote to (SCP)
 
 cowrie.session.input
 ====================

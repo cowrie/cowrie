@@ -20,6 +20,7 @@ from cowrie.core.download import (
     NOT_RESOLVED,
     RATE_LIMITED,
     outbound_rate_limiter,
+    report_download,
     report_download_refused,
 )
 from cowrie.core.network import (
@@ -488,14 +489,8 @@ class Command_tftp(HoneyPotCommand):
         """
         url = self.url_log()
 
-        self.protocol.events.dispatch(
-            "cowrie.session.file_download",
-            "Downloaded URL (%(url)s) with SHA-256 %(shasum)s to %(outfile)s",
-            url=url,
-            outfile=self.artifactFile.shasumFilename,
-            shasum=self.artifactFile.shasum,
-            destfile=self.file_to_get,
-            duplicate=self.artifactFile.duplicate,
+        report_download(
+            self.protocol.events, self.artifactFile, url, destfile=self.file_to_get
         )
 
         # Update the honeyfs to point to the downloaded file, unless the
