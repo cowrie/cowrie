@@ -75,7 +75,7 @@ class Command_groups(HoneyPotCommand):
         self.group_rows = parse_db(read_db(self.fs, "/etc/group"), 4)
 
         if not users:
-            self.write(" ".join(self.groups_for(None)) + "\n")
+            self.write(" ".join(self.groups_for(None) or []) + "\n")
             return
         for user in users:
             groups = self.groups_for(user)
