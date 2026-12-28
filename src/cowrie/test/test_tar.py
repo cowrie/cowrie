@@ -50,9 +50,7 @@ class TarTests(unittest.TestCase):
                 ti.size = len(data)
                 tf.addfile(ti, io.BytesIO(data) if kind == tarfile.REGTYPE else None)
         self.proto.fs.mkfile("/root/payload.tar", 0, 0, 0, stat.S_IFREG | 0o644)
-        self.proto.fs.update_realfile(
-            self.proto.fs.getfile("/root/payload.tar"), self.tarpath
-        )
+        self.proto.fs.update_realfile("/root/payload.tar", self.tarpath)
 
     def test_extracted_modes_preserve_file_type_bits(self) -> None:
         self._register_tar(
@@ -173,9 +171,7 @@ class TarTests(unittest.TestCase):
         with open(self.tarpath, "wb") as fp:
             fp.write(raw[: int(len(raw) * 0.75)])
         self.proto.fs.mkfile("/root/payload.tar", 0, 0, 0, stat.S_IFREG | 0o644)
-        self.proto.fs.update_realfile(
-            self.proto.fs.getfile("/root/payload.tar"), self.tarpath
-        )
+        self.proto.fs.update_realfile("/root/payload.tar", self.tarpath)
         self.proto.lineReceived(b"tar xzf payload.tar; echo rc=$?\n")
         self.assertEqual(
             self.tr.value(),

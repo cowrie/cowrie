@@ -378,9 +378,7 @@ Download a file via FTP
             os.path.getsize(self.artifactFile.shasumFilename),
             33188,
         )
-        self.fs.update_realfile(
-            self.fs.getfile(self.fakeoutfile), self.artifactFile.shasumFilename
-        )
+        self.fs.update_realfile(self.fakeoutfile, self.artifactFile.shasumFilename)
         self.fs.chown(self.fakeoutfile, self.user["uid"], self.user["gid"])
 
         self.exit()

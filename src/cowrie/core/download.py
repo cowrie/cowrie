@@ -243,7 +243,7 @@ def capture_download(
             size,
             33188,
         )
-        command.fs.update_realfile(command.fs.getfile(outfile), artifact.shasumFilename)
+        command.fs.update_realfile(outfile, artifact.shasumFilename)
 
     command.protocol.events.dispatch(
         "cowrie.session.file_download",

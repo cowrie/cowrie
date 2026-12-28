@@ -96,9 +96,8 @@ def get_tree() -> list[Any]:
     """Return the shared cached filesystem tree.
 
     Callers MUST NOT mutate the returned tree — it is shared by every
-    session. HoneyPotFilesystem deep-copies it on its first write
-    (see HoneyPotFilesystem._ensure_private_fs), so read-only sessions
-    never pay the copy.
+    session. HoneyPotFilesystem copies the entries a session changes
+    (see HoneyPotFilesystem._private_entry), and only those.
     """
     return _tree()
 

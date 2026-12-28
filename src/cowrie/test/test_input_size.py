@@ -65,7 +65,7 @@ class OversizedScriptFileTests(InputSizeTestCase):
             f.write(contents)
             self._tempfiles.append(f.name)
         self.proto.fs.mkfile(path, 0, 0, len(contents), 0o755)
-        self.proto.fs.update_realfile(self.proto.fs.getfile(path), f.name)
+        self.proto.fs.update_realfile(path, f.name)
 
     def test_sh_refuses_oversized_script(self) -> None:
         self.plant_file("/tmp/big.sh", b"echo OVERSIZED\n" * 1100)

@@ -201,7 +201,7 @@ gcc version {version} (Debian {version}-5)"""
 
         # Create file for the protocol
         self.fs.mkfile(outfile, self.user["uid"], self.user["gid"], len(data), 33188)
-        self.fs.update_realfile(self.fs.getfile(outfile), safeoutfile)
+        self.fs.update_realfile(outfile, safeoutfile)
 
         # Segfault command
         class segfault_command(HoneyPotCommand):
