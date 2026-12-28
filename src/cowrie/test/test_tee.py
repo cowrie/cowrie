@@ -75,3 +75,20 @@ class ShellTeeCommandTests(unittest.TestCase):
     def test_tee_empty_stdin_exits(self) -> None:
         self.proto.lineReceived(b"printf '' | tee /tmp/empty")
         self.assertEqual(self.tr.value(), PROMPT)
+
+    def test_tee_ignore_interrupts_short_option(self) -> None:
+        self.proto.lineReceived(b"tee -i\n")
+        self.proto.handle_CTRL_C()
+        # Ctrl-C is ignored: no ^C, no prompt, tee is still reading stdin.
+        self.assertEqual(self.tr.value(), b"")
+        self.proto.lineReceived(b"test\n")
+        self.proto.handle_CTRL_D()
+        self.assertEqual(self.tr.value(), b"test\n" + PROMPT)
+
+    def test_tee_ignore_interrupts_long_option(self) -> None:
+        self.proto.lineReceived(b"tee --ignore-interrupts\n")
+        self.proto.handle_CTRL_C()
+        self.assertEqual(self.tr.value(), b"")
+        self.proto.lineReceived(b"test\n")
+        self.proto.handle_CTRL_D()
+        self.assertEqual(self.tr.value(), b"test\n" + PROMPT)
