@@ -89,6 +89,8 @@ class FileCommandExitStatusTests(CommandExitStatusTestCase):
         self.check(
             [
                 ("touch /tmp/f", 0),
+                ("touch ''", 1),
+                ("touch '' /tmp/f", 1),
                 ("touch /nonexistent/x", 1),
                 ("touch", 1),
             ]

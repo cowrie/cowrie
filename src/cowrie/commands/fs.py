@@ -342,6 +342,10 @@ class Command_touch(HoneyPotCommand):
             self.exit_code = 1
             return
         for f in self.args:
+            if not f:
+                self.errorWrite("touch: cannot touch '': No such file or directory\n")
+                self.exit_code = 1
+                continue
             pname = self.fs.resolve_path(f, self.cwd)
             if not self.fs.exists(posixpath.dirname(pname)):
                 self.errorWrite(
