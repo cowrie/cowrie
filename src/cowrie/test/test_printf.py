@@ -63,6 +63,15 @@ class PrintfTests(unittest.TestCase):
             self.run_line(b"printf '%*d|%.*f|\\n' 5 42 2 3.14159"), b"   42|3.14|\n"
         )
 
+    def test_negative_star_precision_is_omitted(self) -> None:
+        # As in C, a negative .* precision acts as if it were omitted.
+        self.assertEqual(
+            self.run_line(
+                b"printf '%.*f|%.*d|%.*s|%.*c|\\n' -1 1.234 -1 42 -1 hi -1 hello"
+            ),
+            b"1.234000|42|hi|h|\n",
+        )
+
     def test_string_precision_truncates(self) -> None:
         self.assertEqual(self.run_line(b"printf '%.3s|\\n' abcdef"), b"abc|\n")
 
