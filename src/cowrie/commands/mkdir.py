@@ -85,6 +85,9 @@ class Command_mkdir(HoneyPotCommand):
     def make_with_parents(self, name: str, mode: int) -> None:
         """mkdir -p: create each missing directory along the path; existing
         directories are not an error. The mode applies to the last one only."""
+        if not name:
+            self.fail(name, "No such file or directory")
+            return
         parts = [part for part in name.split("/") if part]
         prefix = "/" if name.startswith("/") else ""
         for i, part in enumerate(parts):
