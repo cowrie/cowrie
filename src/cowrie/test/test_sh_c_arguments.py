@@ -22,3 +22,17 @@ class ShCArgumentsTests(ShellSessionTestCase):
         ):
             with self.subTest(line):
                 self.assertEqual(self._run(line), expected)
+
+    def test_no_commands(self) -> None:
+        for line, expected in (
+            ("bash -c; echo $?", b"bash: -c: option requires an argument\n2\n"),
+            (
+                "/bin/bash -c; echo $?",
+                b"/bin/bash: -c: option requires an argument\n2\n",
+            ),
+            ("sh -c; echo $?", b"sh: 0: -c requires an argument\n2\n"),
+            ("bash -c ''; echo $?", b"0\n"),
+            ("sh -c ''; echo $?", b"0\n"),
+        ):
+            with self.subTest(line):
+                self.assertEqual(self._run(line), expected)

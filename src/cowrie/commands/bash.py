@@ -25,12 +25,21 @@ class Command_sh(HoneyPotCommand):
 
     def start(self) -> None:
         if self.args and self.args[0].strip() == "-c":
+            if len(self.args) == 1:
+                # sh is dash, which words this in its own way.
+                self.errorWrite(
+                    f"{self.argv0}: 0: -c requires an argument\n"
+                    if self.argv0.rsplit("/", 1)[-1] == "sh"
+                    else f"{self.argv0}: -c: option requires an argument\n"
+                )
+                self.exit(2)
+                return
+
             # The commands are one argument; $0, $1 and so on come after it.
-            line = self.args[1] if len(self.args) > 1 else ""
+            line = self.args[1]
 
             # it might be sh -c 'echo "sometext"', so don't use line.strip('\'\"')
-            # "-c" with nothing after it leaves line empty, which bash runs as
-            # an empty command.
+            # An empty argument is valid, and runs nothing.
             if line and (
                 (line[0] == "'" and line[-1] == "'")
                 or (line[0] == '"' and line[-1] == '"')
