@@ -179,6 +179,8 @@ or available locally via: info '(coreutils) wc invocation'
         like a named file, rather than a pipe or terminal."""
         targets = getattr(self.pp, "targets", None) or {}
         kind, target = targets.get(0, (None, None))
+        if getattr(self.pp, "stdin_is_directory", False):
+            return False
         return bool(kind == FD_FILE_INPUT and target != "<<")
 
     def number_width(self) -> int:
@@ -216,6 +218,10 @@ or available locally via: info '(coreutils) wc invocation'
                 data = b"" if self.stdin_read else (self.input_data or b"")
                 self.stdin_read = True
                 self.pending.pop(0)
+                if getattr(self.pp, "stdin_is_directory", False):
+                    shown = name or "'standard input'"
+                    self.errorWrite(f"wc: {shown}: Is a directory\n")
+                    self.exit_code = 1
                 self.report(count(data), name)
                 continue
             self.pending.pop(0)

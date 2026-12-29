@@ -789,6 +789,19 @@ class RedirectIntoExistingPathTests(unittest.TestCase):
             with self.subTest(line=line):
                 self.assertEqual(run_session(line), expected)
 
+    def test_reading_a_directory_as_input_is_an_error(self) -> None:
+        for line, expected in (
+            (b"cat < /etc; echo $?", b"cat: -: Is a directory\n1\n"),
+            (b"cat - < /etc; echo $?", b"cat: -: Is a directory\n1\n"),
+            (
+                b"wc < /etc; echo $?",
+                b"wc: 'standard input': Is a directory\n      0       0       0\n1\n",
+            ),
+            (b"echo x | cat < /etc; echo $?", b"cat: -: Is a directory\n1\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(run_session(line), expected)
+
     def test_directory_target_is_an_error(self) -> None:
         for line, word in (
             (b"echo x > /etc", b"/etc"),

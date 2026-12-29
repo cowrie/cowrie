@@ -85,6 +85,9 @@ class PipeProtocol:
         # stage); stdin is then closed (EOF) once it is read, as no terminal
         # will ever feed it.
         self.stdin_from_pipe: bool = False
+        # True when stdin is redirected from a directory: a command that
+        # reads it gets an error.
+        self.stdin_is_directory: bool = False
         self.protocol = protocol
         # The command inherits its shell's output fds (1, 2 and any higher
         # ones open), as a forked process inherits its parent's open files,
@@ -210,9 +213,10 @@ class PipeProtocol:
             try:
                 self.input_data = self.protocol.fs.file_contents(pending_stdin)
             except IsADirectoryError:
-                # A shell can open a directory for reading; there is nothing
-                # to read from it.
+                # A shell can open a directory for reading, so the command
+                # runs; only reading it fails.
                 self.input_data = b""
+                self.stdin_is_directory = True
         elif pending_stdin is not None:
             self.input_data = pending_stdin
 
