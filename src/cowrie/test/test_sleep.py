@@ -59,8 +59,26 @@ class SleepTests(ShellSessionTestCase):
         self.assertEqual(self._run("sleep 0.0001d; echo $?"), b"0\n")
         self.assertEqual(len(self.delays), 1)
 
+    def test_leading_plus_and_infinity(self) -> None:
+        self.check_sleeps("sleep +0.1", 0.1)
+        for word in ("inf", "+inf", "Infinity", "INFd"):
+            self.check_sleeps(f"sleep {word}", float("inf"))
+
     def test_invalid_intervals(self) -> None:
-        for word in ("5S", "1x", "0.5.5", ".", "nan", "1_0", "1e", "0.1ss", "٠"):
+        for word in (
+            "5S",
+            "1x",
+            "0.5.5",
+            ".",
+            "nan",
+            "1_0",
+            "1e",
+            "0.1ss",
+            "٠",
+            "+",
+            "++1",
+            "infin",
+        ):
             with self.subTest(word=word):
                 self.assertEqual(
                     self._run(f"sleep {word}; echo $?").decode(),
