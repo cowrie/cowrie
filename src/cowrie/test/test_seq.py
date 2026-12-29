@@ -89,6 +89,16 @@ class ShellSeqTests(ShellSessionTestCase):
             b"seq: invalid Zero increment value: '0'\n" + TRY_HELP.encode() + b"1\n",
         )
 
+    def test_operand_must_be_plain_decimal(self) -> None:
+        for arg in ("1_0", "1_000", "1e", "0x"):
+            with self.subTest(arg=arg):
+                self.assertEqual(
+                    self._run(f"seq '{arg}'; echo $?"),
+                    f"seq: invalid floating point argument: '{arg}'\n".encode()
+                    + TRY_HELP.encode()
+                    + b"1\n",
+                )
+
     def test_option_errors(self) -> None:
         self.assertEqual(
             self._run("seq -x 1; echo $?"),

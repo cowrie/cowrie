@@ -70,6 +70,11 @@ Written by Ulrich Drepper.
 
 # A plain decimal number: what seq prints with a fixed precision.
 FIXED = re.compile(r"[+-]?(\d+\.?\d*|\.\d+)")
+# Shape of an operand that seq accepts: float() alone also takes "1_0", non-ASCII digits and padding.
+OPERAND = re.compile(
+    r"[+-]?((\d+\.?\d*|\.\d+)([eE][+-]?\d+)?|inf(inity)?|nan)",
+    re.ASCII | re.IGNORECASE,
+)
 # One printf conversion for a double, with its flags, width and precision.
 DIRECTIVE = re.compile(r"%[-+ #0']*\d*(\.\d*)?[aAeEfFgG]")
 
@@ -91,6 +96,8 @@ def _usage(message: str) -> NoReturn:
 
 
 def _is_number(arg: str) -> bool:
+    if not OPERAND.fullmatch(arg):
+        return False
     try:
         float(arg)
     except ValueError:
