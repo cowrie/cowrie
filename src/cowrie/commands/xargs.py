@@ -105,12 +105,16 @@ class QuoteError(ValueError):
 
 def split_items(text: str) -> list[list[str]]:
     """The items on each line that has any: separated by blanks, which quotes
-    and a backslash protect."""
+    and a backslash protect. A line that ends in a blank continues on the next
+    line that has items."""
     lines: list[list[str]] = [[]]
     item: list[str] | None = None
-    quote = ""
+    quote = previous = ""
+    # Whether the line that is read now, and not one it continues, has items.
+    has_items = False
     chars = iter(text)
     for char in chars:
+        last, previous = previous, char
         if quote:
             if char == quote:
                 quote = ""
@@ -124,14 +128,19 @@ def split_items(text: str) -> list[list[str]]:
                 lines[-1].append("".join(item))
                 item = None
             if char == "\n":
-                lines.append([])
+                if has_items and last not in (" ", "\t"):
+                    lines.append([])
+                has_items = False
         else:
+            has_items = True
             if item is None:
                 item = []
             if char in "'\"":
                 quote = char
             else:
-                item.append(next(chars, "") if char == "\\" else char)
+                if char == "\\":
+                    previous = char = next(chars, "")
+                item.append(char)
     if quote:
         raise QuoteError("double" if quote == '"' else "single")
     if item is not None:

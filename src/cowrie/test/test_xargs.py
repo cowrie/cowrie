@@ -33,6 +33,23 @@ class XargsTests(ShellSessionTestCase):
             }
         )
 
+    def test_a_blank_at_the_end_continues_the_line(self) -> None:
+        self.check(
+            {
+                "printf 'a \\nb\\nc\\n' | xargs -L1 echo x": b"x a b\nx c\n",
+                "printf 'a\\t\\nb\\nc\\n' | xargs -L1 echo x": b"x a b\nx c\n",
+                "printf 'a \\nb \\nc\\nd\\n' | xargs -L1 echo x": b"x a b c\nx d\n",
+                "printf 'a \\nb\\nc\\nd\\n' | xargs -L2 echo x": b"x a b c\nx d\n",
+                "printf 'a \\n\\nb\\n' | xargs -L1 echo x": b"x a b\n",
+                "printf 'a \\n \\nb\\nc\\n' | xargs -L1 echo x": b"x a b\nx c\n",
+                "printf ' \\na\\nb\\n' | xargs -L1 echo x": b"x a\nx b\n",
+                "printf 'a \\n' | xargs -L1 echo x": b"x a\n",
+                "printf '\"a \"\\nb\\n' | xargs -L1 echo x": b"x a \nx b\n",
+                "printf 'a\\\\ \\nb\\n' | xargs -L1 echo x": b"x a  b\n",
+                "printf 'a \\nb\\n' | xargs -I{} echo x{}.": b"xa .\nxb.\n",
+            }
+        )
+
     def test_replaces_a_string(self) -> None:
         self.check(
             {
