@@ -93,6 +93,25 @@ class HeadTailTests(unittest.TestCase):
     def test_tail_keeps_a_missing_final_newline_missing(self) -> None:
         self.assertEqual(self.run_line(b"printf 'a\\nb' | tail -n 1"), b"b")
 
+    def test_tail_obsolete_plus_count(self) -> None:
+        self.assertEqual(self.run_line(b"printf 'a\\nb\\nc\\n' | tail +2"), b"b\nc\n")
+        self.assertEqual(
+            self.run_line(b"printf 'a\\nb\\nc\\n' | tail +0"), b"a\nb\nc\n"
+        )
+
+    def test_obsolete_byte_and_line_counts(self) -> None:
+        self.assertEqual(self.run_line(b"printf 'abcdef' | tail -2c"), b"ef")
+        self.assertEqual(self.run_line(b"printf 'abcdef' | tail +3c"), b"cdef")
+        self.assertEqual(self.run_line(b"printf 'abcdef' | head -2c"), b"ab")
+        self.assertEqual(self.run_line(b"printf 'a\\nb\\nc\\n' | head -2l"), b"a\nb\n")
+        self.assertEqual(self.run_line(b"printf 'a\\nb\\nc\\n' | tail -2l"), b"b\nc\n")
+
+    def test_head_plus_count_is_a_file_name(self) -> None:
+        self.assertEqual(
+            self.run_line(b"printf 'a\\n' | head +2; echo rc=$?"),
+            b"head: cannot open '+2' for reading: No such file or directory\nrc=1\n",
+        )
+
     def test_tail_missing_file(self) -> None:
         self.assertEqual(
             self.run_line(b"tail /nonexist; echo rc=$?"),
