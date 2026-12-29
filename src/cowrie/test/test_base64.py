@@ -131,3 +131,37 @@ class ShellBase64CommandTests(unittest.TestCase):
     def test_base64_ignore_garbage_does_not_change_encoding(self) -> None:
         self.proto.lineReceived(b"echo 'a b' | base64 -i")
         self.assertEqual(self.tr.value(), b"YSBiCg==\n" + PROMPT)
+
+    def test_decode_writes_what_precedes_invalid_input(self) -> None:
+        for data, decoded in (
+            ("ZWNobyBoaQ", b"echo hi"),
+            ("ZWNobyBoaQ=", b"echo hi"),
+            ("ZWNobyBoaQ==\\r\\n", b"echo hi"),
+            ("YWJ", b"ab"),
+            ("YWJjY", b"abc"),
+            ("YWJj!YWJj", b"abc"),
+            ("YWJj====", b"abc"),
+            ("YW=x", b"a"),
+            ("Y===", b""),
+            ("=", b""),
+        ):
+            with self.subTest(data=data):
+                self.tr.clear()
+                self.proto.lineReceived(f"printf '{data}' | base64 -d".encode())
+                self.assertEqual(
+                    self.tr.value(), decoded + b"base64: invalid input\n" + PROMPT
+                )
+                self.tr.clear()
+                self.proto.lineReceived(b"echo $?")
+                self.assertEqual(self.tr.value(), b"1\n" + PROMPT)
+
+    def test_decode_accepts_data_after_padding(self) -> None:
+        for data in ("YQ==Yg==", "YQ==\\nYg==\\n", "YQ==\\nYg\\n=="):
+            with self.subTest(data=data):
+                self.tr.clear()
+                self.proto.lineReceived(f"printf '{data}' | base64 -d".encode())
+                self.assertEqual(self.tr.value(), b"ab" + PROMPT)
+
+    def test_script_without_padding_runs(self) -> None:
+        self.proto.lineReceived(b"echo ZWNobyBoaQ | base64 -d 2>/dev/null | sh")
+        self.assertEqual(self.tr.value(), b"hi\n" + PROMPT)

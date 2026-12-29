@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import getopt
 import re
 import sys
@@ -17,6 +16,34 @@ from cowrie.shell.fs import FileNotFound
 commands = {}
 
 WRAP_MAX = 2**63 - 1
+
+# Base64 characters, and the padding after them.
+RUN = re.compile(rb"([A-Za-z0-9+/]+)(=*)")
+
+
+def decode(data: bytes) -> tuple[bytes, bool]:
+    """
+    Decode as much of the data as GNU base64 does, and tell if all of it is
+    valid. GNU base64 writes what it decoded before the first invalid byte,
+    with the whole bytes of an unfinished last group, and accepts more data
+    after padding.
+    """
+    decoded = []
+    end = 0
+    for run in RUN.finditer(data):
+        if run.start() != end:
+            break
+        chars, padding = run.groups()
+        missing = -len(chars) % 4
+        if missing == 3:
+            # A single character holds less than a byte
+            decoded.append(base64.b64decode(chars[:-1]))
+            break
+        decoded.append(base64.b64decode(chars + b"=" * missing))
+        if len(padding) != missing:
+            break
+        end = run.end()
+    return b"".join(decoded), end == len(data)
 
 
 class Command_base64(HoneyPotCommand):
@@ -163,9 +190,9 @@ Try 'base64 --help' for more information.
         else:
             # Like GNU base64 without -i, a byte outside the alphabet (other
             # than a line break) is an error, not something to skip.
-            try:
-                self.writeBytes(base64.b64decode(s.replace(b"\n", b""), validate=True))
-            except binascii.Error:
+            decoded, valid = decode(s.replace(b"\n", b""))
+            self.writeBytes(decoded)
+            if not valid:
                 self.errorWrite("base64: invalid input\n")
                 self.exit_code = 1
 
