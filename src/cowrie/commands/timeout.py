@@ -75,15 +75,16 @@ There is NO WARRANTY, to the extent permitted by law.
 Written by Padraig Brady.
 """
 
-# The signals of x86 Linux in order, SIGHUP being 1.
+# The signals of x86 Linux in order. 0, which has the name EXIT, does nothing.
 SIGNALS = (
-    "HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM "
+    "EXIT HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM "
     "STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH "
     "POLL PWR SYS"
 ).split()
 
 DURATION = re.compile(
-    r"((?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|inf|infinity)([smhd]?)"
+    r"(\+?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+    r"|(?i:inf|infinity)))([smhd]?)"
 )
 SUFFIX_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 
@@ -111,9 +112,9 @@ def parse_signal(text: str) -> str | None:
     status 143, or None if there is no such signal."""
     if re.fullmatch("[0-9]+", text):
         number = int(text)
-        if number > 128:
+        if number >= 128:
             number -= 128
-        return SIGNALS[number - 1] if 1 <= number <= len(SIGNALS) else None
+        return SIGNALS[number] if number < len(SIGNALS) else None
     name = text.upper().removeprefix("SIG")
     return name if name in SIGNALS else None
 
@@ -130,9 +131,12 @@ class Command_timeout(RunsCommand):
     inherits_stdin = True
 
     signal = "TERM"
+    kill_after = 0.0
     preserve_status = False
     verbose = False
     timed_out = False
+    # Set when expire() ends the command itself, so that resume() does nothing.
+    ending = False
     # The shell that a "sh -c" leaves in its place when it has to wait.
     child_shell: Any = None
 
@@ -177,11 +181,13 @@ class Command_timeout(RunsCommand):
                     return None
                 self.signal = signal
             elif opt in ("-k", "--kill-after"):
-                # Every command here ends at the first signal, so there is
-                # never one left to kill.
-                if parse_duration(value) is None:
+                # Every command here ends at the first signal, so this matters
+                # only after signal 0.
+                kill_after = parse_duration(value)
+                if kill_after is None:
                     self.fail(f"invalid time interval '{value}'")
                     return None
+                self.kill_after = kill_after
             elif opt == "--preserve-status":
                 self.preserve_status = True
             elif opt in ("-v", "--verbose"):
@@ -241,22 +247,32 @@ class Command_timeout(RunsCommand):
         return list(stack[stack.index(self) + 1 :])
 
     def resume(self) -> None:
-        """The command has finished: exit with its status."""
-        if self.timed_out:
+        """The command has finished: exit with its status, or with 124 if it
+        outlived signal 0."""
+        if self.ending:
             return
-        if self.child_shell is not None:
+        if self.timed_out and not self.preserve_status:
+            self.exit(124)
+        elif self.child_shell is not None:
             self.exit(self.child_shell.last_exit_code)
         else:
             self.exit(getattr(self, "last_exit_code", 0))
 
     def expire(self, name: str) -> None:
-        """The time is up: end the command and all that it started."""
+        """The time is up: end the command and all that it started, unless the
+        signal is 0, which only -k follows up."""
         self.timed_out = True
         if self.verbose:
             self.errorWrite(
                 f"timeout: sending signal {self.signal} to command '{name}'\n"
             )
-        status = 128 + SIGNALS.index(self.signal) + 1
+        if self.signal == "EXIT":
+            if self.kill_after > 0:
+                self.signal = "KILL"
+                self.callLater(self.kill_after, self.expire, name)
+            return
+        self.ending = True
+        status = 128 + SIGNALS.index(self.signal)
         children = self.children()
         # The shells go first, so that none of them runs its next command
         # when the one it waits for ends.
