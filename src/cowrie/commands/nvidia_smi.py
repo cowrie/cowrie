@@ -221,11 +221,13 @@ class Command_nvidia_smi(HoneyPotCommand):
         except getopt.GetoptError:
             options, operands = [], []
         flags = dict(options)
-        output_format = flags.get("--format")
+        output_format, *modifiers = flags.get("--format", "").split(",")
         if (
             operands
             or len(options) != 2
-            or output_format not in {"csv", "csv,noheader"}
+            or output_format != "csv"
+            or set(modifiers) - {"noheader", "nounits"}
+            or len(modifiers) != len(set(modifiers))
             or "--query-gpu" not in flags
         ):
             self.errorWrite("nvidia-smi: unsupported arguments\n")
@@ -258,12 +260,15 @@ class Command_nvidia_smi(HoneyPotCommand):
                     "pstate": sample.pstate,
                 }
             )
-        if output_format == "csv":
+        if "noheader" not in modifiers:
             headers = (
                 f"{field} [{CSV_UNITS[field]}]" if field in CSV_UNITS else field
                 for field in fields
             )
             self.write(", ".join(headers) + "\n")
+        if "nounits" in modifiers:
+            for field in CSV_UNITS.keys() & values.keys():
+                values[field] = values[field].removesuffix(f" {CSV_UNITS[field]}")
         self.write(", ".join(values[field] for field in fields) + "\n")
 
     def summary(self, profile: GPUProfile) -> None:

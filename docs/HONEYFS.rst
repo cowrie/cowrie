@@ -95,7 +95,12 @@ The command supports the default summary, ``-L``, and queries such as::
 
   nvidia-smi --query-gpu=index,name,memory.total --format=csv
 
-Use ``--format=csv,noheader`` to omit the header. The query fields include
+Use ``--format=csv,noheader`` to omit the header. Use ``--format=csv,nounits``
+to omit units from numeric values. Headers, GPU names and ``N/A`` stay unchanged.
+Combine the modifiers in either order with ``--format=csv,noheader,nounits``
+or ``--format=csv,nounits,noheader``.
+
+The query fields include
 ``index``, ``name``, ``memory.total``, ``memory.used``, ``temperature.gpu``,
 ``utilization.gpu``, ``utilization.memory``, ``power.draw``, ``fan.speed``,
 and ``pstate``. ``clocks.current.graphics``, ``clocks.current.memory`` and
