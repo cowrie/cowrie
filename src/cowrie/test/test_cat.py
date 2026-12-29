@@ -111,6 +111,8 @@ class ShellCatCommandTests(unittest.TestCase):
                 b"     1\ta\n     2\t\n     3\tb\n",
             ),
             (b"printf 'a\\n\\nb' | cat -E", b"a$\n$\nb"),
+            (b"printf 'a\\r\\n\\r\\n' | cat -E", b"a^M$\n^M$\n"),
+            (b"printf 'a\\r\\r\\nb\\r' | cat -E", b"a\r^M$\nb\r"),
             (b"printf 'a\\tb\\n' | cat -T", b"a^Ib\n"),
             (b"printf 'a\\tb\\001\\n' | cat -v", b"a\tb^A\n"),
             (b"printf '\\177\\211\\351\\377\\n' | cat -v", b"^?M-^IM-iM-^?\n"),

@@ -186,10 +186,16 @@ class Command_cat(HoneyPotCommand):
             elif line:
                 if self.newlines >= 0 and self.number:
                     self.write_number()
+                # GNU cat -E shows the CR of a CRLF line ending as ^M
+                crlf = newline and self.show_ends and line.endswith(b"\r")
+                if crlf:
+                    line = line[:-1]
                 if self.nonprinting:
                     line = show_nonprinting(line, self.show_tabs)
                 elif self.show_tabs:
                     line = line.replace(b"\t", b"^I")
+                if crlf:
+                    line += b"^M"
                 self.writeBytes(line)
                 self.newlines = -1
             if newline:
