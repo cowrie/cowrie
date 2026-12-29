@@ -24,9 +24,12 @@ class Command_sleep(HoneyPotCommand):
     Sleep
     """
 
-    # A decimal number as GNU sleep reads it. float() alone would also take
-    # "nan" and "1_0", which GNU sleep refuses.
-    pattern = re.compile(r"((?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)[smhd]?")
+    # A decimal number or "inf" as GNU sleep reads it. float() alone would also
+    # take "nan" and "1_0", which GNU sleep refuses.
+    pattern = re.compile(
+        r"(\+?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+        r"|(?i:inf|infinity)))[smhd]?"
+    )
 
     def print_usage_error(self, error_msg: str = "") -> None:
         """Print usage error message"""
