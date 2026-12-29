@@ -91,7 +91,19 @@ class TimeoutFinishedTests(TimeoutTestCase):
             self.check(f"timeout {options} 5 echo hi", "hi\n", 0)
 
     def test_durations(self) -> None:
-        for duration in (".5", "5.", "1e-1", "0.5s", "1m", "1h", "0.1d", "inf"):
+        for duration in (
+            ".5",
+            "5.",
+            "1e-1",
+            "0.5s",
+            "1m",
+            "1h",
+            "0.1d",
+            "inf",
+            "INF",
+            "+5",
+            "+inf",
+        ):
             self.check(f"timeout {duration} echo hi", "hi\n", 0)
 
 
@@ -107,6 +119,24 @@ class TimeoutExpiredTests(TimeoutTestCase):
     def test_kill(self) -> None:
         self.check_after("timeout -s KILL 1 sleep 5", 1, "Killed\n", 137)
         self.check_after("timeout -sKILL 1 sleep 5", 1, "Killed\n", 137)
+
+    def test_signal_zero_does_nothing(self) -> None:
+        """The command runs to its end, and only then is it 124."""
+        for signal in ("0", "EXIT", "SIGEXIT", "exit"):
+            self.check(f"timeout -s {signal} 5 echo hi", "hi\n", 0)
+            self.check_after(f"timeout -s {signal} 1 sleep 3", 3, "", 124)
+        self.check_after("timeout -s 0 1 sh -c 'sleep 3; echo end'", 3, "end\n", 124)
+        self.check_after(
+            "timeout --preserve-status -s 0 1 sh -c 'sleep 3; exit 3'", 3, "", 3
+        )
+
+    def test_kill_after_signal_zero(self) -> None:
+        self._run("timeout -s 0 -k 1 1 sleep 5; echo $?")
+        self.clock.advance(1)
+        self.assertEqual(self.tr.value(), b"")
+        self.clock.advance(1)
+        self.assertEqual(self.tr.value(), b"Killed\n137\n" + PROMPT)
+        self.assertEqual(self.clock.getDelayedCalls(), [])
 
     def test_verbose(self) -> None:
         self.check_after(
@@ -184,7 +214,7 @@ class TimeoutFailureTests(TimeoutTestCase):
         self.check("timeout 5", TRY, 125)
 
     def test_invalid_durations(self) -> None:
-        for duration in ("abc", "5S", "nan", "1_0", ".", "1x"):
+        for duration in ("abc", "5S", "nan", "1_0", ".", "1x", "+", "++1", "infin"):
             message = f"timeout: invalid time interval '{duration}'\n{TRY}"
             self.check(f"timeout {duration} ls", message, 125)
             self.check(f"timeout -k {duration} 5 ls", message, 125)
