@@ -27,6 +27,25 @@ SHORT_OPTIONS = {
 }
 
 
+# How a file name is written on a line that starts with a backslash.
+ESCAPES = {"\\": "\\\\", "\n": "\\n", "\r": "\\r"}
+UNESCAPES = {escape: char for char, escape in ESCAPES.items()}
+
+
+def escape_name(name: str) -> tuple[str, str]:
+    """What starts the line, and the file name as it is written there. A name
+    with a backslash or a line break is escaped, and marked by a backslash."""
+    escaped = "".join(ESCAPES.get(char, char) for char in name)
+    return ("\\" if escaped != name else "", escaped)
+
+
+def unescape_name(name: str) -> str | None:
+    """The file name that was escaped, or None if it is not a valid escape."""
+    if not re.fullmatch(r"(?:[^\\]|\\[\\nr])*", name):
+        return None
+    return re.sub(r"\\.", lambda match: UNESCAPES[match[0]], name)
+
+
 def plural(number: int, one: str, many: str) -> str:
     return f"WARNING: {number} {one if number == 1 else many}"
 
@@ -228,25 +247,35 @@ or available locally via: info '(coreutils) {self.manual}'
         if digest is None:
             self.exit_code = 1
             return
-        end = "\0" if "zero" in self.options else "\n"
+        mark = ""
+        end = "\0"
+        if "zero" not in self.options:
+            mark, name = escape_name(name)
+            end = "\n"
         if "tag" in self.options:
-            self.write(f"{self.digest} ({name}) = {digest}{end}")
+            self.write(f"{mark}{self.digest} ({name}) = {digest}{end}")
             return
         mode = "*" if "binary" in self.options else " "
-        self.write(f"{digest} {mode}{name}{end}")
+        self.write(f"{mark}{digest} {mode}{name}{end}")
 
     def parse_line(self, line: str) -> tuple[str, str] | None:
         """The digest and file name of a line to check, written with or without --tag."""
         size = hashlib.new(self.digest.lower(), usedforsecurity=False).digest_size * 2
+        line = line.lstrip(" \t")
+        escaped = line.startswith("\\")
+        line = line.removeprefix("\\")
         tagged = re.fullmatch(
-            rf"[ \t]*{self.digest} ?\((.*)\)[ \t]*=[ \t]*([0-9a-fA-F]{{{size}}})", line
+            rf"{self.digest} ?\((.*)\)[ \t]*=[ \t]*([0-9a-fA-F]{{{size}}})", line
         )
+        plain = re.fullmatch(rf"([0-9a-fA-F]{{{size}}})[ \t][ *]?(.+)", line)
         if tagged:
-            return tagged[2].lower(), tagged[1]
-        plain = re.fullmatch(rf"[ \t]*([0-9a-fA-F]{{{size}}})[ \t][ *]?(.+)", line)
-        if plain:
-            return plain[1].lower(), plain[2]
-        return None
+            digest, name = tagged[2], tagged[1]
+        elif plain:
+            digest, name = plain[1], plain[2]
+        else:
+            return None
+        unescaped = unescape_name(name) if escaped else name
+        return None if unescaped is None else (digest.lower(), unescaped)
 
     def check(self, name: str) -> None:
         source = "'standard input'" if name == "-" else name
@@ -296,7 +325,7 @@ or available locally via: info '(coreutils) {self.manual}'
                 mismatched += 1
                 result = "FAILED"
             if not status and not (result == "OK" and "quiet" in self.options):
-                self.write(f"{filename}: {result}\n")
+                self.write(f"{''.join(escape_name(filename))}: {result}\n")
 
         if not well_formed:
             self.error(f"{source}: no properly formatted checksum lines found")

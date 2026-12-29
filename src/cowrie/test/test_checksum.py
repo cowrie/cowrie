@@ -83,6 +83,37 @@ class ChecksumTests(ShellSessionTestCase):
                     b"/tmp/f: OK\n0\n",
                 )
 
+    def test_escaped_file_names(self) -> None:
+        for name, escaped in (
+            ("a\\b", b"a\\\\b"),
+            ("n\nl", b"n\\nl"),
+            ("c\rr", b"c\\rr"),
+        ):
+            with self.subTest(name):
+                self.proto.fs.mkfile(f"/tmp/{name}", 0, 0, 0, 0o100644)
+                quoted = f'"$(printf "/tmp/{name.encode("unicode_escape").decode()}")"'
+                if name == "a\\b":
+                    quoted = "'/tmp/a\\b'"
+                path = b"/tmp/" + escaped
+                for options, expected in (
+                    ("", b"\\" + EMPTY + b"  " + path + b"\n"),
+                    ("--tag", b"\\MD5 (" + path + b") = " + EMPTY + b"\n"),
+                    ("-z", EMPTY + b"  /tmp/" + name.encode() + b"\0"),
+                ):
+                    self.assertEqual(self._run(f"md5sum {options} {quoted}"), expected)
+                for options in ("", "--tag"):
+                    self.assertEqual(
+                        self._run(f"md5sum {options} {quoted} | md5sum -c; echo $?"),
+                        b"\\" + path + b": OK\n0\n",
+                    )
+
+    def test_check_with_a_wrong_escape(self) -> None:
+        self.assertEqual(
+            self._run(f"echo '\\{ZERO}  a\\q' | md5sum -c; echo $?"),
+            b"md5sum: 'standard input': "
+            b"no properly formatted checksum lines found\n1\n",
+        )
+
     def test_check_reports_each_problem(self) -> None:
         self._run("echo hi > /tmp/f")
         self._run(
