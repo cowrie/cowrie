@@ -72,6 +72,11 @@ def _unescape(text: str) -> list[tuple[int, bool]]:
     return out
 
 
+def _show(byte: int) -> str:
+    """A byte as GNU tr prints it in messages: printable ASCII as is, else octal."""
+    return chr(byte) if 32 <= byte < 127 else f"\\{byte:03o}"
+
+
 class RangeError(ValueError):
     """A range whose end comes before its start, like z-a."""
 
@@ -98,7 +103,7 @@ def expand_set(text: str) -> bytes:
             if i + 2 < len(values) and values[i + 1] == (ord("-"), False):
                 low, high = values[i][0], values[i + 2][0]
                 if low > high:
-                    raise RangeError(f"{chr(low)}-{chr(high)}")
+                    raise RangeError(f"{_show(low)}-{_show(high)}")
                 out += bytes(range(low, high + 1))
                 i += 3
             else:
