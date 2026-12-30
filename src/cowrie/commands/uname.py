@@ -89,7 +89,11 @@ class Command_uname(HoneyPotCommand):
             "os": False,
             "node": False,
             "machine": False,
+            "processor": False,
+            "platform": False,
         }
+        # -a leaves out -p and -i when they are unknown, as GNU uname does.
+        everything = False
 
         flags = [
             (["a", "all"], "__ALL__"),
@@ -98,7 +102,9 @@ class Command_uname(HoneyPotCommand):
             (["v", "kernel-version"], "version"),
             (["o", "operating-system"], "os"),
             (["n", "nodename"], "node"),
-            (["m", "machine", "p", "processor", "i", "hardware-platform"], "machine"),
+            (["m", "machine"], "machine"),
+            (["p", "processor"], "processor"),
+            (["i", "hardware-platform"], "platform"),
         ]
 
         if not self.args:
@@ -148,6 +154,7 @@ class Command_uname(HoneyPotCommand):
 
                     # Set all opts for -a/--all, single opt otherwise:
                     if target_opt == "__ALL__":
+                        everything = True
                         for key in opts:
                             opts[key] = True
                     else:
@@ -175,6 +182,11 @@ class Command_uname(HoneyPotCommand):
             output.append(kernel_build_string())
         if opts["machine"]:
             output.append(hardware_platform())
+        # Debian's uname does not know the processor type or hardware platform.
+        if opts["processor"] and not everything:
+            output.append("unknown")
+        if opts["platform"] and not everything:
+            output.append("unknown")
         if opts["os"]:
             output.append(operating_system())
 
