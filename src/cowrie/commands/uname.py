@@ -183,10 +183,8 @@ class Command_uname(HoneyPotCommand):
         if opts["machine"]:
             output.append(hardware_platform())
         # Debian's uname does not know the processor type or hardware platform.
-        if opts["processor"] and not everything:
-            output.append("unknown")
-        if opts["platform"] and not everything:
-            output.append("unknown")
+        if not everything:
+            output.extend("unknown" for key in ("processor", "platform") if opts[key])
         if opts["os"]:
             output.append(operating_system())
 
