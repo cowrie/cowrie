@@ -26,7 +26,8 @@ class _TestError(Exception):
 
     _MESSAGES: ClassVar[dict[str, str]] = {
         "too_many": "too many arguments",
-        "integer": "integer expression expected",
+        "integer": "{token}: integer expression expected",
+        "paren": "`)' expected",
         "unary": "{token}: unary operator expected",
         "binary": "{token}: binary operator expected",
     }
@@ -109,18 +110,52 @@ class Command_test(HoneyPotCommand):
                 return self._eval(args[:1]) and self._eval(args[2:])
             if args[1] == "-o":
                 return self._eval(args[:1]) or self._eval(args[2:])
+            if args[0] == "(" and args[2] == ")":
+                return self._eval(args[1:2])
             return self._binary(args[0], args[1], args[2])
         if n == 4 and args[0] == "(" and args[3] == ")":
             return self._eval(args[1:3])
-        # `EXPR -a EXPR` / `EXPR -o EXPR`: bash deprecates these, but scripts
-        # still use them. Split on the first top-level -a / -o we find.
-        for combiner in ("-o", "-a"):
-            if combiner in args:
-                idx = args.index(combiner)
-                left = self._eval(args[:idx])
-                right = self._eval(args[idx + 1 :])
-                return (left or right) if combiner == "-o" else (left and right)
-        raise _TestError("too_many")
+        # Longer expressions are parsed with precedence, as bash does:
+        # ( ) binds tightest, then !, then -a, then -o.
+        result, end = self._parse_or(args, 0)
+        if end != n:
+            raise _TestError("too_many")
+        return result
+
+    def _parse_or(self, args: list[str], i: int) -> tuple[bool, int]:
+        result, i = self._parse_and(args, i)
+        while i < len(args) and args[i] == "-o":
+            right, i = self._parse_and(args, i + 1)
+            result = result or right
+        return result, i
+
+    def _parse_and(self, args: list[str], i: int) -> tuple[bool, int]:
+        result, i = self._parse_not(args, i)
+        while i < len(args) and args[i] == "-a":
+            right, i = self._parse_not(args, i + 1)
+            result = result and right
+        return result, i
+
+    def _parse_not(self, args: list[str], i: int) -> tuple[bool, int]:
+        if i < len(args) and args[i] == "!":
+            result, i = self._parse_not(args, i + 1)
+            return not result, i
+        return self._parse_primary(args, i)
+
+    def _parse_primary(self, args: list[str], i: int) -> tuple[bool, int]:
+        if i >= len(args):
+            raise _TestError("too_many")
+        if args[i] == "(":
+            result, i = self._parse_or(args, i + 1)
+            if i >= len(args) or args[i] != ")":
+                raise _TestError("paren")
+            return result, i + 1
+        binary_ops = self._STRING_OPS + self._INT_OPS
+        if i + 2 < len(args) and args[i + 1] in binary_ops:
+            return self._binary(args[i], args[i + 1], args[i + 2]), i + 3
+        if args[i] in ("-z", "-n", *self._UNARY_FILE_OPS) and i + 1 < len(args):
+            return self._unary(args[i], args[i + 1]), i + 2
+        return args[i] != "", i + 1
 
     def _unary(self, op: str, operand: str) -> bool:
         if op == "-z":
@@ -144,7 +179,8 @@ class Command_test(HoneyPotCommand):
             try:
                 a, b = int(left), int(right)
             except ValueError:
-                raise _TestError("integer", op) from None
+                bad = right if left.strip().lstrip("+-").isdigit() else left
+                raise _TestError("integer", bad) from None
             return {
                 "-eq": a == b,
                 "-ne": a != b,
