@@ -75,6 +75,17 @@ class TrTests(unittest.TestCase):
         self.assertEqual(self.run_line(b"echo hello | tr -cd 'l\\n'"), b"ll\n")
         self.assertEqual(self.run_line(b"echo abc | tr -c 'a' 'z'"), b"azzz")
 
+    def test_escaped_hyphen_is_literal(self) -> None:
+        self.assertEqual(self.run_line(b"echo a-mz | tr 'a\\-z' 'XYZ'"), b"XYmZ\n")
+        self.assertEqual(self.run_line(b"echo a-b | tr -d '\\-'"), b"ab\n")
+
+    def test_reversed_range(self) -> None:
+        self.assertEqual(
+            self.run_line(b"echo abc | tr 'c-a' 'x'; echo rc=$?"),
+            b"tr: range-endpoints of 'c-a' are in reverse collating sequence "
+            b"order\nrc=1\n",
+        )
+
     def test_missing_operand(self) -> None:
         self.assertEqual(
             self.run_line(b"echo hello | tr; echo rc=$?"),
