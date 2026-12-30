@@ -254,8 +254,6 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
             f" The hostname is '{self.hostname}' and username is '{self.user.username}'."
             f" The current working directory is '{self.cwd}'."
         )
-        if exec_command:
-            context += f" The command to execute is: {exec_command}"
         return context
 
     def _process_command_with_llm(self, command: str) -> None:
@@ -394,7 +392,7 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
         # Construct the prompt
         system_context = self._build_system_context(exec_command=self.execcmd)
 
-        prompt = [system_context]
+        prompt = [system_context, f"User: {self.execcmd}"]
 
         # Get response asynchronously
         d: defer.Deferred[str] = self.llm_client.get_response(prompt)
