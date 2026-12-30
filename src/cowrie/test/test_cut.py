@@ -302,3 +302,24 @@ class ShellCutCommandTests(unittest.TestCase):
         self.proto.lineReceived(b"cut -d, -f1\n")
         self.proto.handle_CTRL_D()
         self.assertEqual(self.tr.value(), PROMPT)
+
+    def test_cut_dash_reads_stdin(self) -> None:
+        """A single dash argument reads from piped stdin."""
+        self.proto.lineReceived(b"printf 'a:b\\n' | cut -d: -f1 -\n")
+        self.assertEqual(self.tr.value(), b"a\n" + PROMPT)
+
+    def test_cut_file_and_dash_reads_both_in_order(self) -> None:
+        """A dash after a file argument reads the file then piped stdin."""
+        self.proto.lineReceived(b"printf 'file:yes\\n' > /tmp/cut-input\n")
+        self.tr.clear()
+        self.proto.lineReceived(
+            b"printf 'pipe:yes\\n' | cut -d: -f1 /tmp/cut-input -\n"
+        )
+        self.assertEqual(self.tr.value(), b"file\npipe\n" + PROMPT)
+
+    def test_cut_named_file_ignores_pipe(self) -> None:
+        """Without a dash argument, a named file ignores piped stdin."""
+        self.proto.lineReceived(b"printf 'file:yes\\n' > /tmp/cut-input\n")
+        self.tr.clear()
+        self.proto.lineReceived(b"printf 'pipe:yes\\n' | cut -d: -f1 /tmp/cut-input\n")
+        self.assertEqual(self.tr.value(), b"file\n" + PROMPT)

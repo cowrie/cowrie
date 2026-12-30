@@ -118,6 +118,10 @@ class Command_cut(HoneyPotCommand):
 
         if args:
             for arg in args:
+                if arg == "-":
+                    if self.input_data is not None:
+                        self._process(self.input_data)
+                    continue
                 pname = self.fs.resolve_path(arg, self.cwd)
                 try:
                     contents = self.fs.file_contents(pname)
