@@ -18,7 +18,7 @@ hpfeeds==3.1.0
 mysql-connector-python==26.10.0
 
 # mongodb
-txmongo==26.0.0
+txmongo==26.1.0
 
 # postgresql
 psycopg2-binary==2.9.13
