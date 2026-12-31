@@ -60,6 +60,7 @@ command_modules = [
     "ps",
     "python",
     "read",
+    "readlink",
     "rm",
     "scp",
     "sed",
