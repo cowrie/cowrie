@@ -55,6 +55,20 @@ class ShellRmdirCommandTests(unittest.TestCase):
         self.assertIn(b"/tmp/AAA", self.tr.value())
 
 
+class RmdirIsolationTests(unittest.TestCase):
+    """rmdir in one session leaves every other session's filesystem alone."""
+
+    def test_rmdir_does_not_reach_other_sessions(self) -> None:
+        # Nothing may have written in this session yet: rmdir is its first
+        # change, while its filesystem is still the shared one.
+        proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+        proto.makeConnection(FakeTransport("", "31337"))
+        self.addCleanup(proto.connectionLost)
+        proto.lineReceived(b"rmdir /srv")
+        self.assertFalse(proto.fs.exists("/srv"))
+        self.assertTrue(FakeServer().fs.exists("/srv"))
+
+
 class ShellTouchCommandTests(unittest.TestCase):
     """Tests for cowrie/commands/fs.py touch."""
 
@@ -71,6 +85,15 @@ class ShellTouchCommandTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.tr.clear()
+
+    def test_touch_empty_operand(self) -> None:
+        self.proto.lineReceived(b"touch '' /tmp/after-empty")
+        self.assertIn(
+            b"touch: cannot touch '': No such file or directory\n", self.tr.value()
+        )
+        self.tr.clear()
+        self.proto.lineReceived(b"ls -d /tmp/after-empty")
+        self.assertIn(b"/tmp/after-empty\n", self.tr.value())
 
     def test_touch_processes_all_arguments_after_failure(self) -> None:
         """touch /nonexistent/f1 f2 still creates f2."""

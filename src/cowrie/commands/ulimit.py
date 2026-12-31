@@ -25,16 +25,18 @@ class Command_ulimit(HoneyPotCommand):
     def call(self) -> None:
         # Parse options or display no files
         try:
-            opts, _args = getopt.getopt(self.args, "SHacdfilmnpqstuvx")
+            opts, args = getopt.getopt(self.args, "SHacdfilmnpqstuvx")
         except getopt.GetoptError as err:
             self.errorWrite(f"{self.shell.error_prefix()}ulimit: {err}\n")
             self.write("ulimit: usage: ulimit [-SHacdfilmnpqstuvx] [limit]\n")
             return
 
         # Parse options
-        for o, a in opts:
+        for o, _ in opts:
             if o in ("-c"):
-                self.do_ulimit(key="core", value=int(a))
+                # With a value this sets the limit and prints nothing.
+                if not args:
+                    self.write("0\n")
                 return
             elif o in ("-a"):
                 self.do_ulimit(key="all")

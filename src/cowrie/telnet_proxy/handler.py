@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import os
 import re
 import time
 from enum import Enum, auto
@@ -18,6 +17,7 @@ from twisted.logger import Logger
 from cowrie.core import ttylog
 from cowrie.core.checkers import HoneypotPasswordChecker
 from cowrie.core.config import CowrieConfig
+from cowrie.core.events import MAX_COMMAND_INPUT
 from cowrie.core.pending import PendingQueue
 
 # Telnet replies to the backend's IAC WILL ECHO (RFC 857)
@@ -29,10 +29,6 @@ IAC_DONT_ECHO = b"\xff\xfe\x01"
 # sends CR, so without a bound it grows with whatever the client sends,
 # before it has logged in.
 MAX_LOGIN_INPUT = 1024
-
-# Most bytes kept of one command line for the cowrie.command.input event,
-# the default of [shell] max_input_size.
-MAX_COMMAND_INPUT = 16384
 
 
 def process_backspaces(s: bytes) -> bytes:
@@ -147,34 +143,16 @@ class TelnetHandler:
 
     def close(self):
         if self.ttylogEnabled:
-            ttylog.ttylog_close(self.ttylogFile, time.time())
-            shasum = ttylog.ttylog_inputhash(self.ttylogFile)
-            shasumfile = os.path.join(self.ttylogPath, shasum)
-
-            if os.path.exists(shasumfile):
-                duplicate = True
-                os.remove(self.ttylogFile)
-            else:
-                duplicate = False
-                os.rename(self.ttylogFile, shasumfile)
-                umask = os.umask(0)
-                os.umask(umask)
-                os.chmod(shasumfile, 0o666 & ~umask)
-
+            ttylog.close_and_store(
+                self.ttylogFile,
+                self.ttylogPath,
+                self.server.events,
+                self.ttylogSize,
+                self.startTime,
+            )
             self.ttylogEnabled = (
                 False  # do not close again if function called after closing
             )
-
-            if self.server.events:
-                self.server.events.dispatch(
-                    "cowrie.log.closed",
-                    "Closing TTY Log: %(ttylog)s after %(duration_ms)d milliseconds",
-                    ttylog=shasumfile,
-                    size=self.ttylogSize,
-                    shasum=shasum,
-                    duplicate=duplicate,
-                    duration_ms=round((time.time() - self.startTime) * 1000),
-                )
 
     def sendBackend(self, data: bytes) -> None:
         self.to_backend.put(data)

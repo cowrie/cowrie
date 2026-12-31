@@ -72,7 +72,9 @@ class Output(cowrie.core.output.Output):
                 Key=shasum,
             )
         except ClientError as e:
-            if e.response["Error"]["Code"] == "404":
+            # S3 answers 403 instead of 404 for a missing object if the
+            # credentials have no s3:ListBucket permission.
+            if e.response["Error"]["Code"] in ("403", "404"):
                 defer.returnValue(False)
             raise
 

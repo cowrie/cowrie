@@ -16,6 +16,7 @@ from typing import Any
 from twisted.conch.ssh.common import NS
 from twisted.internet.protocol import connectionDone
 
+from cowrie.core import ttylog
 from cowrie.insults import insults
 from cowrie.shell import protocol
 from cowrie.test.eventcapture import (
@@ -90,10 +91,10 @@ class StdinCaptureEventTests(unittest.TestCase):
     def test_free_space_below_the_floor_skips_the_log(self) -> None:
         old_enabled = insults.LoggingServerProtocol.ttylogEnabled
         old_path = insults.LoggingServerProtocol.ttylogPath
-        old_floor = insults.LoggingServerProtocol.ttylogMinFree
+        old_floor = ttylog.LimitedRecorder.minFree
         insults.LoggingServerProtocol.ttylogEnabled = True
         insults.LoggingServerProtocol.ttylogPath = _TTYLOG_DIR
-        insults.LoggingServerProtocol.ttylogMinFree = 1 << 62
+        ttylog.LimitedRecorder.minFree = 1 << 62
         try:
             dispatched = self.run_exec(b"echo hi", b"")
             self.assertEqual(events_of(dispatched, "cowrie.log.closed"), [])
@@ -104,7 +105,7 @@ class StdinCaptureEventTests(unittest.TestCase):
         finally:
             insults.LoggingServerProtocol.ttylogEnabled = old_enabled
             insults.LoggingServerProtocol.ttylogPath = old_path
-            insults.LoggingServerProtocol.ttylogMinFree = old_floor
+            ttylog.LimitedRecorder.minFree = old_floor
 
 
 class TelnetInsultsEventLogTests(unittest.TestCase):

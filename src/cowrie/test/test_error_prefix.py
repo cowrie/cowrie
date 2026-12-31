@@ -93,6 +93,52 @@ class ExecChannelPrefixTests(unittest.TestCase):
             b"bash: -c: line 2: unexpected EOF while looking for matching `)'\n",
         )
 
+    def test_lines_before_an_unfinished_quote_run(self) -> None:
+        # bash runs each complete line before the one the unfinished
+        # command starts on, then reports the end of file.
+        cases = {
+            b'echo a\necho "b': b"a\nbash: -c: line 2: unexpected EOF"
+            b" while looking for matching `\"'\n",
+            b"echo a\necho $(echo b": b"a\nbash: -c: line 3: unexpected EOF"
+            b" while looking for matching `)'\n",
+            b"echo a\necho `b": b"a\nbash: -c: line 2: unexpected EOF"
+            b" while looking for matching ``'\n",
+            b"echo a\n(echo b": b"a\nbash: -c: line 3: syntax error:"
+            b" unexpected end of file\n",
+            b'echo a\nif true; then\necho "b': b"a\nbash: -c: line 3: unexpected"
+            b" EOF while looking for matching `\"'\n",
+            b'cat <<E\nx"\nE\necho "b': b'x"\nbash: -c: line 4: unexpected EOF'
+            b" while looking for matching `\"'\n",
+        }
+        for cmd, expected in cases.items():
+            with self.subTest(cmd=cmd):
+                self.assertEqual(run_exec(cmd), expected)
+
+    def test_line_continued_into_an_unfinished_quote_does_not_run(self) -> None:
+        # The unfinished command starts on the earlier line: nothing runs.
+        cases = {
+            b'echo a; echo "b': 1,
+            b'echo a \\\n"b': 2,
+            b'echo a &&\necho "b': 2,
+            b'echo a ||\n\necho "b': 3,
+            b'echo a | \n"b': 2,
+        }
+        for cmd, line in cases.items():
+            with self.subTest(cmd=cmd):
+                self.assertEqual(
+                    run_exec(cmd),
+                    f"bash: -c: line {line}: unexpected EOF while looking for"
+                    " matching `\"'\n".encode(),
+                )
+
+    def test_line_holding_an_unfinished_compound_does_not_run(self) -> None:
+        for cmd in (b"echo a; if true; then\necho b", b"echo a &&\nif true; then"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(
+                    run_exec(cmd),
+                    b"bash: -c: line 3: syntax error: unexpected end of file\n",
+                )
+
 
 class InteractivePrefixTests(unittest.TestCase):
     def setUp(self) -> None:

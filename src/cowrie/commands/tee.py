@@ -36,7 +36,7 @@ class Command_tee(HoneyPotCommand):
     def start(self) -> None:
         try:
             optlist, args = getopt.gnu_getopt(
-                self.args, "aip", ["help", "append", "version"]
+                self.args, "aip", ["help", "append", "ignore-interrupts", "version"]
             )
         except getopt.GetoptError as err:
             self.errorWrite(
@@ -54,7 +54,7 @@ class Command_tee(HoneyPotCommand):
                 return
             elif o in ("-a", "--append"):
                 self.append = True
-            elif o in ("-a", "--ignore-interrupts"):
+            elif o in ("-i", "--ignore-interrupts"):
                 self.ignoreInterupts = True
 
         for arg in args:

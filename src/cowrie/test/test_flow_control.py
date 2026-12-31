@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from twisted.logger import capturedLogs, formatEvent
+
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.shell.server import CpuAllowance
 from cowrie.test.fake_server import FakeAvatar, FakeServer
@@ -220,6 +222,25 @@ class FlowControlTests(unittest.TestCase):
             self._run("case b in a) echo A;; b|c) echo BC;; esac"),
             b"BC\n",
         )
+
+    def test_case_fallthrough_runs_next_body_untested(self) -> None:
+        # ";&" runs the next item's body without testing its patterns.
+        self.assertEqual(
+            self._run("case a in a) echo A;& b) echo B;; c) echo C;; esac"),
+            b"A\nB\n",
+        )
+
+    def test_case_continue_tests_later_patterns(self) -> None:
+        # ";;&" goes on testing the patterns of the items after it.
+        self.assertEqual(
+            self._run(
+                "case a in a) echo A;;& b) echo B;;& *) echo star;; c) echo C;; esac"
+            ),
+            b"A\nstar\n",
+        )
+
+    def test_case_fallthrough_from_last_item(self) -> None:
+        self.assertEqual(self._run("case a in a) echo A;& esac"), b"A\n")
 
     def test_case_matched_empty_body_status(self) -> None:
         # A matched but empty case body resets $? to 0; the prior command's
@@ -516,6 +537,29 @@ class WorkLimitTests(unittest.TestCase):
         with patch("time.thread_time", lambda: next(clock)):
             self.assertEqual(self._run("echo 1; echo 2"), b"")
         self.assertEqual(self._run("echo next"), b"next\n")
+
+    def _stop_log(self, line: str) -> list[str]:
+        with capturedLogs() as events:
+            self._run(line)
+        return [
+            formatEvent(event)
+            for event in events
+            if "Line stopped" in event.get("log_format", "")
+        ]
+
+    def test_command_limit_stop_is_logged_as_such(self) -> None:
+        self.assertEqual(
+            self._stop_log("while :; do while :; do :; done; done"),
+            ["Line stopped after 100000 commands: command limit reached"],
+        )
+
+    def test_time_limit_stop_is_logged_as_such(self) -> None:
+        clock = itertools.count(0.0, 10.0)
+        with patch("time.thread_time", lambda: next(clock)):
+            self.assertEqual(
+                self._stop_log("echo 1; echo 2"),
+                ["Line stopped after 0 commands: CPU time limit reached"],
+            )
 
     def test_time_other_processes_use_does_not_count(self) -> None:
         """Only the CPU time this thread uses counts. On a busy host the

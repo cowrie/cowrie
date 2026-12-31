@@ -8,6 +8,7 @@ from __future__ import annotations
 command_modules = [
     "adduser",
     "apt",
+    "at",
     "awk",
     "base",
     "base64",
@@ -25,6 +26,7 @@ command_modules = [
     "dig",
     "du",
     "echo",
+    "enable",
     "env",
     "ethtool",
     "find",
@@ -49,6 +51,7 @@ command_modules = [
     "nc",
     "netstat",
     "nohup",
+    "nproc",
     "passwd",
     "perl",
     "php",

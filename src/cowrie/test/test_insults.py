@@ -20,7 +20,8 @@ from unittest import mock
 from twisted.python import log
 
 from cowrie.core import ttylog
-from cowrie.insults.insults import FREE_SPACE_CHECK_INTERVAL, LoggingServerProtocol
+from cowrie.core.ttylog import FREE_SPACE_CHECK_INTERVAL
+from cowrie.insults.insults import LoggingServerProtocol
 from cowrie.test.eventcapture import capture_events
 
 
@@ -44,10 +45,16 @@ def make_protocol(channel_type: str) -> LoggingServerProtocol:
     lsp.bytesSent = 0
     lsp.ttylogEnabled = False
     lsp.ttylogOpen = False
-    lsp.ttylogRecording = False
+    lsp.recorder = None
     lsp.ttylogSize = 0
     lsp.transport = FakeTransport()
     return lsp
+
+
+def recorder(lsp: LoggingServerProtocol) -> ttylog.LimitedRecorder:
+    """The TTY log recorder of a session that opened its log."""
+    assert lsp.recorder is not None
+    return lsp.recorder
 
 
 class TtylogRecordingTestCase(unittest.TestCase):
@@ -69,18 +76,15 @@ class TtylogRecordingTestCase(unittest.TestCase):
         lsp.ttylogEnabled = True
         lsp.ttylogPath = self.tmpdir.name
         lsp.ttylogFile = os.path.join(self.tmpdir.name, "session.log")
-        lsp.ttylogSizeLimit = limit
-        lsp.ttylogMinFree = 0
         lsp.ttylogSize = 0
         lsp.startTime = 0.0
-        lsp.ttylogWritten = 0
         lsp.stdinlogOpen = False
         lsp.bytesReceived = 0
         lsp.terminalProtocol = None
         self.dispatched = capture_events(lsp)
-        ttylog.ttylog_open(lsp.ttylogFile, 0.0)
-        lsp.ttylogOpen = True
-        lsp.ttylogRecording = True
+        lsp.ttylogStart()
+        recorder(lsp).sizeLimit = limit
+        recorder(lsp).minFree = 0
         return lsp
 
     def recorded(self, lsp: LoggingServerProtocol) -> bytes:
@@ -101,7 +105,7 @@ class TtylogRecordingTestCase(unittest.TestCase):
         self.assertTrue(lsp.transport.lost)
         self.assertEqual(self.recorded(lsp), b"12345")
         self.assertEqual(lsp.ttylogSize, 5)
-        self.assertFalse(lsp.ttylogRecording)
+        self.assertFalse(recorder(lsp).recording)
         self.assertTrue(
             any("TTY log size limit reached" in m for m in self.messages()),
             self.messages(),
@@ -115,27 +119,27 @@ class TtylogRecordingTestCase(unittest.TestCase):
         lsp.write(b"echo")
         self.assertEqual(self.recorded(lsp), b"typed")
         self.assertEqual(lsp.transport.written, b"echo")
-        self.assertFalse(lsp.ttylogRecording)
+        self.assertFalse(recorder(lsp).recording)
         self.assertTrue(lsp.transport.lost)
 
     def test_no_limit_records_everything(self) -> None:
         lsp = self.make_recording(limit=0)
         lsp.write(b"1" * 100)
         self.assertEqual(self.recorded(lsp), b"1" * 100)
-        self.assertTrue(lsp.ttylogRecording)
+        self.assertTrue(recorder(lsp).recording)
 
     def test_free_space_below_the_floor_stops_recording(self) -> None:
         """Free space is checked once per FREE_SPACE_CHECK_INTERVAL bytes of
         log; below ttylog_min_free the session goes on unrecorded."""
         lsp = self.make_recording(limit=0)
-        lsp.ttylogMinFree = 1000
+        recorder(lsp).minFree = 1000
         usage = SimpleNamespace(total=10**9, used=10**9 - 500, free=500)
         with mock.patch.object(shutil, "disk_usage", return_value=usage):
             lsp.write(b"a" * (FREE_SPACE_CHECK_INTERVAL - 1))
             lsp.write(b"bb")
             lsp.write(b"c")
         self.assertEqual(self.recorded(lsp), b"a" * (FREE_SPACE_CHECK_INTERVAL - 1))
-        self.assertFalse(lsp.ttylogRecording)
+        self.assertFalse(recorder(lsp).recording)
         self.assertFalse(lsp.transport.lost)
         self.assertEqual(
             lsp.transport.written, b"a" * (FREE_SPACE_CHECK_INTERVAL - 1) + b"bbc"
@@ -147,13 +151,13 @@ class TtylogRecordingTestCase(unittest.TestCase):
 
     def test_free_space_above_the_floor_keeps_recording(self) -> None:
         lsp = self.make_recording(limit=0)
-        lsp.ttylogMinFree = 1000
+        recorder(lsp).minFree = 1000
         usage = SimpleNamespace(total=10**9, used=0, free=10**9)
         with mock.patch.object(shutil, "disk_usage", return_value=usage):
             lsp.write(b"a" * FREE_SPACE_CHECK_INTERVAL)
             lsp.write(b"b")
         self.assertEqual(self.recorded(lsp), b"a" * FREE_SPACE_CHECK_INTERVAL + b"b")
-        self.assertTrue(lsp.ttylogRecording)
+        self.assertTrue(recorder(lsp).recording)
 
     def test_write_failure_stops_recording_and_keeps_the_session(self) -> None:
         lsp = self.make_recording(limit=0)
@@ -170,9 +174,12 @@ class TtylogRecordingTestCase(unittest.TestCase):
             lsp.write(b"second")
         self.assertEqual(lsp.transport.written, b"firstsecond")
         self.assertEqual(calls, [b"first"])
-        self.assertFalse(lsp.ttylogRecording)
+        self.assertFalse(recorder(lsp).recording)
         self.assertTrue(
-            any("Failed to write TTY log" in m for m in self.messages()),
+            any(
+                "Stopped recording TTY log" in m and "write failed" in m
+                for m in self.messages()
+            ),
             self.messages(),
         )
 

@@ -227,6 +227,20 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
             )
         self.end_process(137)
 
+    def end_if_over_limit(self) -> bool:
+        """End the session's process if the connection has used up its CPU
+        or expansion allowance, and return whether it did. Called wherever
+        the shell may spend CPU time without a command running in between,
+        so a session over its allowance stops at the next such point."""
+        server = self.user.server
+        if server.cpu.spent():
+            self.end_over_limit("CPU")
+            return True
+        if server.expansion.spent():
+            self.end_over_limit("expansion")
+            return True
+        return False
+
     def timeoutConnection(self) -> None:
         """
         this logs out when connection times out
@@ -418,11 +432,7 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         A connection that has used up its CPU or expansion allowance is
         ended instead, as a process over a resource limit is killed. The
         command does not start, so the line it belongs to stops there."""
-        if self.user.server.cpu.spent():
-            self.end_over_limit("CPU")
-            return
-        if self.user.server.expansion.spent():
-            self.end_over_limit("expansion")
+        if self.end_if_over_limit():
             return
         self.pp = pp
         obj = cmd(self, *args)

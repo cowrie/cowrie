@@ -11,7 +11,6 @@ import os
 import tempfile
 import unittest
 from types import SimpleNamespace
-from typing import Any
 
 from cowrie.commands.gcc import Command_gcc
 from cowrie.commands.scp import Command_scp
@@ -37,10 +36,7 @@ class _StubFilesystem:
     def mkfile(self, path: str, uid: int, gid: int, size: int, mode: int) -> bool:
         return True
 
-    def getfile(self, path: str) -> list[Any]:
-        return []
-
-    def update_realfile(self, f: list[Any], realfile: str) -> None:
+    def update_realfile(self, path: str, realfile: str) -> None:
         self.realfiles.append(realfile)
 
 

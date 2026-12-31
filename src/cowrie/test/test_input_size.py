@@ -44,9 +44,9 @@ class InputSizeTestCase(unittest.TestCase):
 
 class OversizedScriptFileTests(InputSizeTestCase):
     """sh/bash refuse a script file larger than max_input_size instead of
-    feeding it to the parser, whose cost grows superlinearly with input size:
-    a downloaded HTML error page run with `sh x` (a dead payload URL) could
-    otherwise block the reactor for hours."""
+    feeding it to the parser, whose cost grows with input size: a large
+    downloaded file run with `sh x` (a dead payload URL) could otherwise
+    block the reactor for minutes."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -65,7 +65,7 @@ class OversizedScriptFileTests(InputSizeTestCase):
             f.write(contents)
             self._tempfiles.append(f.name)
         self.proto.fs.mkfile(path, 0, 0, len(contents), 0o755)
-        self.proto.fs.update_realfile(self.proto.fs.getfile(path), f.name)
+        self.proto.fs.update_realfile(path, f.name)
 
     def test_sh_refuses_oversized_script(self) -> None:
         self.plant_file("/tmp/big.sh", b"echo OVERSIZED\n" * 1100)

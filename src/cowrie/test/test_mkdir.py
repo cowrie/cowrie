@@ -39,6 +39,12 @@ class ShellMkdirCommandTests(unittest.TestCase):
         output: bytes = self.tr.value()
         return output
 
+    def test_parents_rejects_empty_operand(self) -> None:
+        self.assertEqual(
+            self.run_line("mkdir -p ''; echo $?"),
+            b"mkdir: cannot create directory '': No such file or directory\n1\n" + PROMPT,
+        )
+
     def test_parents_existing_directory_is_silent(self) -> None:
         """mkdir -p on an existing directory prints nothing and succeeds."""
         self.assertEqual(self.run_line("mkdir -p /root; echo $?"), b"0\n" + PROMPT)
