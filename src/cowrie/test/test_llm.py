@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from twisted.conch.ssh.session import SSHSessionProcessProtocol
-from twisted.internet import defer
+from twisted.internet import defer, error
 
 from cowrie.core.config import CowrieConfig
 from cowrie.core.rate_limiter import RateLimiter
@@ -361,6 +361,39 @@ class ExecPromptTests(unittest.TestCase):
 
         self.assertTrue(context.startswith("EXEC ONLY"))
         self.assertNotIn("uname -a", context)
+
+    def test_empty_exec_command_exits_without_calling_llm(self) -> None:
+        cases = (
+            (b"", 4096),
+            (b"   \t\n", 4096),
+            (b" " * 10 + b"id", 10),
+        )
+        for cmd, limit in cases:
+            with self.subTest(cmd=cmd, limit=limit):
+                client = MagicMock()
+                limiter = MagicMock()
+                with (
+                    patch.object(
+                        llm_protocol, "llm_rate_limiter", return_value=limiter
+                    ),
+                    patch.object(
+                        llm_protocol, "get_shared_client", return_value=client
+                    ),
+                    patch.object(
+                        llm_protocol, "max_command_length", return_value=limit
+                    ),
+                ):
+                    proto = llm_protocol.HoneyPotExecProtocol(_avatar(), cmd)
+                    proto.realClientIP = "203.0.113.10"
+                    proto.terminal = MagicMock()
+                    proto._process_exec_with_llm()
+
+                client.get_response.assert_not_called()
+                limiter.check.assert_not_called()
+                proto.terminal.transport.processEnded.assert_called_once()
+                reason = proto.terminal.transport.processEnded.call_args[0][0]
+                self.assertIsInstance(reason.value, error.ProcessTerminated)
+                self.assertEqual(reason.value.exitCode, 0)
 
 
 if __name__ == "__main__":
