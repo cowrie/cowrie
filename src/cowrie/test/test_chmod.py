@@ -241,3 +241,52 @@ class ShellChmodModeTests(unittest.TestCase):
             "chmod: invalid mode: ‘77777’\n".encode() + TRY_CHMOD_HELP_MSG,
         )
         self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/f")), 0o644)
+
+    def test_recursive_changes_every_entry_below_operand(self) -> None:
+        self.run_line(b"mkdir -p rec/sub")
+        for name in ("rec/a", "rec/sub/b"):
+            self.run_line(f"echo hi > {name}".encode())
+        for name, perm in (
+            ("rec", 0o755),
+            ("rec/a", 0o644),
+            ("rec/sub", 0o755),
+            ("rec/sub/b", 0o644),
+        ):
+            self.proto.fs.chmod(f"/tmp/modes/{name}", perm)
+        self.assertEqual(self.run_line(b"chmod -R go-rwx rec"), b"")
+        for name, perm in (
+            ("rec", 0o700),
+            ("rec/a", 0o600),
+            ("rec/sub", 0o700),
+            ("rec/sub/b", 0o600),
+        ):
+            self.assertEqual(stat.S_IMODE(self.mode_of(f"/tmp/modes/{name}")), perm)
+        self.assertEqual(self.run_line(b"chmod -R 644 rec"), b"")
+        for name in ("rec", "rec/a", "rec/sub", "rec/sub/b"):
+            self.assertEqual(stat.S_IMODE(self.mode_of(f"/tmp/modes/{name}")), 0o644)
+        for name, perm in (
+            ("rec", 0o700),
+            ("rec/a", 0o600),
+            ("rec/sub", 0o700),
+            ("rec/sub/b", 0o600),
+        ):
+            self.proto.fs.chmod(f"/tmp/modes/{name}", perm)
+        self.assertEqual(self.run_line(b"chmod --recursive a+X rec"), b"")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/rec")), 0o711)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/rec/a")), 0o600)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/rec/sub")), 0o711)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/rec/sub/b")), 0o600)
+
+    def test_recursive_umask_warning_names_each_entry(self) -> None:
+        self.run_line(b"mkdir -p umask_rec/sub")
+        self.run_line(b"echo hi > umask_rec/sub/f")
+        for name in ("umask_rec", "umask_rec/sub"):
+            self.proto.fs.chmod(f"/tmp/modes/{name}", 0o700)
+        self.proto.fs.chmod("/tmp/modes/umask_rec/sub/f", 0o400)
+        self.assertEqual(
+            self.run_line(b"chmod -R +w umask_rec; echo $?"),
+            b"chmod: umask_rec: new permissions are rwx------, not rwx-w--w-\n"
+            b"chmod: umask_rec/sub: new permissions are rwx------, not rwx-w--w-\n"
+            b"chmod: umask_rec/sub/f: new permissions are rw-------, not rw--w--w-\n"
+            b"1\n",
+        )

@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import getopt
+import posixpath
 import re
 import stat
 
@@ -130,6 +131,8 @@ class Command_chmod(HoneyPotCommand):
             self.exit_code = 1
             return
 
+        self.recursive = any(o in ("-R", "--recursive") for o, _ in opts)
+
         # if --help or --version is present, we don't care about the rest
         for o, _ in opts:
             if o == "--help":
@@ -193,6 +196,14 @@ class Command_chmod(HoneyPotCommand):
         node = self.fs.getfile(path)
         if node is None:
             return
+        self.change_node(file, path, mode)
+        if self.recursive:
+            self.change_tree(file, path, mode)
+
+    def change_node(self, name: str, path: str, mode: str) -> None:
+        node = self.fs.getfile(path)
+        if node is None:
+            return
         current = stat.S_IMODE(node[fs.A_MODE])
         is_dir = self.fs.isdir(path)
         new = apply_mode(mode, current, is_dir)
@@ -200,10 +211,23 @@ class Command_chmod(HoneyPotCommand):
         expected = apply_mode(mode, current, is_dir, umask=0)
         if new != expected:
             self.errorWrite(
-                f"chmod: {file}: new permissions are {stat.filemode(new)[1:]}, "
+                f"chmod: {name}: new permissions are {stat.filemode(new)[1:]}, "
                 f"not {stat.filemode(expected)[1:]}\n"
             )
             self.exit_code = 1
+
+    def change_tree(self, name: str, path: str, mode: str) -> None:
+        node = self.fs.getfile(path, follow_symlinks=False)
+        if node is None or node[fs.A_TYPE] != fs.T_DIR:
+            return
+        for entry in node[fs.A_CONTENTS]:
+            if entry[fs.A_NAME] in (".", "..") or entry[fs.A_TYPE] == fs.T_LINK:
+                continue
+            child_path = posixpath.join(path, entry[fs.A_NAME])
+            child_name = posixpath.join(name, entry[fs.A_NAME])
+            self.change_node(child_name, child_path, mode)
+            if entry[fs.A_TYPE] == fs.T_DIR:
+                self.change_tree(child_name, child_path, mode)
 
     def parse_args(self):
         mode = None
