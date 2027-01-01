@@ -11,6 +11,7 @@ uniq command
 from __future__ import annotations
 
 import getopt
+import posixpath
 
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.fs import FileNotFound
@@ -73,6 +74,8 @@ class Command_uniq(HoneyPotCommand):
     group: bytes | None = None
     group_key = b""
     group_size = 0
+    outfile: str | None = None
+    output: bytearray
 
     def start(self) -> None:
         try:
@@ -114,6 +117,9 @@ class Command_uniq(HoneyPotCommand):
             self.exit(1)
             return
 
+        self.outfile = args[1] if len(args) > 1 else None
+        self.output = bytearray()
+
         name = args[0] if args else "-"
         if name != "-":
             path = self.fs.resolve_path(name, self.cwd)
@@ -138,7 +144,7 @@ class Command_uniq(HoneyPotCommand):
         for line in lines:
             self.add_line(line)
         self.flush_group()
-        self.exit()
+        self.finish()
 
     def lineReceived(self, line: str) -> None:
         self.protocol.events.dispatch(
@@ -151,7 +157,29 @@ class Command_uniq(HoneyPotCommand):
 
     def eofReceived(self) -> None:
         self.flush_group()
+        self.finish()
+
+    def finish(self) -> None:
+        if self.outfile is not None and not self.write_file(
+            self.outfile, len(self.output)
+        ):
+            return
         self.exit()
+
+    def write_file(self, name: str, size: int) -> bool:
+        """OUTPUT operand: create the output file with the size of the result."""
+        path = self.fs.resolve_path(name, self.cwd)
+        folder = posixpath.dirname(path)
+        if self.fs.isdir(path) or not self.fs.isdir(folder):
+            reason = (
+                "Is a directory" if self.fs.isdir(path) else "No such file or directory"
+            )
+            self.errorWrite(f"uniq: {name}: {reason}\n")
+            self.exit(1)
+            return False
+        self.fs.mkfile(path, self.user["uid"], self.user["gid"], size, 0o644)
+        self.fs.update_size(path, size)
+        return True
 
     def add_line(self, line: bytes) -> None:
         key = line.lower() if self.ignore_case else line
@@ -169,7 +197,10 @@ class Command_uniq(HoneyPotCommand):
         if self.unique and self.group_size > 1:
             return
         prefix = f"{self.group_size:7d} ".encode() if self.count else b""
-        self.writeBytes(prefix + self.group + b"\n")
+        if self.outfile is None:
+            self.writeBytes(prefix + self.group + b"\n")
+        else:
+            self.output += prefix + self.group + b"\n"
 
 
 commands["/usr/bin/uniq"] = Command_uniq

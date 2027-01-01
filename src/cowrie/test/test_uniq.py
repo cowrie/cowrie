@@ -103,6 +103,33 @@ class ShellUniqArgumentTests(unittest.TestCase):
             self.tr.value(),
         )
 
+    def test_output_operand_writes_to_file_not_stdout(self) -> None:
+        self.assertEqual(self._run(b"uniq /tmp/t /tmp/out"), PROMPT)
+        self.assertEqual(self._run(b"echo $?"), b"0\n" + PROMPT)
+        # b\na\nA\nc\n
+        self.assertIn(b" 8 ", self._run(b"ls -l /tmp/out"))
+
+    def test_output_operand_with_count(self) -> None:
+        self.assertEqual(self._run(b"uniq -c /tmp/t /tmp/out"), PROMPT)
+        # "      1 b\n      2 a\n      1 A\n      1 c\n"
+        self.assertIn(b" 40 ", self._run(b"ls -l /tmp/out"))
+
+    def test_output_operand_with_dash_stdin(self) -> None:
+        self.assertEqual(self._run(b"uniq - /tmp/out < /tmp/t"), PROMPT)
+        self.assertIn(b" 8 ", self._run(b"ls -l /tmp/out"))
+
+    def test_output_operand_errors(self) -> None:
+        for line, expected in (
+            (b"uniq /tmp/t /tmp", b"uniq: /tmp: Is a directory\n"),
+            (
+                b"uniq /tmp/t /nope/out",
+                b"uniq: /nope/out: No such file or directory\n",
+            ),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self._run(line), expected + PROMPT)
+                self.assertEqual(self._run(b"echo $?"), b"1\n" + PROMPT)
+
     def test_version(self) -> None:
         self.assertTrue(
             self._run(b"uniq --version").startswith(b"uniq (GNU coreutils) 9.1\n")
