@@ -206,6 +206,7 @@ class LeftoverArtifactTests(unittest.TestCase):
     def test_leftover_temp_files_are_stored_or_removed(self) -> None:
         self._file("tmpab_cd123", b"partial sample")
         self._file("tmp0000empt", b"")
+        self._file(f"redir_{'0a' * 16}", b"partial sample")
         for other in ("notes.txt", "tmpshort", "wget-download_1234", "tmpABCDEFGH"):
             self._file(other, b"keep")
 
