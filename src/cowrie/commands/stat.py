@@ -1,0 +1,151 @@
+# SPDX-FileCopyrightText: 2027 sewmo
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+# ABOUTME: The stat command: prints the size, type, permissions, owner and
+# ABOUTME: times of a file, as GNU coreutils 9.1 does.
+
+from __future__ import annotations
+
+import errno
+import math
+import os
+import posixpath
+import stat
+import time
+
+from cowrie.commands.readlink import _quoted
+from cowrie.shell import fs
+from cowrie.shell.command import HoneyPotCommand
+from cowrie.shell.pwd import Group, Passwd
+
+commands: dict[str, type[HoneyPotCommand]] = {}
+
+TRY_HELP = "Try 'stat --help' for more information.\n"
+
+# For each type of entry, its bits in st_mode and the name stat gives it
+FILE_TYPES = {
+    fs.T_LINK: (stat.S_IFLNK, "symbolic link"),
+    fs.T_DIR: (stat.S_IFDIR, "directory"),
+    fs.T_FILE: (stat.S_IFREG, "regular file"),
+    fs.T_BLK: (stat.S_IFBLK, "block special file"),
+    fs.T_CHR: (stat.S_IFCHR, "character special file"),
+    fs.T_SOCK: (stat.S_IFSOCK, "socket"),
+    fs.T_FIFO: (stat.S_IFIFO, "fifo"),
+}
+
+
+def _error(code: int) -> OSError:
+    return OSError(code, os.strerror(code))
+
+
+def _user_name(uid: int) -> str:
+    try:
+        return str(Passwd().getpwuid(uid)["pw_name"])
+    except KeyError:
+        return "UNKNOWN"
+
+
+def _group_name(gid: int) -> str:
+    try:
+        return str(Group().getgrgid(gid)["gr_name"])
+    except KeyError:
+        return "UNKNOWN"
+
+
+def _timestamp(when: float) -> str:
+    """when as stat prints it, in the timezone ls uses."""
+    seconds = math.floor(when)
+    nanoseconds = int((when - seconds) * 1_000_000_000)
+    return time.strftime(
+        f"%Y-%m-%d %H:%M:%S.{nanoseconds:09d} %z", time.localtime(seconds)
+    )
+
+
+class Command_stat(HoneyPotCommand):
+    """
+    stat FILE...
+    """
+
+    def call(self) -> None:
+        if not self.args:
+            self.errorWrite(f"stat: missing operand\n{TRY_HELP}")
+            self.exit_code = 1
+            return
+
+        for path in self.args:
+            try:
+                node = self.lookup(path)
+            except OSError as err:
+                name = _quoted(path)
+                if name == path:
+                    # Messages quote every name, also one a shell would not need to
+                    name = f"'{path}'"
+                self.errorWrite(f"stat: cannot statx {name}: {err.strerror}\n")
+                self.exit_code = 1
+            else:
+                self.write(self.describe(path, node))
+
+    def lookup(self, path: str) -> fs.Node:
+        """The entry at path. A link is not followed, unless a slash or a dot
+        comes after it."""
+        if not path:
+            raise _error(errno.ENOENT)
+        follow = posixpath.basename(path) in ("", ".", "..")
+        full = self.fs.resolve_path(path, self.cwd)
+        node: fs.Node | None = None
+        if follow or full == "/":
+            node = self.fs.getfile(full)
+        else:
+            # Only the last component may stay a link, so find its directory first
+            directory, name = posixpath.split(full)
+            parent = self.fs.getfile(directory)
+            if parent is not None and parent[fs.A_TYPE] == fs.T_DIR:
+                children = parent[fs.A_CONTENTS]
+                node = next((x for x in children if x[fs.A_NAME] == name), None)
+
+        if node is None:
+            # The closest entry that does exist tells why
+            while node is None:
+                full = posixpath.dirname(full)
+                node = self.fs.getfile(full)
+            isdir = node[fs.A_TYPE] == fs.T_DIR
+            raise _error(errno.ENOENT if isdir else errno.ENOTDIR)
+        if follow and node[fs.A_TYPE] != fs.T_DIR:
+            raise _error(errno.ENOTDIR)
+        return node
+
+    def describe(self, path: str, node: fs.Node) -> str:
+        """What stat prints for the entry node, which the command line named path."""
+        format_bits, type_name = FILE_TYPES[node[fs.A_TYPE]]
+        size = node[fs.A_SIZE]
+        if node[fs.A_TYPE] == fs.T_FILE and size == 0:
+            type_name = "regular empty file"
+        # Some commands store a mode without the bits for the type
+        mode = format_bits | stat.S_IMODE(node[fs.A_MODE])
+        name = path
+        if node[fs.A_TYPE] == fs.T_LINK:
+            name += f" -> {node[fs.A_TARGET] or ''}"
+        uid, gid = node[fs.A_UID], node[fs.A_GID]
+        # The filesystem keeps one time for each entry
+        when = _timestamp(node[fs.A_CTIME])
+        # TODO: believable values, and the device type of a special file
+        blocks = inode = 0
+        device = "0,0"
+        links = 1
+        return (
+            f"  File: {name}\n"
+            f"  Size: {size:<10}\tBlocks: {blocks:<10} IO Block: {4096:<6} {type_name}\n"
+            f"Device: {device}\tInode: {inode:<10}  Links: {links}\n"
+            f"Access: ({stat.S_IMODE(mode):04o}/{stat.filemode(mode)})"
+            f"  Uid: ({uid:>5}/{_user_name(uid):>8})"
+            f"   Gid: ({gid:>5}/{_group_name(gid):>8})\n"
+            f"Access: {when}\n"
+            f"Modify: {when}\n"
+            f"Change: {when}\n"
+            f" Birth: {when}\n"
+        )
+
+
+commands["/usr/bin/stat"] = Command_stat
+commands["stat"] = Command_stat
