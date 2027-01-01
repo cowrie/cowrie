@@ -121,7 +121,11 @@ class Output(cowrie.core.output.Output):
                 timeout=HTTP_TIMEOUT,
                 allow_redirects=False,
             )
-            body = yield response.text()
+            try:
+                body = yield response.text()
+            except (UnicodeDecodeError, LookupError):
+                # The status still tells us when to pause lookups.
+                body = "{}"
         except (
             defer.CancelledError,
             error.ConnectError,

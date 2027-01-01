@@ -188,6 +188,32 @@ class VPNDetectionTests(unittest.TestCase):
                 self.assertEqual(self.get.call_count, 2)
         self.assertEqual(self.results(), [])
 
+    def test_bad_encoding_does_not_cache_a_result(self) -> None:
+        for failure in (
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+            LookupError("unknown encoding"),
+        ):
+            with self.subTest(failure=failure):
+                reply = response("")
+                reply.text.side_effect = lambda f=failure: defer.fail(f)
+                self.get.return_value = defer.succeed(reply)
+                results: list[Any] = []
+                self.output.check(connect()).addBoth(results.append)
+                self.assertEqual(results, [None])
+                self.assertEqual(self.results(), [])
+        self.answer(VPN)
+        self.output.write(connect())
+        self.assertEqual(len(self.results()), 1)
+
+    def test_unreadable_rate_limit_still_pauses_lookups(self) -> None:
+        reply = response("", 429)
+        reply.text.side_effect = lambda: defer.fail(LookupError("unknown encoding"))
+        self.get.return_value = defer.succeed(reply)
+        self.output.write(connect())
+        self.output.write(connect("1.2.3.5"))
+        self.assertEqual(self.get.call_count, 1)
+        self.assertEqual(self.results(), [])
+
     def test_unreadable_answer_is_not_reported(self) -> None:
         for answer in ("<html>", "[]", "{}", {"is_vpn": "yes"}):
             with self.subTest(answer=answer):
