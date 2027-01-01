@@ -104,10 +104,14 @@ def human_size(size: int) -> str:
     for unit in "KMGTPEZY":
         value /= 1024
         if value < 10:
-            return f"{math.ceil(value * 10) / 10:.1f}{unit}"
-        if value < 1024:
-            return f"{math.ceil(value):.0f}{unit}"
-    return f"{math.ceil(value):.0f}Y"
+            tenths = math.ceil(value * 10) / 10
+            if tenths < 10:
+                return f"{tenths:.1f}{unit}"
+            return f"{int(tenths)}{unit}"
+        whole = math.ceil(value)
+        if whole < 1024 or unit == "Y":
+            return f"{whole}{unit}"
+    return f"{math.ceil(value)}Y"
 
 
 class Command_du(HoneyPotCommand):
@@ -164,22 +168,29 @@ class Command_du(HoneyPotCommand):
             elif name in ("-0", "--null"):
                 self.end = "\0"
             elif name == "-k":
+                self.human = False
                 self.unit = 1024
             elif name == "-m":
+                self.human = False
                 self.unit = 1024 * 1024
             elif name in ("-b", "--bytes"):
+                self.human = False
                 self.apparent = True
                 self.unit = 1
             elif name == "--apparent-size":
                 self.apparent = True
             elif name in ("-d", "--max-depth"):
-                if not value.lstrip("-").isdigit():
+                if not (value.isascii() and value.isdigit()) or len(value) > 18:
                     self.usage_error(f"invalid maximum depth '{value}'")
                     return
-                depth = int(value)
-                self.max_depth = depth if depth >= 0 else None
+                self.max_depth = int(value)
         if self.summarize and self.show_all:
             self.usage_error("cannot both summarize and show all entries")
+            return
+        if self.summarize and self.max_depth is not None and self.max_depth != 0:
+            self.usage_error(
+                f"warning: summarizing conflicts with --max-depth={self.max_depth}"
+            )
             return
         if self.summarize:
             self.max_depth = 0
@@ -191,11 +202,16 @@ class Command_du(HoneyPotCommand):
             self.write(f"{self.format(total)}\ttotal{self.end}")
 
     def describe(self, err: getopt.GetoptError) -> str:
+        long_option = err.msg.startswith("option --")
         if err.msg.endswith("requires argument"):
-            if len(err.opt) > 1:
+            if long_option:
                 return f"option '--{err.opt}' requires an argument"
             return f"option requires an argument -- '{err.opt}'"
-        if len(err.opt) > 1:
+        if err.msg.endswith("must not have an argument"):
+            return f"option '--{err.opt}' doesn't allow an argument"
+        if "not a unique prefix" in err.msg:
+            return f"option '--{err.opt}' is ambiguous"
+        if long_option:
             return f"unrecognized option '--{err.opt}'"
         return f"invalid option -- '{err.opt}'"
 
@@ -212,9 +228,12 @@ class Command_du(HoneyPotCommand):
         """The bytes one entry itself takes, without what is below it."""
         if node[A_TYPE] == T_LINK:
             return node[A_SIZE] if self.apparent else 0
+        raw = int(node[A_SIZE])
         if self.apparent:
-            return int(node[A_SIZE])
-        return max(BLOCK, -(-int(node[A_SIZE]) // BLOCK) * BLOCK)
+            return raw
+        if node[A_TYPE] == T_DIR:
+            return max(BLOCK, -(-raw // BLOCK) * BLOCK)
+        return -(-raw // BLOCK) * BLOCK
 
     def report(self, operand: str) -> int:
         """Print the usage of one operand and return its size in bytes."""
@@ -230,24 +249,53 @@ class Command_du(HoneyPotCommand):
             size = self.entry_size(node)
             self.write(f"{self.format(size)}\t{operand}{self.end}")
             return size
-        return self.report_dir(node, operand, 0)
+        return self.report_dir(node, operand)
 
-    def report_dir(self, node: Node, name: str, depth: int) -> int:
+    @staticmethod
+    def _sorted_children(node: Node) -> list[Node]:
+        return sorted(
+            (c for c in node[A_CONTENTS] if c[A_NAME] not in (".", "..")),
+            key=lambda entry: entry[A_NAME],
+        )
+
+    def report_dir(self, root: Node, root_name: str) -> int:
         """Print a directory after its subdirectories, as du does, and
         return the size of everything below it plus its own block."""
-        size = self.entry_size(node)
-        for child in sorted(node[A_CONTENTS], key=lambda entry: entry[A_NAME]):
-            child_name = posixpath.join(name.rstrip("/") or "/", child[A_NAME])
-            if child[A_TYPE] == T_DIR:
-                size += self.report_dir(child, child_name, depth + 1)
+        stack: list[tuple[str, int, list[Node], int, int]] = [
+            (root_name, 0, self._sorted_children(root), 0, self.entry_size(root))
+        ]
+        total = 0
+        while stack:
+            name, depth, children, idx, size = stack[-1]
+            if idx < len(children):
+                child = children[idx]
+                stack[-1] = (name, depth, children, idx + 1, size)
+                child_name = posixpath.join(name.rstrip("/") or "/", child[A_NAME])
+                if child[A_TYPE] == T_DIR:
+                    stack.append(
+                        (
+                            child_name,
+                            depth + 1,
+                            self._sorted_children(child),
+                            0,
+                            self.entry_size(child),
+                        )
+                    )
+                else:
+                    child_size = self.entry_size(child)
+                    stack[-1] = (name, depth, children, idx + 1, size + child_size)
+                    if self.show_all and self.within_depth(depth + 1):
+                        self.write(f"{self.format(child_size)}\t{child_name}{self.end}")
             else:
-                child_size = self.entry_size(child)
-                size += child_size
-                if self.show_all and self.within_depth(depth + 1):
-                    self.write(f"{self.format(child_size)}\t{child_name}{self.end}")
-        if self.within_depth(depth):
-            self.write(f"{self.format(size)}\t{name}{self.end}")
-        return size
+                stack.pop()
+                if self.within_depth(depth):
+                    self.write(f"{self.format(size)}\t{name}{self.end}")
+                if stack:
+                    pname, pdepth, pchildren, pidx, psize = stack[-1]
+                    stack[-1] = (pname, pdepth, pchildren, pidx, psize + size)
+                else:
+                    total = size
+        return total
 
     def within_depth(self, depth: int) -> bool:
         return self.max_depth is None or depth <= self.max_depth

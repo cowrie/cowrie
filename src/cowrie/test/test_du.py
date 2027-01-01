@@ -89,3 +89,49 @@ class ShellDuCommandTests(unittest.TestCase):
             b"du: cannot both summarize and show all entries\n"
             b"Try 'du --help' for more information.\n1\n",
         )
+
+    def test_deep_directory_tree_does_not_hit_recursion_limit(self) -> None:
+        path = "/root/deepdu"
+        self.proto.fs.mkdir(path, 0, 0, 4096, 0o755)
+        for i in range(1100):
+            path = f"{path}/d{i}"
+            self.proto.fs.mkdir(path, 0, 0, 4096, 0o755)
+        self.assertEqual(self.run_line(b"du -s deepdu"), b"4404\tdeepdu\n")
+        self.assertEqual(self.run_line(b"echo $?"), b"0\n")
+
+    def test_invalid_max_depth_does_not_crash(self) -> None:
+        for bad in ("-1", "--1", "²", "9" * 5000):
+            with self.subTest(bad=bad):
+                out = self.run_line(f"du -d {bad} dutest; echo $?".encode())
+                self.assertIn(b"invalid maximum depth", out)
+                self.assertTrue(out.endswith(b"1\n"), out)
+
+    def test_empty_file_takes_zero_blocks(self) -> None:
+        self.run_line(b"touch dutest/empty")
+        self.assertEqual(self.run_line(b"du dutest/empty"), b"0\tdutest/empty\n")
+
+    def test_summarize_and_nonzero_max_depth_conflict(self) -> None:
+        out = self.run_line(b"du -s -d 1 dutest; echo $?")
+        self.assertIn(b"summarizing conflicts with --max-depth=1", out)
+        self.assertTrue(out.endswith(b"1\n"), out)
+
+    def test_unit_option_after_human_clears_human(self) -> None:
+        self.assertEqual(self.run_line(b"du -h -k dutest"), b"8\tdutest\n")
+        self.assertEqual(self.run_line(b"du -h -b dutest"), b"4102\tdutest\n")
+
+    def test_human_size_rounding_boundaries(self) -> None:
+        from cowrie.commands.du import human_size
+
+        self.assertEqual(human_size(10200), "10K")
+        self.assertEqual(human_size(1048500), "1.0M")
+
+    def test_long_option_errors_match_getopt_long(self) -> None:
+        for cmd, expected in (
+            (b"du --all=1; echo $?", b"option '--all' doesn't allow an argument"),
+            (b"du --x; echo $?", b"unrecognized option '--x'"),
+            (b"du --a; echo $?", b"option '--a' is ambiguous"),
+        ):
+            with self.subTest(cmd=cmd):
+                out = self.run_line(cmd)
+                self.assertIn(expected, out)
+                self.assertTrue(out.endswith(b"1\n"), out)
