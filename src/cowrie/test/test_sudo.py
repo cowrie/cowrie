@@ -57,6 +57,7 @@ class ShellSudoTests(ShellSessionTestCase):
         self._check("sudo -l /bin/ls", "/bin/ls\n", 0)
         self._check("sudo -l nosuch", "sudo: nosuch: command not found\n", 1)
         self._check("sudo -l /bin/nosuch", "sudo: /bin/nosuch: command not found\n", 1)
+        self._check("sudo -l /etc/passwd", "sudo: /etc/passwd: command not found\n", 1)
 
     def test_listing_goes_to_stdout(self) -> None:
         self.assertEqual(self._run("sudo -l 2>/dev/null"), LISTING.encode())
@@ -119,13 +120,35 @@ class ShellSudoTests(ShellSessionTestCase):
             "sudo: Only one of the -e, -h, -i, -K, -l, -s, -v or -V options "
             "may be specified\n"
         )
-        for line in ("sudo -l -v", "sudo -V -l", "sudo -h -l"):
+        for line in (
+            "sudo -l -v",
+            "sudo -V -l",
+            "sudo -h -l",
+            "sudo -i -s echo hi",
+            "sudo -i -l",
+            "sudo -s -V",
+            "sudo -e -i",
+            "sudo -i -v",
+        ):
             self._check(line, message + USAGE, 1)
+
+    def test_double_dash_stops_settings_and_options(self) -> None:
+        for line in (
+            "sudo -- FOO=bar echo hi",
+            "sudo -- FOO=bar -l",
+            "sudo -- FOO=bar",
+        ):
+            self._check(line, "sudo: FOO=bar: command not found\n", 1)
+        # '--' as an option's argument does not end option parsing.
+        self._check("sudo -p -- FOO=bar echo hi", "hi\n", 0)
 
     def test_runs_the_command(self) -> None:
         for line in (
             "sudo echo hi",
             "sudo -n echo hi",
+            "sudo -i echo hi",
+            "sudo -s echo hi",
+            "sudo --host=myhost echo hi",
             "sudo -u nobody echo hi",
             "sudo --user=nobody echo hi",
             "sudo FOO=bar echo hi",

@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import getopt
+import stat
 
+from cowrie.shell import fs
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.pipe import PipeProtocol
 
@@ -91,6 +93,7 @@ LONG_OPTIONS = {
     "group=": "-g",
     "set-home": "-H",
     "help": "-h",
+    "host=": "--host",
     "login": "-i",
     "remove-timestamp": "-K",
     "reset-timestamp": "-k",
@@ -112,9 +115,8 @@ LONG_OPTIONS = {
 }
 SHORT_NAMES = {f"--{name.rstrip('=')}": short for name, short in LONG_OPTIONS.items()}
 
-# Each of these asks sudo for something other than running a command, and only
-# one can be given.
-MODES = {"-e", "-h", "-K", "-l", "-V", "-v"}
+# Only one of these mode options may be given in a single invocation.
+MODES = {"-e", "-h", "-i", "-K", "-l", "-s", "-V", "-v"}
 
 # The options that change the timestamp when no command is given, and what may
 # go with them. With any other option sudo prints its usage.
@@ -157,7 +159,7 @@ class Command_sudo(HoneyPotCommand):
         elif not operands and self.only_timestamp(names):
             # The cached credentials are updated or dropped without a word.
             self.exit()
-        elif modes or not operands:
+        elif (modes - {"-i", "-s"}) or not operands:
             self.usage_error()
         else:
             self.run_command(operands)
@@ -173,17 +175,39 @@ class Command_sudo(HoneyPotCommand):
         """
         The options, by their short names, and the command with its arguments.
 
-        Options end at the command, whose own options are not sudo's, but
-        VAR=value settings may stand before and between them.
+        Options end at `--` or at the command, whose own options are not sudo's,
+        while VAR=value settings may stand before and between sudo's options.
         """
         options: list[tuple[str, str]] = []
-        operands = self.args
+        operands = list(self.args)
+        long_options = list(LONG_OPTIONS)
         while True:
-            found, operands = getopt.getopt(operands, SHORT_OPTIONS, list(LONG_OPTIONS))
+            found, rest = getopt.getopt(operands, SHORT_OPTIONS, long_options)
             options += [(SHORT_NAMES.get(name, name), value) for name, value in found]
-            if not operands or not self.is_setting(operands[0]):
-                return options, operands
-            operands = operands[1:]
+            consumed = len(operands) - len(rest)
+            if self._stopped_at_double_dash(operands[:consumed], found, long_options):
+                return options, rest
+            if not rest or not self.is_setting(rest[0]):
+                return options, rest
+            operands = rest[1:]
+
+    @staticmethod
+    def _stopped_at_double_dash(
+        prefix: list[str],
+        found: list[tuple[str, str]],
+        long_options: list[str],
+    ) -> bool:
+        """Whether getopt ended because of a `--` separator rather than a
+        non-option argument or a `--` consumed as an option's argument."""
+        if not prefix or prefix[-1] != "--":
+            return False
+        try:
+            without_marker, leftover = getopt.getopt(
+                prefix[:-1], SHORT_OPTIONS, long_options
+            )
+        except getopt.GetoptError:
+            return False
+        return not leftover and without_marker == found
 
     def is_setting(self, arg: str) -> bool:
         """Whether an argument is a VAR=value setting and not a command."""
@@ -251,13 +275,25 @@ class Command_sudo(HoneyPotCommand):
         self.write(" ".join([path, *operands[1:]]) + "\n")
         self.exit()
 
+    def _is_executable_file(self, path: str) -> bool:
+        node = self.fs.getfile(path)
+        if node is None or node[fs.A_TYPE] != fs.T_FILE:
+            return False
+        return bool(node[fs.A_MODE] & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+
     def find(self, cmd: str) -> str | None:
-        """The path of a command as typed, or its first match on PATH."""
+        """The path of an executable command as typed, or its first match on PATH."""
         if "/" in cmd:
-            return cmd if self.fs.isfile(self.fs.resolve_path(cmd, self.cwd)) else None
+            return (
+                cmd
+                if self._is_executable_file(self.fs.resolve_path(cmd, self.cwd))
+                else None
+            )
         for directory in self.environ.get("PATH", "").split(":"):
             path = f"{directory}/{cmd}"
-            if directory and self.fs.isfile(self.fs.resolve_path(path, self.cwd)):
+            if directory and self._is_executable_file(
+                self.fs.resolve_path(path, self.cwd)
+            ):
                 return path
         return None
 
