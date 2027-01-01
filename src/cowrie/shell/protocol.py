@@ -159,6 +159,13 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         self.fs.generated_files["/proc/1/comm"] = functools.partial(
             procfs.init_comm, self
         )
+        self.fs.generated_files["/proc/loadavg"] = functools.partial(
+            procfs.loadavg, self
+        )
+        for name in (*procfs.KERNEL_NAMES, "hostname"):
+            self.fs.generated_files[f"/proc/sys/kernel/{name}"] = functools.partial(
+                procfs.kernel_name, self, name
+            )
         # /proc/net is a link to /proc/self/net on a real machine.
         for path in ("/proc/net/tcp", "/proc/self/net/tcp"):
             self.fs.generated_files[path] = functools.partial(procfs.net_tcp, self)

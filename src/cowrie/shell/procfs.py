@@ -5,7 +5,8 @@
 # ABOUTME: Generated /proc files that describe the process reading them
 # ABOUTME: (/proc/self/stat, status, cmdline and comm), PID 1 (/proc/1/comm), the
 # ABOUTME: mounted filesystems (/proc/mounts) and the TCP sockets
-# ABOUTME: (/proc/net/tcp), in the format of Linux 6.1.
+# ABOUTME: (/proc/net/tcp), the load (/proc/loadavg) and the kernel's names
+# ABOUTME: (/proc/sys/kernel), in the format of Linux 6.1.
 
 """
 /proc/self is the process that opens it. In cowrie that is the process on top
@@ -26,6 +27,7 @@ import random
 import time
 from typing import Any
 
+from cowrie.core.config import CowrieConfig
 from cowrie.shell import fs
 
 # Clock ticks per second (USER_HZ), the unit of the times in /proc/<pid>/stat.
@@ -437,3 +439,29 @@ def net_tcp(protocol: Any) -> bytes:
             )
         )
     return "".join(lines).encode()
+
+
+def loadavg(protocol: Any) -> bytes:
+    """/proc/loadavg: the load uptime and top show, the running and all
+    processes, and the last process ID given out."""
+    processes = getattr(protocol.user.server, "process", None) or []
+    return f"0.00 0.00 0.00 1/{max(1, len(processes))} {protocol.last_pid}\n".encode()
+
+
+# The files below /proc/sys/kernel that hold what uname prints, with the
+# option and the default each is read from (see commands/uname.py).
+KERNEL_NAMES = {
+    "ostype": ("kernel_name", "Linux"),
+    "osrelease": ("kernel_version", "3.2.0-4-amd64"),
+    "version": ("kernel_build_string", "#1 SMP Debian 3.2.68-1+deb7u1"),
+}
+
+
+def kernel_name(protocol: Any, name: str) -> bytes:
+    """/proc/sys/kernel/<name>: one of KERNEL_NAMES, or the hostname."""
+    if name == "hostname":
+        text: str = protocol.hostname
+    else:
+        option, default = KERNEL_NAMES[name]
+        text = CowrieConfig.get("shell", option, fallback=default)
+    return text.encode("utf-8", "surrogateescape") + b"\n"
