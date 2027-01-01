@@ -78,20 +78,17 @@ class UserDB:
         # in file order, including entries using the legacy x placeholder.
         self.backend_users: list[tuple[Pattern[bytes] | bytes, bytes]] = []
         for user in dblines:
-            if not user.startswith("#"):
-                try:
-                    fields = user.split(":")
-                    login = fields[0].encode("utf8")
-                    backend_user = fields[1].strip().encode("utf8")
-                    password = fields[2].strip().encode("utf8")
-                except IndexError:
-                    continue
-                else:
-                    self.adduser(login, password)
-                    if not password.startswith(b"!"):
-                        self.backend_users.append(
-                            (self.re_or_bytes(login), backend_user)
-                        )
+            if user.startswith("#"):
+                continue
+            fields = user.split(":")
+            if len(fields) < 3:
+                continue
+            login = fields[0].encode("utf8")
+            backend_user = fields[1].strip().encode("utf8")
+            password = fields[2].strip().encode("utf8")
+            self.adduser(login, password)
+            if not password.startswith(b"!"):
+                self.backend_users.append((self.re_or_bytes(login), backend_user))
 
     def backend_username(self, username: bytes) -> bytes | None:
         """Return the first matching username's optional proxy account.
