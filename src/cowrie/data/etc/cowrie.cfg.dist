@@ -439,6 +439,12 @@ pool_port = 6415
 backend_user = root
 backend_pass = root
 
+# Use the second field of userdb.txt as the backend username for SSH
+# and spoofed Telnet proxy logins. Empty, x, invalid or unmatched entries
+# fall back to backend_user. Backend accounts must already exist and use
+# backend_pass. Frontend authentication rules are unchanged.
+use_userdb_backend_user = false
+
 # Telnet prompt detection
 #
 # To detect authentication prompts (and spoof auth details to the ones the backend accepts) we need to capture

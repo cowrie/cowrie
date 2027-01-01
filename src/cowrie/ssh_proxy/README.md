@@ -36,6 +36,23 @@ After authentication all SSH transport data is forwarded from attacker to server
 ## Authentication
 Authentication leverages the same mechanism found in Cowrie's shell: it's set as a service provided by Twisted, and the same configurations apply when using both shell and proxy backends.
 
+To map frontend usernames to existing backend accounts, set
+`use_userdb_backend_user = true` in the `[proxy]` section. The second field
+of `userdb.txt` then supplies the backend username, for example:
+
+```
+admin:operator:*
+root:root:*
+*:x:*
+```
+
+The first matching username rule supplies the mapping, independently of
+password rules. An empty, invalid or `x` mapping falls back to
+`backend_user`. The backend password remains `backend_pass` for all
+accounts. This also applies to Telnet when `telnet_spoof_authentication`
+is enabled. Backend accounts must be provisioned separately. The setting
+defaults to false.
+
 ## Managing the VM pool
 The flow to get VMs from the pool might be a little complicated because of the amount of back-and-forth needed when using deferreds.
 

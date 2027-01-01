@@ -47,6 +47,8 @@ class ProxyPacketHoldTests(unittest.TestCase):
         with patch("cowrie.ssh_proxy.client_transport.CowrieConfig") as config:
             config.get.return_value = "root"
             self.backend.authenticateBackend()
+        self.assertFalse(self.backend.authDone)
+        self.backend.dispatchMessage(52, b"")
 
     def test_frontend_packets_wait_for_backend_login(self) -> None:
         self.frontend.packet_buffer(90, b"open")
