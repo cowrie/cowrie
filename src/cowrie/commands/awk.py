@@ -5,15 +5,16 @@
 """
 awk command
 
-limited implementation: `pattern { print ... }` rules with -F field
-separators, where print takes fields, NR, FNR, NF, string literals and
-concatenation. A pattern is a /regex/ or one comparison of a field, NR,
+limited implementation: `pattern { print ... }` and `pattern { printf ... }`
+rules with -F field separators, where both take fields, NR, FNR, NF, string
+literals and concatenation. A pattern is a /regex/ or one comparison of a field, NR,
 FNR or NF with a number or a string (`FNR == 2`, `$1 != "udev"`).
 """
 
 from __future__ import annotations
 
 import getopt
+import math
 import operator
 import re
 
@@ -44,6 +45,80 @@ _COMPARE = {
 _LOOKS_NUMERIC = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
 
 
+# The number at the start of a string, which is all awk takes of it.
+_LEADING_NUMBER = re.compile(r"\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)")
+
+# One statement of an action: up to a ";" or a newline outside a string.
+_STATEMENT = re.compile(r'(?:"(?:\\.|[^"\\])*"|[^;\n])+')
+
+# A conversion of printf: flags, width, precision and the conversion letter.
+_CONVERSION = re.compile(
+    r"%(?P<flags>[-+ #0]*)(?P<width>\*|\d*)(?P<precision>\.(?:\*|\d*))?"
+    r"(?P<letter>[a-zA-Z%])"
+)
+# A width makes much output of little input: the widest field printf fills, and
+# the characters after which the printf of one awk command falls silent.
+_MAX_WIDTH = 4096
+_MAX_OUTPUT = 1 << 20
+
+
+def _number(text: str) -> float:
+    m = _LEADING_NUMBER.match(text)
+    return float(m.group(1)) if m else 0.0
+
+
+class _Printf:
+    """One printf statement: the first of ``values`` is the format for the
+    others. A conversion without a value left gets an empty one."""
+
+    def __init__(self, values: list[str]) -> None:
+        self.template = values[0]
+        self.arguments = iter(values[1:])
+
+    def text(self) -> str:
+        return _CONVERSION.sub(self.convert, self.template)
+
+    def take(self) -> str:
+        return next(self.arguments, "")
+
+    def size(self, text: str) -> str:
+        """A width or precision, with "*" taken from the values."""
+        if text.endswith("*"):
+            text = text[:-1] + str(int(_number(self.take())))
+        digits = text.lstrip(".-")
+        if digits and int(digits) > _MAX_WIDTH:
+            text = text[: -len(digits)] + str(_MAX_WIDTH)
+        return text
+
+    def convert(self, m: re.Match[str]) -> str:
+        letter = m.group("letter")
+        if letter == "%":
+            return "%"
+        spec = "%" + m.group("flags") + self.size(m.group("width"))
+        precision = self.size(m.group("precision") or "")
+        if letter == "c":
+            return (spec + "s") % self.character(self.take())
+        if letter == "s":
+            return (spec + precision + "s") % self.take()
+        if letter in "eEfFgG":
+            return (spec + precision + letter) % _number(self.take())
+        if letter not in "diouxX":
+            return m.group()
+        number = _number(self.take())
+        if not math.isfinite(number):
+            return (spec + "s") % f"{number:f}"
+        return (spec + precision + letter) % int(number)
+
+    @staticmethod
+    def character(value: str) -> str:
+        """What %c prints: the character with that number, or the first one
+        of a string."""
+        if not _LOOKS_NUMERIC.fullmatch(value.strip()):
+            return value[:1]
+        number = _number(value)
+        return chr(int(number)) if 0 <= number < 0x110000 else ""
+
+
 def _unescape(text: str) -> str:
     return re.sub(r"\\(.)", lambda e: _STRING_ESCAPES.get(e.group(1), e.group(1)), text)
 
@@ -62,6 +137,8 @@ class Command_awk(HoneyPotCommand):
     record_number: int = 0
     # FNR: the record number within the file being read.
     file_record_number: int = 0
+    # The characters written by printf so far (see _MAX_OUTPUT).
+    printed: int = 0
 
     def start(self) -> None:
         self.budget = matching.MatchBudget()
@@ -217,42 +294,55 @@ class Command_awk(HoneyPotCommand):
             return line.split(self.separator)
 
     def evaluate_print(self, arguments: str, line: str, fields: list[str]) -> str:
-        """Evaluate a print statement's arguments: comma-separated
-        expressions, each a concatenation of fields ($N, $NF), NR, NF,
-        numbers and string literals."""
+        """What a print statement with these arguments writes."""
         if not arguments.strip():
             return line
-        values = [line, *fields]
+        return " ".join(self.evaluate_list(arguments, line, fields))
+
+    def evaluate_printf(self, arguments: str, line: str, fields: list[str]) -> str:
+        """What a printf statement writes, with or without parentheses around
+        its arguments."""
+        arguments = arguments.strip()
+        if arguments.startswith("(") and arguments.endswith(")"):
+            arguments = arguments[1:-1]
+        if self.printed > _MAX_OUTPUT:
+            return ""
+        text = _Printf(self.evaluate_list(arguments, line, fields)).text()
+        self.printed += len(text)
+        return text
+
+    def evaluate_list(self, arguments: str, line: str, fields: list[str]) -> list[str]:
+        """Evaluate comma-separated expressions, each a concatenation of
+        fields ($N, $NF), NR, FNR, NF, numbers and string literals."""
         term = re.compile(r'\s*(\$NF|\$\d+|FNR|NR|NF|"(?:\\.|[^"\\])*"|\d+|,)')
-        output: list[str] = []
-        current = ""
+        output = [""]
         pos = 0
-        while pos < len(arguments):
-            m = term.match(arguments, pos)
-            if not m:
-                break
-            token = m.group(1)
+        while m := term.match(arguments, pos):
             pos = m.end()
-            if token == ",":
-                output.append(current)
-                current = ""
-            elif token == "$NF":
-                current += values[len(fields)] if fields else line
-            elif token.startswith("$"):
-                index = int(token[1:])
-                current += values[index] if index < len(values) else ""
-            elif token == "NR":
-                current += str(self.record_number)
-            elif token == "FNR":
-                current += str(self.file_record_number)
-            elif token == "NF":
-                current += str(len(fields))
-            elif token.startswith('"'):
-                current += _unescape(token[1:-1])
+            if m.group(1) == ",":
+                output.append("")
             else:
-                current += token
-        output.append(current)
-        return " ".join(output)
+                output[-1] += self.evaluate_term(m.group(1), line, fields)
+        return output
+
+    def evaluate_term(self, token: str, line: str, fields: list[str]) -> str:
+        """The value of a field, a counter, a string literal or a number."""
+        counters = {
+            "NR": self.record_number,
+            "FNR": self.file_record_number,
+            "NF": len(fields),
+        }
+        if token in counters:
+            return str(counters[token])
+        if token == "$NF":
+            return fields[-1] if fields else line
+        if token.startswith("$"):
+            index = int(token[1:])
+            values = [line, *fields]
+            return values[index] if index < len(values) else ""
+        if token.startswith('"'):
+            return _unescape(token[1:-1])
+        return token
 
     def output(self, inb: bytes | None) -> None:
         """
@@ -282,12 +372,14 @@ class Command_awk(HoneyPotCommand):
                         continue
                 except matching.error:
                     continue
-                for statement in c["code"].split(";"):
-                    m = re.match(r"\s*print\b(.*)", statement, re.DOTALL)
-                    if m:
+                for statement in _STATEMENT.findall(c["code"]):
+                    m = re.match(r"\s*(printf?)\b(.*)", statement, re.DOTALL)
+                    if m and m.group(1) == "print":
                         self.write(
-                            self.evaluate_print(m.group(1), inputline, fields) + "\n"
+                            self.evaluate_print(m.group(2), inputline, fields) + "\n"
                         )
+                    elif m:
+                        self.write(self.evaluate_printf(m.group(2), inputline, fields))
 
     def lineReceived(self, line: str) -> None:
         """
