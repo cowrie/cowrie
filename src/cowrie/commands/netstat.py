@@ -81,10 +81,10 @@ usage: netstat [-vWeenNcCF] [<Af>] -r         netstat {-V|--version|-h|--help}
             "Destination     Gateway         Genmask         Flags   MSS Window  irtt Iface\n"
         )
         if self.show_numeric:
-            default = "default"
+            default = "0.0.0.0"
             lgateway = "0.0.0.0"
         else:
-            default = "0.0.0.0"
+            default = "default"
             lgateway = "*"
         destination = self.protocol.kippoIP.rsplit(".", 1)[0] + ".0"
         gateway = self.protocol.kippoIP.rsplit(".", 1)[0] + ".1"

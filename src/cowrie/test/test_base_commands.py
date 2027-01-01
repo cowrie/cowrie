@@ -39,6 +39,16 @@ class ShellBaseCommandsTests(unittest.TestCase):  # TODO: ps, history
         self.proto.lineReceived(b"users \n")
         self.assertEqual(self.tr.value(), b"root\n" + PROMPT)
 
+    def test_netstat_default_route(self) -> None:
+        for line, default in (
+            (b"netstat -r\n", b"default"),
+            (b"netstat -rn\n", b"0.0.0.0"),
+        ):
+            with self.subTest(line=line):
+                self.tr.clear()
+                self.proto.lineReceived(line)
+                self.assertEqual(self.tr.value().splitlines()[2].split()[0], default)
+
     # An interactive login shell says "logout" as it ends (bash 5.3).
     def test_exit_command(self) -> None:
         self.proto.lineReceived(b"exit\n")
