@@ -556,6 +556,8 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
         if keyID == b"\n" and last_cr:
             # The \n of a \r\n pair; the \r already dispatched the line.
             return
+        if self._take_raw_stdin(keyID):
+            return
         # Control bytes are handled as a tty's line discipline would, with or
         # without a pty. Without a pty this is lenient by choice: a real pipe
         # passes \r, ^C, ^H/DEL and ^D to bash as plain bytes, so a CRLF
@@ -589,6 +591,23 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
         elif len(self._stdin_line) < self.STDIN_LINE_MAX:
             self._echo(keyID)
             self._stdin_line += keyID
+
+    def _take_raw_stdin(self, data: bytes) -> bool:
+        """Hand ``data`` unchanged to a command that reads a counted number of
+        bytes from the pipe the shell reads its commands from (``head -c N >
+        file`` followed by the file's bytes). Real bash leaves those bytes to
+        the command and reads its next line after them; no line discipline
+        applies to a pipe. Returns whether the command took the data."""
+        if self.terminal.has_pty or not self.cmdstack:
+            return False
+        command = self.cmdstack[-1]
+        wanted = getattr(command, "raw_stdin_wanted", None)
+        if wanted is None or not wanted():
+            return False
+        # A \r inside the data must not swallow a \n that follows it.
+        self._stdin_last_cr = False
+        command.rawStdinReceived(data)
+        return True
 
     def _echo(self, data: bytes) -> None:
         """Echo typed input on a pty, unless it is a password."""
