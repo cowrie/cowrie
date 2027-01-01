@@ -117,10 +117,12 @@ class Command_cut(HoneyPotCommand):
             return
 
         if args:
+            stdin_consumed = False
             for arg in args:
                 if arg == "-":
-                    if self.input_data is not None:
+                    if not stdin_consumed and self.input_data is not None:
                         self._process(self.input_data)
+                        stdin_consumed = True
                     continue
                 pname = self.fs.resolve_path(arg, self.cwd)
                 try:
