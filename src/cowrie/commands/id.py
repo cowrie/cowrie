@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from cowrie.shell.command import HoneyPotCommand
 
@@ -84,7 +85,7 @@ class Account:
     groups: list[tuple[int, str | None]] = field(default_factory=list)
 
 
-def _parse_db(contents: bytes, fields: int) -> list[list[str]]:
+def parse_db(contents: bytes, fields: int) -> list[list[str]]:
     """Split a colon-separated database such as /etc/passwd into rows with
     at least ``fields`` fields, skipping blank, comment and short lines."""
     rows = []
@@ -96,6 +97,35 @@ def _parse_db(contents: bytes, fields: int) -> list[list[str]]:
         if len(row) >= fields:
             rows.append(row)
     return rows
+
+
+def parse_long_option(arg: str, options: tuple[str, ...]) -> tuple[str, str]:
+    """The long option ``arg`` names among ``options``, or the message for
+    a bad one. Unambiguous abbreviations are accepted, as getopt_long
+    accepts them. Shared with groups, whose options are --help/--version."""
+    name, has_value, _ = arg[2:].partition("=")
+    if name in options:
+        matches = [name]
+    else:
+        matches = [option for option in options if option.startswith(name)]
+    if not matches:
+        return "", f"unrecognized option '{arg}'"
+    if len(matches) > 1:
+        choices = " ".join(f"'--{option}'" for option in matches)
+        return "", f"option '--{name}' is ambiguous; possibilities: {choices}"
+    if has_value:
+        return "", f"option '--{matches[0]}' doesn't allow an argument"
+    return matches[0], ""
+
+
+def read_db(fs: Any, path: str) -> bytes:
+    """The session's copy of a database file such as /etc/passwd; a
+    database the attacker removed reads as empty."""
+    try:
+        contents: bytes = fs.file_contents(path)
+    except Exception:
+        return b""
+    return contents
 
 
 def _to_int(text: str) -> int | None:
@@ -139,8 +169,8 @@ class Command_id(HoneyPotCommand):
             self.fail("option --zero not permitted in default format")
             return
 
-        self.passwd_rows = _parse_db(self.read_db("/etc/passwd"), 7)
-        self.group_rows = _parse_db(self.read_db("/etc/group"), 4)
+        self.passwd_rows = parse_db(self.read_db("/etc/passwd"), 7)
+        self.group_rows = parse_db(self.read_db("/etc/group"), 4)
         use_name = "name" in flags
         zero = "zero" in flags
         terminator = b"\0" if zero else b"\n"
@@ -213,27 +243,10 @@ class Command_id(HoneyPotCommand):
     @staticmethod
     def long_option(arg: str) -> tuple[str, str]:
         """The long option ``arg`` names, or the message for a bad one."""
-        name, has_value, _ = arg[2:].partition("=")
-        if name in LONG_OPTIONS:
-            matches = [name]
-        else:
-            matches = [option for option in LONG_OPTIONS if option.startswith(name)]
-        if not matches:
-            return "", f"unrecognized option '{arg}'"
-        if len(matches) > 1:
-            choices = " ".join(f"'--{option}'" for option in matches)
-            return "", f"option '--{name}' is ambiguous; possibilities: {choices}"
-        if has_value:
-            return "", f"option '--{matches[0]}' doesn't allow an argument"
-        return matches[0], ""
+        return parse_long_option(arg, LONG_OPTIONS)
 
     def read_db(self, path: str) -> bytes:
-        try:
-            contents: bytes = self.fs.file_contents(path)
-        except Exception:
-            # A database the attacker removed reads as empty.
-            return b""
-        return contents
+        return read_db(self.fs, path)
 
     def user_name_for(self, uid: int) -> str | None:
         for row in self.passwd_rows:
