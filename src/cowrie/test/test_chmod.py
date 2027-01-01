@@ -372,5 +372,6 @@ class ShellChmodModeTests(unittest.TestCase):
             path = f"{path}/d{i}"
             self.proto.fs.mkdir(path, 0, 0, 4096, 0o755)
 
-        self.assertEqual(self.run_line(b"chmod -R 700 deep; echo $?"), b"0\n")
+        self.assertEqual(self.run_line(b"chmod -R 700 deep"), b"")
+        self.assertEqual(self.run_line(b"echo $?"), b"0\n")
         self.assertEqual(stat.S_IMODE(self.mode_of(path)), 0o700)
