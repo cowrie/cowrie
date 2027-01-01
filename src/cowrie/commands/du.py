@@ -13,7 +13,7 @@ import math
 import posixpath
 
 from cowrie.shell.command import HoneyPotCommand
-from cowrie.shell.fs import A_CONTENTS, A_NAME, A_SIZE, A_TYPE, T_DIR, T_LINK
+from cowrie.shell.fs import A_CONTENTS, A_NAME, A_SIZE, A_TYPE, T_DIR, T_LINK, Node
 
 commands = {}
 
@@ -208,7 +208,7 @@ class Command_du(HoneyPotCommand):
             return human_size(size)
         return str(-(-size // self.unit))
 
-    def entry_size(self, node: list) -> int:
+    def entry_size(self, node: Node) -> int:
         """The bytes one entry itself takes, without what is below it."""
         if node[A_TYPE] == T_LINK:
             return node[A_SIZE] if self.apparent else 0
@@ -232,7 +232,7 @@ class Command_du(HoneyPotCommand):
             return size
         return self.report_dir(node, operand, 0)
 
-    def report_dir(self, node: list, name: str, depth: int) -> int:
+    def report_dir(self, node: Node, name: str, depth: int) -> int:
         """Print a directory after its subdirectories, as du does, and
         return the size of everything below it plus its own block."""
         size = self.entry_size(node)
