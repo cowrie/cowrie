@@ -188,3 +188,19 @@ class CommandInputEventTests(unittest.TestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["input"], "ls")
         self.assertEqual(events[0]["session"], "test-suite")
+
+    def test_busybox_command_found_event_is_single_line(self) -> None:
+        # An argument expanded from multi-line command output must not
+        # embed raw line breaks in the event, fragmenting the log line.
+        self.proto.lineReceived(b'x=$(cat /etc/passwd); busybox echo "$x"')
+        events = [
+            e
+            for e in self.tr.dispatchedEvents
+            if e["eventid"] == "cowrie.command.success"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertIn("root:x:0:0", events[0]["input"])
+        self.assertIn(r"\n", events[0]["input"])
+        self.assertNotIn("\n", events[0]["input"])
+        self.assertNotIn("\r", events[0]["input"])
+        self.assertNotIn("\n", events[0]["message"])
