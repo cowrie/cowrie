@@ -135,6 +135,16 @@ class ShellStatTests(ShellSessionTestCase):
                 self.assertIn(expected, output)
                 self.assertEqual(status, "0")
 
+    def test_format(self) -> None:
+        for line, expected in (
+            ("stat -c %s file", "6\n"),
+            ("stat -c '%a %A %F' suid", "4755 -rwsr-xr-x regular file\n"),
+            ("stat -c '%g %G' shadow", "42 shadow\n"),
+            ("stat -c '%%s %Q abc%' file", "%s ? abc%\n"),
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self._stat(line), (expected, "0"))
+
     def test_errors(self) -> None:
         missing = "No such file or directory"
         for line, expected in (

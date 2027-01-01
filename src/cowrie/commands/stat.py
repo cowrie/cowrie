@@ -64,6 +64,15 @@ def _timestamp(when: float) -> str:
     )
 
 
+def _mode_and_type(node: fs.Node) -> tuple[int, str]:
+    """The mode of node with the bits for its type, and the name of that type."""
+    format_bits, type_name = FILE_TYPES[node[fs.A_TYPE]]
+    if node[fs.A_TYPE] == fs.T_FILE and node[fs.A_SIZE] == 0:
+        type_name = "regular empty file"
+    # Some commands store a mode without the bits for the type
+    return format_bits | stat.S_IMODE(node[fs.A_MODE]), type_name
+
+
 class Command_stat(HoneyPotCommand):
     """
     stat FILE...
@@ -147,12 +156,8 @@ class Command_stat(HoneyPotCommand):
     def describe(self, path: str, node: fs.Node) -> str:
         """Returns the 8 normal stat lines as one string: name, size, type,
         permissions, owner and times."""
-        format_bits, type_name = FILE_TYPES[node[fs.A_TYPE]]
+        mode, type_name = _mode_and_type(node)
         size = node[fs.A_SIZE]
-        if node[fs.A_TYPE] == fs.T_FILE and size == 0:
-            type_name = "regular empty file"
-        # Some commands store a mode without the bits for the type
-        mode = format_bits | stat.S_IMODE(node[fs.A_MODE])
         name = path
         if node[fs.A_TYPE] == fs.T_LINK:
             name += f" -> {node[fs.A_TARGET] or ''}"
@@ -178,11 +183,33 @@ class Command_stat(HoneyPotCommand):
 
     def format_output(self, fmt: str, path: str, node: fs.Node) -> str:
         """Returns what stat -c prints: fmt with its % codes filled in."""
+        mode, type_name = _mode_and_type(node)
+        # The filesystem keeps one time for each entry
+        when = _timestamp(node[fs.A_CTIME])
+        seconds = str(math.floor(node[fs.A_CTIME]))
         result = ""
         values = {
             "n": path,
             "s": str(node[fs.A_SIZE]),
             "%": "%",
+            "a": f"{stat.S_IMODE(mode):o}",
+            "A": stat.filemode(mode),
+            "f": f"{mode:x}",
+            "F": type_name,
+            "u": str(node[fs.A_UID]),
+            "g": str(node[fs.A_GID]),
+            "U": _user_name(node[fs.A_UID]),
+            "G": _group_name(node[fs.A_GID]),
+            "x": when,
+            "y": when,
+            "z": when,
+            "w": when,
+            "X": seconds,
+            "Y": seconds,
+            "Z": seconds,
+            "W": seconds,
+            "o": "4096",
+            "B": "512",
         }
         i = 0
         while i < len(fmt):
