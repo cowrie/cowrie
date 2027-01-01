@@ -290,3 +290,62 @@ class ShellChmodModeTests(unittest.TestCase):
             b"chmod: umask_rec/sub/f: new permissions are rw-------, not rw--w--w-\n"
             b"1\n",
         )
+
+    def add_symlink(self, directory: str, name: str, target: str) -> None:
+        self.proto.fs.get_path(directory).append(
+            [name, fs.T_LINK, 0, 0, 0, 0o777, 0, [], target, None]
+        )
+
+    def test_recursive_skips_symlinks_and_loops_inside_directory(self) -> None:
+        self.run_line(b"mkdir -p tree/sub ext")
+        self.run_line(b"echo hi > ext/target")
+        self.proto.fs.chmod("/tmp/modes/ext", 0o755)
+        self.proto.fs.chmod("/tmp/modes/ext/target", 0o644)
+        self.add_symlink("/tmp/modes/tree", "linkfile", "/tmp/modes/ext/target")
+        self.add_symlink("/tmp/modes/tree", "linkdir", "/tmp/modes/ext")
+        self.add_symlink("/tmp/modes/tree/sub", "loop", "/tmp/modes/tree")
+        self.add_symlink("/tmp/modes/tree", "broken", "/tmp/modes/does-not-exist")
+
+        self.assertEqual(self.run_line(b"chmod -R 700 tree; echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/tree")), 0o700)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/tree/sub")), 0o700)
+        # Symlinks encountered during traversal are not followed.
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/ext")), 0o755)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/ext/target")), 0o644)
+
+    def test_recursive_follows_symlink_operand_only_with_trailing_slash(self) -> None:
+        self.run_line(b"mkdir -p targetdir")
+        self.run_line(b"echo hi > targetdir/inside")
+        self.add_symlink("/tmp/modes", "linkdir", "/tmp/modes/targetdir")
+        self.proto.fs.chmod("/tmp/modes/targetdir", 0o755)
+        self.proto.fs.chmod("/tmp/modes/targetdir/inside", 0o644)
+
+        # Without a trailing slash, GNU chmod changes the target dir only.
+        self.assertEqual(self.run_line(b"chmod -R 700 linkdir; echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/targetdir")), 0o700)
+        self.assertEqual(
+            stat.S_IMODE(self.mode_of("/tmp/modes/targetdir/inside")), 0o644
+        )
+
+        # With a trailing slash, GNU chmod descends into the target directory.
+        self.assertEqual(self.run_line(b"chmod -R 750 linkdir/; echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/targetdir")), 0o750)
+        self.assertEqual(
+            stat.S_IMODE(self.mode_of("/tmp/modes/targetdir/inside")), 0o750
+        )
+
+    def test_recursive_on_regular_file(self) -> None:
+        self.run_line(b"echo hi > single")
+        self.proto.fs.chmod("/tmp/modes/single", 0o644)
+        self.assertEqual(self.run_line(b"chmod -R 600 single; echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/single")), 0o600)
+
+    def test_recursive_deep_tree_does_not_hit_recursion_limit(self) -> None:
+        path = "/tmp/modes/deep"
+        self.proto.fs.mkdir(path, 0, 0, 4096, 0o755)
+        for i in range(1100):
+            path = f"{path}/d{i}"
+            self.proto.fs.mkdir(path, 0, 0, 4096, 0o755)
+
+        self.assertEqual(self.run_line(b"chmod -R 700 deep; echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of(path)), 0o700)

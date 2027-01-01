@@ -193,19 +193,17 @@ class Command_chmod(HoneyPotCommand):
         """Apply ``mode`` to ``file``, warning like GNU chmod when the umask
         kept the result from matching what the mode asked for."""
         path = self.fs.resolve_path(file, self.cwd)
-        node = self.fs.getfile(path)
-        if node is None:
+        if not self.change_node(file, path, mode):
             return
-        self.change_node(file, path, mode)
         if self.recursive:
-            self.change_tree(file, path, mode)
+            self.change_tree(file, path, mode, follow_root=file.endswith("/"))
 
-    def change_node(self, name: str, path: str, mode: str) -> None:
+    def change_node(self, name: str, path: str, mode: str) -> bool:
         node = self.fs.getfile(path)
         if node is None:
-            return
+            return False
         current = stat.S_IMODE(node[fs.A_MODE])
-        is_dir = self.fs.isdir(path)
+        is_dir = node[fs.A_TYPE] == fs.T_DIR
         new = apply_mode(mode, current, is_dir)
         self.fs.chmod(path, new)
         expected = apply_mode(mode, current, is_dir, umask=0)
@@ -215,19 +213,42 @@ class Command_chmod(HoneyPotCommand):
                 f"not {stat.filemode(expected)[1:]}\n"
             )
             self.exit_code = 1
+        return True
 
-    def change_tree(self, name: str, path: str, mode: str) -> None:
-        node = self.fs.getfile(path, follow_symlinks=False)
-        if node is None or node[fs.A_TYPE] != fs.T_DIR:
+    def change_tree(
+        self, name: str, path: str, mode: str, *, follow_root: bool = False
+    ) -> None:
+        root = self.fs.getfile(path, follow_symlinks=follow_root)
+        if root is None or root[fs.A_TYPE] != fs.T_DIR:
             return
-        for entry in node[fs.A_CONTENTS]:
+        stack: list[tuple[str, str, bool]] = []
+        self._push_children(stack, name, path, root)
+        while stack:
+            child_name, child_path, is_dir = stack.pop()
+            self.change_node(child_name, child_path, mode)
+            if not is_dir:
+                continue
+            child = self.fs.getfile(child_path, follow_symlinks=False)
+            if child is not None and child[fs.A_TYPE] == fs.T_DIR:
+                self._push_children(stack, child_name, child_path, child)
+
+    @staticmethod
+    def _push_children(
+        stack: list[tuple[str, str, bool]], name: str, path: str, node: list[object]
+    ) -> None:
+        contents = node[fs.A_CONTENTS]
+        if not isinstance(contents, list):
+            return
+        for entry in reversed(contents):
             if entry[fs.A_NAME] in (".", "..") or entry[fs.A_TYPE] == fs.T_LINK:
                 continue
-            child_path = posixpath.join(path, entry[fs.A_NAME])
-            child_name = posixpath.join(name, entry[fs.A_NAME])
-            self.change_node(child_name, child_path, mode)
-            if entry[fs.A_TYPE] == fs.T_DIR:
-                self.change_tree(child_name, child_path, mode)
+            stack.append(
+                (
+                    posixpath.join(name, entry[fs.A_NAME]),
+                    posixpath.join(path, entry[fs.A_NAME]),
+                    entry[fs.A_TYPE] == fs.T_DIR,
+                )
+            )
 
     def parse_args(self):
         mode = None
