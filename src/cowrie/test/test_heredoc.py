@@ -362,7 +362,7 @@ class HereDocShellTests(unittest.TestCase):
         ) as parse:
             self.feed(b"x=$(base64 -d << '__B64__' | wc -c", *lines, b"__B64__")
             self.assertEqual(self.line(b")"), PROMPT)
-        self.assertLessEqual(parse.call_count, 4)
+        self.assertLessEqual(parse.call_count, 5)
         self.assertEqual(self.line(b"echo $x"), f"{len(raw)}\n".encode() + PROMPT)
 
     def test_large_body_in_an_open_compound_is_read_in_one_parse(self) -> None:
@@ -382,20 +382,20 @@ class HereDocShellTests(unittest.TestCase):
                 ) as parse:
                     self.feed(opening, b"base64 -d > out.bin << 'E'", *lines, b"E")
                     self.assertEqual(self.line(closing), PROMPT)
-                self.assertLessEqual(parse.call_count, 5)
+                self.assertLessEqual(parse.call_count, 8)
                 self.assertIn(
                     f" root {len(raw)} ".encode(), self.line(b"ls -l out.bin")
                 )
 
-    def test_a_line_after_a_large_body_scans_the_input_once(self) -> None:
-        # Each line of an open construct is parsed with all the lines before
-        # it; the size check and the parse share one scan of them.
+    def test_a_plain_line_after_a_large_body_is_not_parsed(self) -> None:
+        """A line of plain words inside an open construct cannot close it, so
+        it is stored without scanning or parsing the lines before it."""
         self.feed(b"if true; then", b"cat <<E >/dev/null", *[b"y" * 76] * 1000, b"E")
         with mock.patch.object(
             prescan._Scanner, "run", autospec=True, side_effect=prescan._Scanner.run
         ) as run:
             self.assertEqual(self.line(b":"), PS2)
-        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_count, 0)
         self.assertEqual(self.line(b"fi"), PROMPT)
 
     def test_bodies_inside_open_groups(self) -> None:

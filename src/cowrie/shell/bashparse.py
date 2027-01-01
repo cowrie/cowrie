@@ -609,6 +609,7 @@ class Incomplete:
     lineno: int
     opener: str = ""
     heredocs: list[HereDoc] = field(default_factory=list)
+    line_continued: bool = False
 
 
 @dataclass
@@ -785,8 +786,27 @@ class BashParser:
         statements.pop()
         # Whatever is still open (a quote, "$(", "if", a loop), the lines
         # that come next belong to the open bodies first.
-        incomplete = Incomplete(end.lineno, end.opener, scanned.open_bodies)
+        incomplete = Incomplete(
+            end.lineno,
+            end.opener,
+            scanned.open_bodies,
+            line_continued=scanned.incomplete == "\\",
+        )
         return ParseResult(statements, incomplete)
+
+    def is_complete_line(self, line: str) -> bool:
+        """Whether ``line`` on its own is a complete command list without a
+        syntax error. Inside an open construct at a statement boundary, such
+        a line adds a statement and cannot close the construct, so the shell
+        can store it without parsing the construct again."""
+        if line.lstrip(" \t").startswith(";"):
+            return False
+        result = self.parse(line + "\n")
+        if result.incomplete is not None:
+            return False
+        return not any(
+            isinstance(statement, SyntaxError_) for statement in result.statements
+        )
 
     def _parse_scanned(self, text: str, scanned: ScanResult) -> list[Statement]:
         """Parse ``text`` as :meth:`parse` does, once the pre-scanner has

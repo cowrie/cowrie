@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
     from twisted.python.failure import Failure
 
+    from cowrie.shell.bashparse import Incomplete
     from cowrie.shell.prescan import HereDoc
 
 from twisted.internet.defer import Deferred, succeed
@@ -273,7 +274,7 @@ class HoneyPotShell:
         # keeps the lines of a construct still being written until the input
         # completes; ``stdin_eof`` is set once the live stdin feeding a
         # ``reads_stdin`` shell has closed.
-        self._pending = PendingLines()
+        self._pending = PendingLines(complete_line=self.bashparser.is_complete_line)
         self.stdin_eof: bool = False
         # Child-shell state (see run_child): a pipeline stage, a "(...)" group
         # or a $(...) substitution runs in its own shell, as a forked child.
@@ -541,7 +542,15 @@ class HoneyPotShell:
             first_line = self._pending.first_line
             result = self.bashparser.parse(text, first_line=first_line)
             if result.incomplete:
-                self._pending.await_heredocs(result.incomplete.heredocs)
+                plain_lines_ok = self._accepts_plain_line(
+                    result.incomplete, text, first_line
+                )
+                self._pending.await_incomplete(
+                    result.incomplete,
+                    plain_lines_ok=plain_lines_ok,
+                    complete_lines_ok=plain_lines_ok
+                    and self._accepts_complete_line(result.incomplete),
+                )
                 if run:
                     self.showPrompt()
                 return
@@ -553,6 +562,40 @@ class HoneyPotShell:
         self._queue_statements(queued, text, first_line)
         if run:
             self._advance()
+
+    _PLAIN_OPENERS = frozenset({'"', "'", "`", "(", ")", "}"})
+
+    def _accepts_plain_line(
+        self, incomplete: Incomplete, text: str, first_line: int
+    ) -> bool:
+        """Whether a line of plain words can be stored without parsing the
+        open construct again. Inside a quote, substitution or group it
+        cannot close anything; for a compound command or a trailing operator
+        the parser decides: if adding a plain probe line leaves the input
+        incomplete, a plain line is part of the open construct. A construct
+        that needs a keyword or a punctuation token after a plain line
+        rejects the probe, so its lines are still parsed one by one."""
+        if incomplete.opener in self._PLAIN_OPENERS:
+            return True
+        if incomplete.opener or incomplete.heredocs or incomplete.line_continued:
+            return False
+        probe = self.bashparser.parse(text + ":\n", first_line=first_line)
+        return probe.incomplete is not None
+
+    _COMPLETE_OPENERS = frozenset({"", ")"})
+
+    @classmethod
+    def _accepts_complete_line(cls, incomplete: Incomplete) -> bool:
+        """Whether a line that parses as a complete command list on its own
+        may be stored without parsing the open construct again. Such a line
+        has no unmatched quote, bracket, keyword or operator, so it cannot
+        close the construct or end a branch; it adds a statement. Only an
+        open compound command, a ``(`` group or a ``$(`` substitution
+        qualifies; in a quote, backtick or ``${`` a standalone line can still
+        hold the closing character. The caller only asks when plain lines
+        are accepted too, that is, when the probe showed the construct is at
+        a statement boundary."""
+        return incomplete.opener in cls._COMPLETE_OPENERS
 
     def _flush_pending(self) -> None:
         """Stdin ended inside a construct: run the buffered lines as they

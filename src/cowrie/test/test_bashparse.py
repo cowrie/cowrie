@@ -517,6 +517,23 @@ class BashParseStatementTests(unittest.TestCase):
         self.assertEqual(self._eval(statements[0]), ["echo", "ok"])
         self.assertIsInstance(statements[1], SyntaxError_)
 
+    def test_is_complete_line(self) -> None:
+        self.assertTrue(self.parser.is_complete_line('echo "one two" | tr a-z A-Z'))
+        self.assertTrue(self.parser.is_complete_line("x=1; echo $x"))
+        self.assertTrue(self.parser.is_complete_line(""))
+        for line in (
+            "if true; then",
+            "echo 'open",
+            "fi",
+            "done",
+            "echo )",
+            "echo a |",
+            "cat <<E",
+            "echo a \\",
+        ):
+            with self.subTest(line=line):
+                self.assertFalse(self.parser.is_complete_line(line))
+
     def test_empty_line(self) -> None:
         self.assertEqual(self.parser.parse("").statements, [])
 
