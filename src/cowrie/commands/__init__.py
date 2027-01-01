@@ -48,6 +48,7 @@ command_modules = [
     "ls",
     "lspci",
     "mkdir",
+    "mktemp",
     "nc",
     "netstat",
     "nohup",
