@@ -489,10 +489,24 @@ class ShellIptablesCommandTests(ShellSessionTestCase):
         self.assertEqual(self._run("iptables -S OUTPUT"), b"-P OUTPUT ACCEPT\n")
 
     def test_list_unknown_chain(self) -> None:
-        self.assertEqual(
-            self._run("iptables -L NOSUCHCHAIN"),
-            b"iptables: No chain/target/match by that name.\n",
-        )
+        for cmd in (
+            "iptables -L NOSUCHCHAIN",
+            "iptables -S NOSUCHCHAIN",
+            "iptables -F NOSUCHCHAIN",
+            "iptables -L ''",
+            "iptables -S ''",
+            "iptables -F ''",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(
+                    self._run(cmd),
+                    b"iptables: No chain/target/match by that name.\n",
+                )
+
+    def test_list_chain_after_flag(self) -> None:
+        output = self._run("iptables -L -n INPUT")
+        self.assertIn(b"Chain INPUT", output)
+        self.assertNotIn(b"Chain OUTPUT", output)
 
     def test_flush_one_chain(self) -> None:
         self._run("iptables -L")

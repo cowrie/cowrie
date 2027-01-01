@@ -176,18 +176,24 @@ class Command_iptables(HoneyPotCommand):
         elif opts.version:
             self.show_version()
             return
-        elif opts.flush:
-            self.flush("" if opts.flush is True else opts.flush)
+        elif opts.flush is not None:
+            self.flush(self._resolve_chain(opts.flush, _args))
             return
-        elif opts.list:
-            self.list_chains("" if opts.list is True else opts.list)
+        elif opts.list is not None:
+            self.list_chains(self._resolve_chain(opts.list, _args))
             return
-        elif opts.list_rules:
-            self.list_rules("" if opts.list_rules is True else opts.list_rules)
+        elif opts.list_rules is not None:
+            self.list_rules(self._resolve_chain(opts.list_rules, _args))
             return
 
         # Done
         self.exit()
+
+    @staticmethod
+    def _resolve_chain(value: str | bool, positional: list[str]) -> str | None:
+        if value is True:
+            return positional[0] if positional else None
+        return str(value)
 
     def setup_table(self, table: str) -> bool:
         """
@@ -348,13 +354,13 @@ Options:
         )
         self.exit()
 
-    def list_rules(self, chain: str) -> None:
+    def list_rules(self, chain: str | None) -> None:
         """
         List current rules as commands
         """
 
         if self.user_is_root():
-            if len(chain) > 0:
+            if chain is not None:
                 # Check chain
                 if not self.is_valid_chain(chain):
                     return
@@ -375,13 +381,13 @@ Options:
         else:
             self.no_permission()
 
-    def list_chains(self, chain: str) -> None:
+    def list_chains(self, chain: str | None) -> None:
         """
         List current rules
         """
 
         if self.user_is_root():
-            if len(chain) > 0:
+            if chain is not None:
                 # Check chain
                 if not self.is_valid_chain(chain):
                     return
@@ -415,13 +421,13 @@ Options:
         else:
             self.no_permission()
 
-    def flush(self, chain: str) -> None:
+    def flush(self, chain: str | None) -> None:
         """
         Mark rules as flushed
         """
 
         if self.user_is_root():
-            if len(chain) > 0:
+            if chain is not None:
                 # Check chain
                 if not self.is_valid_chain(chain):
                     return
