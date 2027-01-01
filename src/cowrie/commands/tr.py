@@ -42,16 +42,17 @@ _ESCAPES = {
 }
 
 
-def _unescape(text: str) -> list[int]:
-    """The bytes of a set string with its backslash escapes resolved."""
+def _unescape(text: str) -> list[tuple[int, bool]]:
+    """The bytes of a set string with its backslash escapes resolved, each
+    with a flag telling whether it was written as an escape."""
     raw = text.encode("utf-8", errors="surrogateescape")
-    out: list[int] = []
+    out: list[tuple[int, bool]] = []
     i = 0
     while i < len(raw):
         if raw[i] == 0x5C and i + 1 < len(raw):
             nxt = chr(raw[i + 1])
             if nxt in _ESCAPES:
-                out.append(_ESCAPES[nxt])
+                out.append((_ESCAPES[nxt], True))
                 i += 2
                 continue
             digits = b""
@@ -60,15 +61,24 @@ def _unescape(text: str) -> list[int]:
                 digits += raw[j : j + 1]
                 j += 1
             if digits:
-                out.append(int(digits, 8) & 0xFF)
+                out.append((int(digits, 8) & 0xFF, True))
                 i = j
                 continue
-            out.append(raw[i + 1])
+            out.append((raw[i + 1], True))
             i += 2
             continue
-        out.append(raw[i])
+        out.append((raw[i], False))
         i += 1
     return out
+
+
+def _show(byte: int) -> str:
+    """A byte as GNU tr prints it in messages: printable ASCII as is, else octal."""
+    return chr(byte) if 32 <= byte < 127 else f"\\{byte:03o}"
+
+
+class RangeError(ValueError):
+    """A range whose end comes before its start, like z-a."""
 
 
 def expand_set(text: str) -> bytes:
@@ -89,12 +99,15 @@ def expand_set(text: str) -> bytes:
         values = _unescape(chunk)
         i = 0
         while i < len(values):
-            if i + 2 < len(values) and values[i + 1] == ord("-"):
-                low, high = values[i], values[i + 2]
+            # An escaped hyphen, as in a\-z, is a literal "-", not a range.
+            if i + 2 < len(values) and values[i + 1] == (ord("-"), False):
+                low, high = values[i][0], values[i + 2][0]
+                if low > high:
+                    raise RangeError(f"{_show(low)}-{_show(high)}")
                 out += bytes(range(low, high + 1))
                 i += 3
             else:
-                out.append(values[i])
+                out.append(values[i][0])
                 i += 1
     return bytes(out)
 
@@ -132,10 +145,19 @@ class Command_tr(HoneyPotCommand):
             self.exit()
             return
 
-        set1 = expand_set(args[0])
+        try:
+            set1 = expand_set(args[0])
+            set2 = expand_set(args[1]) if len(args) > 1 else b""
+        except RangeError as err:
+            self.errorWrite(
+                f"tr: range-endpoints of '{err}' are in reverse collating "
+                "sequence order\n"
+            )
+            self.exit_code = 1
+            self.exit()
+            return
         if complement:
             set1 = bytes(c for c in range(256) if c not in set1)
-        set2 = expand_set(args[1]) if len(args) > 1 else b""
 
         self.table: dict[int, int] = {}
         if not self.delete and set2:
