@@ -130,21 +130,6 @@ commands["/usr/bin/reset"] = Command_clear
 commands["reset"] = Command_clear
 
 
-class Command_hostname(HoneyPotCommand):
-    def call(self) -> None:
-        if self.args:
-            if self.user["uid"] == 0:
-                self.protocol.hostname = self.args[0]
-            else:
-                self.write("hostname: you must be root to change the host name\n")
-        else:
-            self.write(f"{self.protocol.hostname}\n")
-
-
-commands["/bin/hostname"] = Command_hostname
-commands["hostname"] = Command_hostname
-
-
 class Command_history(HoneyPotCommand):
     def call(self) -> None:
         try:
