@@ -159,6 +159,8 @@ commands["/bin/bash"] = Command_sh
 commands["bash"] = Command_sh
 commands["/bin/sh"] = Command_sh
 commands["sh"] = Command_sh
+commands["/bin/dash"] = Command_sh
+commands["dash"] = Command_sh
 
 
 class Command_exit(HoneyPotCommand):
