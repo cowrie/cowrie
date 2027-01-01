@@ -46,7 +46,8 @@ class Output(cowrie.core.output.Output):
 
     def write(self, event):
         if event["eventid"] == "cowrie.session.file_download":
-            p = urlparse(event["url"]).path
+            # a file made with a shell redirect has no URL
+            p = urlparse(event.get("url", "")).path
             if p == "":
                 fileName = event["shasum"]
             else:
