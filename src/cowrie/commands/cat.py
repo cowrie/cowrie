@@ -53,7 +53,11 @@ class Command_cat(HoneyPotCommand):
         if len(args) > 0:
             for arg in args:
                 if arg == "-":
-                    self.output(self.input_data)
+                    if getattr(self.pp, "stdin_is_directory", False):
+                        self.errorWrite("cat: -: Is a directory\n")
+                        self.exit_code = 1
+                    else:
+                        self.output(self.input_data)
                     continue
 
                 pname = self.fs.resolve_path(arg, self.cwd)
@@ -70,6 +74,10 @@ class Command_cat(HoneyPotCommand):
                     self.errorWrite(f"cat: {arg}: No such file or directory\n")
                     # Like GNU cat, carry on with the rest but exit 1.
                     self.exit_code = 1
+            self.exit()
+        elif getattr(self.pp, "stdin_is_directory", False):
+            self.errorWrite("cat: -: Is a directory\n")
+            self.exit_code = 1
             self.exit()
         elif self.input_data is not None:
             self.output(self.input_data)
