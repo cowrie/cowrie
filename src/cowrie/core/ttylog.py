@@ -45,6 +45,9 @@ def ttylog_open(logfile: str, stamp: float) -> None:
     @param logfile: logfile name
     @param stamp: timestamp
     """
+    # The directory may have been removed since it was set up.
+    if directory := os.path.dirname(logfile):
+        os.makedirs(directory, exist_ok=True)
     with open(logfile, "ab") as f:
         sec, usec = int(stamp), int(1000000 * (stamp - int(stamp)))
         f.write(struct.pack(TTYSTRUCT, OP_OPEN, 0, 0, 0, sec, usec))
@@ -203,8 +206,16 @@ class LimitedRecorder:
         """Whether the log's filesystem has ttylog_min_free bytes free."""
         if not self.minFree:
             return True
+        path = self.directory
+        if not os.path.exists(path):
+            path = os.path.abspath(path)
+            while not os.path.exists(path):
+                parent = os.path.dirname(path)
+                if parent == path:
+                    return False
+                path = parent
         try:
-            return shutil.disk_usage(self.directory).free >= self.minFree
+            return shutil.disk_usage(path).free >= self.minFree
         except OSError:
             return False
 

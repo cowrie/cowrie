@@ -30,6 +30,19 @@ DEFAULT_LIMIT = 10485760
 CHUNK = b"x" * 65536
 
 
+class TTYLogDirectoryTests(unittest.TestCase):
+    """A tty log directory removed while Cowrie runs is created again."""
+
+    def test_open_creates_missing_directory(self) -> None:
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base)
+        logfile = os.path.join(base, "tty", "day", "session.log")
+
+        ttylog.ttylog_open(logfile, 0.0)
+
+        self.assertTrue(os.path.isfile(logfile))
+
+
 class ProxyTTYLogLimitTests(unittest.TestCase):
     """Whatever the backend sends is recorded; past ttylog_limit_size the
     proxy stops recording instead of filling the disk."""
@@ -169,6 +182,29 @@ class LimitedRecorderTests(unittest.TestCase):
                 0,
             )
         self.assertFalse(self.recorder.recording)
+
+    def test_start_recreates_missing_directory_with_min_free(self) -> None:
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base)
+        missing_dir = os.path.join(base, "tty", "day")
+        logfile = os.path.join(missing_dir, "session.log")
+        recorder = ttylog.LimitedRecorder(logfile, missing_dir)
+        recorder.minFree = 1
+
+        self.assertTrue(recorder.start(0.0))
+        self.assertTrue(os.path.isfile(logfile))
+
+    def test_start_skips_missing_directory_when_space_is_short(self) -> None:
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base)
+        missing_dir = os.path.join(base, "tty", "day")
+        logfile = os.path.join(missing_dir, "session.log")
+        recorder = ttylog.LimitedRecorder(logfile, missing_dir)
+        recorder.minFree = 1000
+
+        with mock.patch("shutil.disk_usage", return_value=MagicMock(free=999)):
+            self.assertFalse(recorder.start(0.0))
+        self.assertFalse(os.path.exists(missing_dir))
 
 
 if __name__ == "__main__":

@@ -76,7 +76,8 @@ class StdinCaptureEventTests(unittest.TestCase):
         old_enabled = insults.LoggingServerProtocol.ttylogEnabled
         old_path = insults.LoggingServerProtocol.ttylogPath
         insults.LoggingServerProtocol.ttylogEnabled = True
-        insults.LoggingServerProtocol.ttylogPath = os.path.join(_TTYLOG_DIR, "none")
+        # A file, not a directory: no log can be created below it.
+        insults.LoggingServerProtocol.ttylogPath = __file__
         try:
             dispatched = self.run_exec(b"echo hi", b"")
             self.assertEqual(events_of(dispatched, "cowrie.log.closed"), [])
