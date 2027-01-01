@@ -75,6 +75,7 @@ command_modules = [
     "tee",
     "test",
     "tftp",
+    "timeout",
     "top",
     "tr",
     "ulimit",

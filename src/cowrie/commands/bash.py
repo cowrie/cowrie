@@ -99,15 +99,18 @@ class Command_sh(HoneyPotCommand):
 
     def exec_channel_stdin(self) -> bool:
         """Whether this shell is the SSH exec command itself, with the live
-        channel as its stdin: nothing on the cmdstack beneath it but the exec
-        parser shell, and no pipe or buffered input feeding it."""
+        channel as its stdin: no shell on the cmdstack beneath it but the exec
+        parser shell (a command that waits for this one, as timeout does, may
+        be), and no pipe or buffered input feeding it."""
         # Imported here: cowrie.shell.protocol loads the command modules while
         # its module body is still executing, so a top-level import is circular.
         from cowrie.shell.protocol import HoneyPotExecProtocol
 
         return (
             isinstance(self.protocol, HoneyPotExecProtocol)
-            and len(self.protocol.cmdstack) == 2
+            and not any(
+                hasattr(item, "queue_line") for item in self.protocol.cmdstack[1:-1]
+            )
             and self.input_data is None
             and not getattr(self.pp, "stdin_from_pipe", False)
         )
