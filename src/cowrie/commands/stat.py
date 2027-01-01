@@ -54,11 +54,12 @@ def _group_name(gid: int) -> str:
 
 
 def _timestamp(when: float) -> str:
-    """when as stat prints it, in the timezone ls uses."""
+    """when as stat prints it. Always in UTC, as date does: the local time
+    would give away the timezone of the real host."""
     seconds = math.floor(when)
     nanoseconds = int((when - seconds) * 1_000_000_000)
     return time.strftime(
-        f"%Y-%m-%d %H:%M:%S.{nanoseconds:09d} %z", time.localtime(seconds)
+        f"%Y-%m-%d %H:%M:%S.{nanoseconds:09d} +0000", time.gmtime(seconds)
     )
 
 

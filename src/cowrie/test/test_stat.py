@@ -26,7 +26,8 @@ class ShellStatTests(ShellSessionTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.addCleanup(time.tzset)
-        timezone = mock.patch.dict(os.environ, {"TZ": "UTC"})
+        # A host that is not in UTC, which the output must not show
+        timezone = mock.patch.dict(os.environ, {"TZ": "HOST-3"})
         timezone.start()
         self.addCleanup(timezone.stop)
         time.tzset()
