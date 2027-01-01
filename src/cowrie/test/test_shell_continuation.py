@@ -268,6 +268,26 @@ class ShellContinuationTests(unittest.TestCase):
             b"-bash: syntax error near unexpected token `foo'\n" + PROMPT,
         )
 
+    def test_trailing_backslash_in_open_construct_reports_syntax_error(self) -> None:
+        """A trailing backslash inside an open compound command continues the
+        current command rather than ending at a statement boundary."""
+        self.assert_continues(b"if true; then", b"echo a \\")
+        self.assertEqual(
+            self.line(b"(echo a)"),
+            b"-bash: syntax error near unexpected token `newline'\n" + PROMPT,
+        )
+
+    def test_leading_semicolon_after_pipe_in_open_construct_reports_error(
+        self,
+    ) -> None:
+        """A line starting with `;` is not a standalone command list and must
+        be parsed against the open construct, not buffered."""
+        self.assert_continues(b"if true; then", b"echo a |")
+        self.assertEqual(
+            self.line(b"; echo ok"),
+            b"-bash: syntax error near unexpected token `;'\n" + PROMPT,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

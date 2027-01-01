@@ -577,7 +577,7 @@ class HoneyPotShell:
         rejects the probe, so its lines are still parsed one by one."""
         if incomplete.opener in self._PLAIN_OPENERS:
             return True
-        if incomplete.opener or incomplete.heredocs:
+        if incomplete.opener or incomplete.heredocs or incomplete.line_continued:
             return False
         probe = self.bashparser.parse(text + ":\n", first_line=first_line)
         return probe.incomplete is not None
