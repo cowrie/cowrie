@@ -69,6 +69,7 @@ command_modules = [
     "sleep",
     "sort",
     "ssh",
+    "stat",
     "su",
     "sudo",
     "tar",
