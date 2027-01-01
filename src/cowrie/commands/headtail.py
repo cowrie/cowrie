@@ -76,9 +76,16 @@ class _HeadTail(HoneyPotCommand):
 
     def start(self) -> None:
         args = list(self.args)
-        # The obsolete "-NUM" form (and "+NUM" for tail) as the first argument.
-        if args and re.fullmatch(r"-\d+", args[0]):
-            args[0:1] = ["-n", args[0][1:]]
+        # The obsolete "-NUM" form (and "+NUM" for tail) as the first
+        # argument, with an optional "c" (bytes) or "l" (lines) suffix.
+        # For head, "+NUM" is a file name, as in GNU head.
+        if args:
+            obsolete = re.fullmatch(r"([-+])(\d+)([cl]?)", args[0])
+            if obsolete and (obsolete.group(1) == "-" or self.name == "tail"):
+                sign, digits, unit = obsolete.groups()
+                option = "-c" if unit == "c" else "-n"
+                value = f"+{digits}" if sign == "+" else digits
+                args[0:1] = [option, value]
         try:
             optlist, files = getopt.gnu_getopt(
                 args,
