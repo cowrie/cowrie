@@ -157,6 +157,69 @@ class TestTrueFalseTests(unittest.TestCase):
     def test_three_arg_or(self) -> None:
         self.assertEqual(self._status("[ '' -o b ]"), b"0\n")
 
+    # -- grouping and precedence (expected values from bash) ----------------
+
+    def test_parentheses(self) -> None:
+        self.assertEqual(self._status("[ \\( 1 = 1 \\) ]"), b"0\n")
+        self.assertEqual(self._status("[ \\( x \\) ]"), b"0\n")
+        self.assertEqual(self._status("[ ! \\( 1 = 2 \\) ]"), b"0\n")
+
+    def test_parentheses_group_or_inside_and(self) -> None:
+        self.assertEqual(self._status("[ \\( a = b -o c = c \\) -a x = x ]"), b"0\n")
+        self.assertEqual(self._status("[ a = a -a \\( b = c -o d = d \\) ]"), b"0\n")
+        self.assertEqual(self._status("[ \\( a = b -o c = c \\) -a x = y ]"), b"1\n")
+
+    def test_and_binds_tighter_than_or(self) -> None:
+        self.assertEqual(self._status("[ 1 = 1 -o 2 = 3 -a 4 = 5 ]"), b"0\n")
+        self.assertEqual(self._status("[ 1 = 2 -a 2 = 2 -o 3 = 3 ]"), b"0\n")
+
+    def test_unclosed_parenthesis(self) -> None:
+        out = self._status("[ \\( 1 = 1 ]")
+        self.assertIn(b"[: `)' expected", out)
+        self.assertTrue(out.endswith(b"2\n"))
+
+    def test_integer_error_names_the_operand(self) -> None:
+        self.assertIn(b"x: integer expression expected", self._status("[ 1 -eq x ]"))
+        self.assertIn(b"y: integer expression expected", self._status("[ y -eq 1 ]"))
+        self.assertIn(
+            b"++1: integer expression expected", self._status("[ ++1 -eq 2 ]")
+        )
+        self.assertIn(
+            b"--1: integer expression expected", self._status("[ --1 -eq 2 ]")
+        )
+        self.assertIn(
+            "²: integer expression expected".encode(),
+            self._status("[ ² -eq 2 ]"),
+        )
+
+    def test_negation_binds_tighter_than_and_or(self) -> None:
+        self.assertEqual(self._status("[ ! 1 = 1 -o 1 = 1 ]"), b"0\n")
+        self.assertEqual(self._status("[ ! 1 = 2 -a 1 = 2 ]"), b"1\n")
+        self.assertEqual(self._status("[ ! \\( 1 = 2 \\) -a 1 = 2 ]"), b"1\n")
+        self.assertEqual(self._status("[ ! -f /no/such -o -d /etc ]"), b"0\n")
+
+    def test_three_arg_binary_operator_precedes_parens_and_negation(self) -> None:
+        self.assertEqual(self._status("[ '(' = ')' ]"), b"1\n")
+        out = self._status("[ '(' -eq ')' ]")
+        self.assertIn(b"(: integer expression expected", out)
+        self.assertTrue(out.endswith(b"2\n"))
+        self.assertEqual(self._status("[ ! = ! ]"), b"0\n")
+        self.assertEqual(self._status("[ ! -a x ]"), b"0\n")
+        self.assertEqual(self._status("[ ! -a '' ]"), b"1\n")
+
+    def test_unary_or_bang_before_closing_paren(self) -> None:
+        self.assertEqual(self._status("[ \\( -n \\) -a 1 = 1 ]"), b"0\n")
+        self.assertEqual(self._status("[ \\( ! \\) -a 1 = 1 ]"), b"0\n")
+        self.assertEqual(self._status("[ \\( ! ! \\) -a 1 = 1 ]"), b"1\n")
+        self.assertEqual(self._status("[ \\( ! -n \\) -a 1 = 1 ]"), b"1\n")
+
+    def test_deep_nesting_and_negation_do_not_overflow_stack(self) -> None:
+        deep = "[ " + "\\( " * 260 + "1 = 1 " + "\\) " * 260 + "]"
+        out = self._status(deep)
+        self.assertTrue(out.endswith(b"2\n"))
+        many_nots = "[ " + "! " * 1000 + "1 = 1 ]"
+        self.assertEqual(self._status(many_nots), b"0\n")
+
     # -- malformed ----------------------------------------------------------
 
     def test_bracket_missing_close(self) -> None:
