@@ -17,7 +17,7 @@ import time
 import zlib
 
 from cowrie.commands.readlink import _quoted
-from cowrie.shell import fs
+from cowrie.shell import fs, procfs
 from cowrie.shell.command import HoneyPotCommand
 from cowrie.shell.pwd import Group, Passwd
 
@@ -35,6 +35,9 @@ FILE_TYPES = {
     fs.T_SOCK: (stat.S_IFSOCK, "socket"),
     fs.T_FIFO: (stat.S_IFIFO, "fifo"),
 }
+
+# The device number of each filesystem that is not on the disk
+DEVICES = {"/dev": (0, 6), "/sys": (0, 22), "/proc": (0, 23), "/run": (0, 25)}
 
 
 def _error(code: int) -> OSError:
@@ -186,13 +189,13 @@ class Command_stat(HoneyPotCommand):
         when = _timestamp(node[fs.A_CTIME])
         # TODO: believable values, and the device type of a special file
         inode = self.inode(path)
-        device = "0,0"
+        major, minor = self.device(path)
         links = _links(node)
         blocks = _blocks(node)
         return (
             f"  File: {name}\n"
             f"  Size: {size:<10}\tBlocks: {blocks:<10} IO Block: {4096:<6} {type_name}\n"
-            f"Device: {device}\tInode: {inode:<10}  Links: {links}\n"
+            f"Device: {major},{minor}\tInode: {inode:<10}  Links: {links}\n"
             f"Access: ({stat.S_IMODE(mode):04o}/{stat.filemode(mode)})"
             f"  Uid: ({uid:>5}/{_user_name(uid):>8})"
             f"   Gid: ({gid:>5}/{_group_name(gid):>8})\n"
@@ -208,6 +211,7 @@ class Command_stat(HoneyPotCommand):
         # The filesystem keeps one time for each entry
         when = _timestamp(node[fs.A_CTIME])
         seconds = str(math.floor(node[fs.A_CTIME]))
+        major, minor = self.device(path)
         result = ""
         values = {
             "n": path,
@@ -234,6 +238,8 @@ class Command_stat(HoneyPotCommand):
             "i": str(self.inode(path)),
             "h": str(_links(node)),
             "b": str(_blocks(node)),
+            "d": str(major * 256 + minor),
+            "D": f"{major * 256 + minor:x}",
         }
         i = 0
         while i < len(fmt):
@@ -254,6 +260,18 @@ class Command_stat(HoneyPotCommand):
             return 2
         else:
             return 12 + zlib.crc32(full.encode()) % 2621428
+
+    def device(self, path: str) -> tuple[int, int]:
+        """The major and minor number of the disk path is on."""
+        full = self.fs.resolve_path(path, self.cwd)
+        for mount, numbers in DEVICES.items():
+            # If full is mount itself, or is inside it, return numbers
+            if full == mount or full.startswith(mount + "/"):
+                return numbers
+
+        if procfs.root_device(self.fs) == "/dev/vda1":
+            return 254, 1
+        return 8, 1
 
 
 commands["/usr/bin/stat"] = Command_stat
