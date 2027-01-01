@@ -16,6 +16,7 @@ command_modules = [
     "bash",
     "busybox",
     "cat",
+    "checksum",
     "chmod",
     "chpasswd",
     "command",
