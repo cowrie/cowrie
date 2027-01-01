@@ -306,6 +306,20 @@ class HoneyPotShell:
         # True once `exec` has replaced this shell with the command now
         # running: when that command finishes, the shell is gone (see resume).
         self._exec_replaced: bool = False
+        # Copy ulimit state from an enclosing shell so subshells, pipelines,
+        # command substitutions and `bash -c` inherit session limits without
+        # mutating the parent shell.
+        parent_shell = (
+            launcher
+            if isinstance(launcher, HoneyPotShell)
+            else getattr(launcher, "shell", None)
+        )
+        parent_limits = getattr(parent_shell, "ulimit_values", None)
+        self.ulimit_values: dict[str, list[int | None]] | None = (
+            {letter: list(pair) for letter, pair in parent_limits.items()}
+            if parent_limits is not None
+            else None
+        )
 
     # -- bashparse.ShellContext interface -----------------------------------
 

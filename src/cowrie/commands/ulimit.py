@@ -64,8 +64,17 @@ NAMES = {
 }
 
 
+MAX_LIMIT = (1 << 63) - 1
+
+
 def shown(value: int | None) -> str:
     return "unlimited" if value is None else str(value)
+
+
+def _exceeds(value: int | None, ceiling: int | None) -> bool:
+    if ceiling is None:
+        return False
+    return value is None or value > ceiling
 
 
 class Command_ulimit(HoneyPotCommand):
@@ -86,8 +95,9 @@ class Command_ulimit(HoneyPotCommand):
         try:
             opts, args = getopt.getopt(self.args, "SHacdefilmnpqrstuvxR")
         except getopt.GetoptError as err:
+            bad_opt = "--" if err.msg.startswith("option --") else f"-{err.opt}"
             self.errorWrite(
-                f"{self.shell.error_prefix()}ulimit: -{err.opt}: invalid option\n"
+                f"{self.shell.error_prefix()}ulimit: {bad_opt}: invalid option\n"
             )
             self.errorWrite(USAGE)
             self.exit_code = 2
@@ -108,13 +118,13 @@ class Command_ulimit(HoneyPotCommand):
                 letter = name[1]
 
         limits = self.limits()
-        if show_all and not args:
+        index = 1 if (hard and not soft) else 0
+        if show_all:
             for one, line, _soft, _hard in RESOURCES:
-                value = limits[one][1 if hard else 0]
-                self.write(f"{line} {shown(value)}\n")
+                self.write(f"{line} {shown(limits[one][index])}\n")
             return
         if not args:
-            self.write(f"{shown(limits[letter][1 if hard else 0])}\n")
+            self.write(f"{shown(limits[letter][index])}\n")
             return
         self.set_limit(letter, args[0], hard=hard, soft=soft)
 
@@ -126,7 +136,13 @@ class Command_ulimit(HoneyPotCommand):
             value = limits[letter][1]
         elif text == "soft":
             value = limits[letter][0]
-        elif text.isdigit():
+        elif text.isascii() and text.isdigit():
+            if len(text) > 19 or int(text) > MAX_LIMIT:
+                self.errorWrite(
+                    f"{self.shell.error_prefix()}ulimit: {text}: limit out of range\n"
+                )
+                self.exit_code = 1
+                return
             value = int(text)
         else:
             self.errorWrite(
@@ -135,26 +151,30 @@ class Command_ulimit(HoneyPotCommand):
             self.exit_code = 1
             return
 
-        # Raising a hard limit, or a soft limit past the hard one, is
-        # refused for a process without privilege. Root may raise both.
-        current = limits[letter]
-        if self.user.get("uid") != 0:
-            ceiling = current[1]
-            if hard and ceiling is not None and (value is None or value > ceiling):
-                self.refuse(letter)
-                return
-            if not hard and ceiling is not None and (value is None or value > ceiling):
-                self.refuse(letter)
-                return
-        if hard or not soft:
-            current[1] = value
-        if soft or not hard:
-            current[0] = value
+        if letter == "p":
+            self.cannot_modify(letter, "Invalid argument")
+            return
 
-    def refuse(self, letter: str) -> None:
+        current = limits[letter]
+        set_soft = soft or not hard
+        set_hard = hard or not soft
+        new_soft = value if set_soft else current[0]
+        new_hard = value if set_hard else current[1]
+
+        # Non-root cannot raise a hard limit; no process can set soft > hard.
+        if self.user.get("uid") != 0 and set_hard and _exceeds(new_hard, current[1]):
+            self.cannot_modify(letter, "Operation not permitted")
+            return
+        if _exceeds(new_soft, new_hard):
+            self.cannot_modify(letter, "Invalid argument")
+            return
+        current[0] = new_soft
+        current[1] = new_hard
+
+    def cannot_modify(self, letter: str, reason: str) -> None:
         self.errorWrite(
             f"{self.shell.error_prefix()}ulimit: {NAMES[letter]}: "
-            "cannot modify limit: Operation not permitted\n"
+            f"cannot modify limit: {reason}\n"
         )
         self.exit_code = 1
 
