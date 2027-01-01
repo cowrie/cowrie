@@ -55,6 +55,8 @@ class Command_test(HoneyPotCommand):
 
     _STRING_OPS = ("=", "==", "!=", "<", ">")
     _INT_OPS = ("-eq", "-ne", "-lt", "-le", "-gt", "-ge")
+    _BINARY_OPS = _STRING_OPS + _INT_OPS
+    _MAX_PAREN_DEPTH = 100
     _UNARY_FILE_OPS = (
         "-e",
         "-f",
@@ -73,6 +75,7 @@ class Command_test(HoneyPotCommand):
         "-u",
         "-k",
     )
+    _UNARY_OPS = ("-z", "-n", *_UNARY_FILE_OPS)
 
     def call(self) -> None:
         args = list(self.args)
@@ -98,62 +101,82 @@ class Command_test(HoneyPotCommand):
         if n == 1:
             # A single argument is true when it is a non-empty string.
             return args[0] != ""
-        if args[0] == "!":
-            # Negation of the remaining expression.
-            return not self._eval(args[1:])
         if n == 2:
+            if args[0] == "!":
+                return args[1] == ""
             return self._unary(args[0], args[1])
         if n == 3:
-            # `STR1 -a STR2` / `STR1 -o STR2` combine two single-argument
-            # (non-empty) tests; otherwise the middle word is a binary operator.
+            # POSIX 3-argument rules: binary operator and -a/-o precede
+            # leading `!` and `( expr )`.
+            if args[1] in self._BINARY_OPS:
+                return self._binary(args[0], args[1], args[2])
             if args[1] == "-a":
                 return self._eval(args[:1]) and self._eval(args[2:])
             if args[1] == "-o":
                 return self._eval(args[:1]) or self._eval(args[2:])
+            if args[0] == "!":
+                return not self._eval(args[1:])
             if args[0] == "(" and args[2] == ")":
                 return self._eval(args[1:2])
-            return self._binary(args[0], args[1], args[2])
-        if n == 4 and args[0] == "(" and args[3] == ")":
-            return self._eval(args[1:3])
+            raise _TestError("binary", args[1])
+        if n == 4:
+            if args[0] == "!":
+                return not self._eval(args[1:])
+            if args[0] == "(" and args[3] == ")":
+                return self._eval(args[1:3])
         # Longer expressions are parsed with precedence, as bash does:
         # ( ) binds tightest, then !, then -a, then -o.
-        result, end = self._parse_or(args, 0)
+        result, end = self._parse_or(args, 0, depth=0)
         if end != n:
             raise _TestError("too_many")
         return result
 
-    def _parse_or(self, args: list[str], i: int) -> tuple[bool, int]:
-        result, i = self._parse_and(args, i)
+    def _parse_or(self, args: list[str], i: int, depth: int) -> tuple[bool, int]:
+        result, i = self._parse_and(args, i, depth)
         while i < len(args) and args[i] == "-o":
-            right, i = self._parse_and(args, i + 1)
+            right, i = self._parse_and(args, i + 1, depth)
             result = result or right
         return result, i
 
-    def _parse_and(self, args: list[str], i: int) -> tuple[bool, int]:
-        result, i = self._parse_not(args, i)
+    def _parse_and(self, args: list[str], i: int, depth: int) -> tuple[bool, int]:
+        result, i = self._parse_not(args, i, depth)
         while i < len(args) and args[i] == "-a":
-            right, i = self._parse_not(args, i + 1)
+            right, i = self._parse_not(args, i + 1, depth)
             result = result and right
         return result, i
 
-    def _parse_not(self, args: list[str], i: int) -> tuple[bool, int]:
-        if i < len(args) and args[i] == "!":
-            result, i = self._parse_not(args, i + 1)
-            return not result, i
-        return self._parse_primary(args, i)
+    def _parse_not(self, args: list[str], i: int, depth: int) -> tuple[bool, int]:
+        negate = False
+        while (
+            i < len(args)
+            and args[i] == "!"
+            and i + 1 < len(args)
+            and not (depth > 0 and args[i + 1] == ")")
+        ):
+            negate = not negate
+            i += 1
+        result, i = self._parse_primary(args, i, depth)
+        return (not result) if negate else result, i
 
-    def _parse_primary(self, args: list[str], i: int) -> tuple[bool, int]:
+    def _parse_primary(self, args: list[str], i: int, depth: int) -> tuple[bool, int]:
         if i >= len(args):
             raise _TestError("too_many")
         if args[i] == "(":
-            result, i = self._parse_or(args, i + 1)
+            if depth >= self._MAX_PAREN_DEPTH:
+                raise _TestError("too_many")
+            if i + 1 < len(args) and args[i + 1] == ")":
+                raise _TestError("paren")
+            result, i = self._parse_or(args, i + 1, depth + 1)
             if i >= len(args) or args[i] != ")":
                 raise _TestError("paren")
             return result, i + 1
-        binary_ops = self._STRING_OPS + self._INT_OPS
-        if i + 2 < len(args) and args[i + 1] in binary_ops:
+        if i + 2 < len(args) and args[i + 1] in self._BINARY_OPS:
             return self._binary(args[i], args[i + 1], args[i + 2]), i + 3
-        if args[i] in ("-z", "-n", *self._UNARY_FILE_OPS) and i + 1 < len(args):
+        if (
+            args[i] in self._UNARY_OPS
+            and i + 1 < len(args)
+            and not (depth > 0 and args[i + 1] == ")")
+        ):
             return self._unary(args[i], args[i + 1]), i + 2
         return args[i] != "", i + 1
 
@@ -177,10 +200,13 @@ class Command_test(HoneyPotCommand):
             return left > right  # ">"
         if op in self._INT_OPS:
             try:
-                a, b = int(left), int(right)
+                a = int(left)
             except ValueError:
-                bad = right if left.strip().lstrip("+-").isdigit() else left
-                raise _TestError("integer", bad) from None
+                raise _TestError("integer", left) from None
+            try:
+                b = int(right)
+            except ValueError:
+                raise _TestError("integer", right) from None
             return {
                 "-eq": a == b,
                 "-ne": a != b,
