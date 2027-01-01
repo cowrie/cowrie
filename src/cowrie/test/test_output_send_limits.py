@@ -31,12 +31,12 @@ from cowrie.core import sendlimit
 from cowrie.core.sendlimit import MAX_ACTIVE, MAX_QUEUED, SEND_TIMEOUT, SendLimit
 
 try:
-    import slack
+    import slack_sdk  # noqa: F401
 except ImportError:
     # The slack sdk is an optional dependency; stub it so the plugin imports.
-    _slack = types.ModuleType("slack")
+    _slack = types.ModuleType("slack_sdk")
     _slack.WebClient = Mock  # type: ignore[attr-defined]
-    sys.modules["slack"] = _slack
+    sys.modules["slack_sdk"] = _slack
 
 from cowrie.output import datadog, discord, graylog, signal, slack, splunk, telegram
 
