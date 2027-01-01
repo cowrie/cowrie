@@ -85,5 +85,6 @@ command_modules = [
     "wc",
     "wget",
     "which",
+    "xargs",
     "yum",
 ]
