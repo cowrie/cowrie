@@ -241,3 +241,137 @@ class ShellChmodModeTests(unittest.TestCase):
             "chmod: invalid mode: ‘77777’\n".encode() + TRY_CHMOD_HELP_MSG,
         )
         self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/f")), 0o644)
+
+    def test_recursive_changes_every_entry_below_operand(self) -> None:
+        self.run_line(b"mkdir -p rec/sub")
+        for name in ("rec/a", "rec/sub/b"):
+            self.run_line(f"echo hi > {name}".encode())
+        for name, perm in (
+            ("rec", 0o755),
+            ("rec/a", 0o644),
+            ("rec/sub", 0o755),
+            ("rec/sub/b", 0o644),
+        ):
+            self.proto.fs.chmod(f"/tmp/modes/{name}", perm)
+        self.assertEqual(self.run_line(b"chmod -R go-rwx rec"), b"")
+        for name, perm in (
+            ("rec", 0o700),
+            ("rec/a", 0o600),
+            ("rec/sub", 0o700),
+            ("rec/sub/b", 0o600),
+        ):
+            self.assertEqual(stat.S_IMODE(self.mode_of(f"/tmp/modes/{name}")), perm)
+        self.assertEqual(self.run_line(b"chmod -R 644 rec"), b"")
+        for name in ("rec", "rec/a", "rec/sub", "rec/sub/b"):
+            self.assertEqual(stat.S_IMODE(self.mode_of(f"/tmp/modes/{name}")), 0o644)
+        for name, perm in (
+            ("rec", 0o700),
+            ("rec/a", 0o600),
+            ("rec/sub", 0o700),
+            ("rec/sub/b", 0o600),
+        ):
+            self.proto.fs.chmod(f"/tmp/modes/{name}", perm)
+        self.assertEqual(self.run_line(b"chmod --recursive a+X rec"), b"")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/rec")), 0o711)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/rec/a")), 0o600)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/rec/sub")), 0o711)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/rec/sub/b")), 0o600)
+
+    def test_recursive_umask_warning_names_each_entry(self) -> None:
+        self.run_line(b"mkdir -p umask_rec/sub")
+        self.run_line(b"echo hi > umask_rec/sub/f")
+        for name in ("umask_rec", "umask_rec/sub"):
+            self.proto.fs.chmod(f"/tmp/modes/{name}", 0o700)
+        self.proto.fs.chmod("/tmp/modes/umask_rec/sub/f", 0o400)
+        self.assertEqual(
+            self.run_line(b"chmod -R +w umask_rec; echo $?"),
+            b"chmod: umask_rec: new permissions are rwx------, not rwx-w--w-\n"
+            b"chmod: umask_rec/sub: new permissions are rwx------, not rwx-w--w-\n"
+            b"chmod: umask_rec/sub/f: new permissions are rw-------, not rw--w--w-\n"
+            b"1\n",
+        )
+
+    def add_symlink(self, directory: str, name: str, target: str) -> None:
+        self.proto.fs.get_path(directory).append(
+            [name, fs.T_LINK, 0, 0, 0, 0o777, 0, [], target, None]
+        )
+
+    def test_recursive_skips_symlinks_and_loops_inside_directory(self) -> None:
+        self.run_line(b"mkdir -p tree/sub ext")
+        self.run_line(b"echo hi > ext/target")
+        self.proto.fs.chmod("/tmp/modes/ext", 0o755)
+        self.proto.fs.chmod("/tmp/modes/ext/target", 0o644)
+        self.add_symlink("/tmp/modes/tree", "linkfile", "/tmp/modes/ext/target")
+        self.add_symlink("/tmp/modes/tree", "linkdir", "/tmp/modes/ext")
+        self.add_symlink("/tmp/modes/tree/sub", "loop", "/tmp/modes/tree")
+        self.add_symlink("/tmp/modes/tree", "broken", "/tmp/modes/does-not-exist")
+
+        self.assertEqual(self.run_line(b"chmod -R 700 tree; echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/tree")), 0o700)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/tree/sub")), 0o700)
+        # Symlinks encountered during traversal are not followed.
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/ext")), 0o755)
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/ext/target")), 0o644)
+
+    def test_recursive_follows_symlink_operand_only_with_trailing_slash(self) -> None:
+        self.run_line(b"mkdir -p targetdir")
+        self.run_line(b"echo hi > targetdir/inside")
+        self.add_symlink("/tmp/modes", "linkdir", "/tmp/modes/targetdir")
+        self.proto.fs.chmod("/tmp/modes/targetdir", 0o755)
+        self.proto.fs.chmod("/tmp/modes/targetdir/inside", 0o644)
+
+        # Without a trailing slash, GNU chmod changes the target dir only.
+        self.assertEqual(self.run_line(b"chmod -R 700 linkdir; echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/targetdir")), 0o700)
+        self.assertEqual(
+            stat.S_IMODE(self.mode_of("/tmp/modes/targetdir/inside")), 0o644
+        )
+
+        # With a trailing slash, GNU chmod descends into the target directory.
+        self.assertEqual(self.run_line(b"chmod -R 750 linkdir/; echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/targetdir")), 0o750)
+        self.assertEqual(
+            stat.S_IMODE(self.mode_of("/tmp/modes/targetdir/inside")), 0o750
+        )
+
+    def test_recursive_on_regular_file(self) -> None:
+        self.run_line(b"echo hi > single")
+        self.proto.fs.chmod("/tmp/modes/single", 0o644)
+        self.assertEqual(self.run_line(b"chmod -R 600 single; echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/single")), 0o600)
+
+    def test_recursive_preserve_root_refuses_root_operand(self) -> None:
+        before = self.mode_of("/")
+        self.assertEqual(
+            self.run_line(b"chmod -R --preserve-root 700 /; echo $?"),
+            b"chmod: it is dangerous to operate recursively on '/'\n"
+            b"chmod: use --no-preserve-root to override this failsafe\n"
+            b"1\n",
+        )
+        self.assertEqual(self.mode_of("/"), before)
+        for operand in ("//", "/./", "/tmp/.."):
+            with self.subTest(operand=operand):
+                before = self.mode_of("/")
+                self.assertEqual(
+                    self.run_line(
+                        f"chmod -R 700 --preserve-root {operand}; echo $?".encode()
+                    ),
+                    (
+                        f"chmod: it is dangerous to operate recursively on '{operand}' "
+                        "(same as '/')\n"
+                        "chmod: use --no-preserve-root to override this failsafe\n"
+                        "1\n"
+                    ).encode(),
+                )
+                self.assertEqual(self.mode_of("/"), before)
+
+    def test_recursive_deep_tree_does_not_hit_recursion_limit(self) -> None:
+        path = "/tmp/modes/deep"
+        self.proto.fs.mkdir(path, 0, 0, 4096, 0o755)
+        for i in range(1100):
+            path = f"{path}/d{i}"
+            self.proto.fs.mkdir(path, 0, 0, 4096, 0o755)
+
+        self.assertEqual(self.run_line(b"chmod -R 700 deep"), b"")
+        self.assertEqual(self.run_line(b"echo $?"), b"0\n")
+        self.assertEqual(stat.S_IMODE(self.mode_of(path)), 0o700)

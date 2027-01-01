@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import getopt
+import posixpath
 import re
 import stat
 
@@ -130,6 +131,14 @@ class Command_chmod(HoneyPotCommand):
             self.exit_code = 1
             return
 
+        self.recursive = any(o in ("-R", "--recursive") for o, _ in opts)
+        self.preserve_root = False
+        for o, _ in opts:
+            if o == "--preserve-root":
+                self.preserve_root = True
+            elif o == "--no-preserve-root":
+                self.preserve_root = False
+
         # if --help or --version is present, we don't care about the rest
         for o, _ in opts:
             if o == "--help":
@@ -190,20 +199,73 @@ class Command_chmod(HoneyPotCommand):
         """Apply ``mode`` to ``file``, warning like GNU chmod when the umask
         kept the result from matching what the mode asked for."""
         path = self.fs.resolve_path(file, self.cwd)
+        if self.recursive and self.preserve_root and path == "/":
+            if file == "/":
+                self.errorWrite("chmod: it is dangerous to operate recursively on '/'\n")
+            else:
+                self.errorWrite(
+                    f"chmod: it is dangerous to operate recursively on '{file}' "
+                    "(same as '/')\n"
+                )
+            self.errorWrite("chmod: use --no-preserve-root to override this failsafe\n")
+            self.exit_code = 1
+            return
+        if not self.change_node(file, path, mode):
+            return
+        if self.recursive:
+            self.change_tree(file, path, mode, follow_root=file.endswith("/"))
+
+    def change_node(self, name: str, path: str, mode: str) -> bool:
         node = self.fs.getfile(path)
         if node is None:
-            return
+            return False
         current = stat.S_IMODE(node[fs.A_MODE])
-        is_dir = self.fs.isdir(path)
+        is_dir = node[fs.A_TYPE] == fs.T_DIR
         new = apply_mode(mode, current, is_dir)
         self.fs.chmod(path, new)
         expected = apply_mode(mode, current, is_dir, umask=0)
         if new != expected:
             self.errorWrite(
-                f"chmod: {file}: new permissions are {stat.filemode(new)[1:]}, "
+                f"chmod: {name}: new permissions are {stat.filemode(new)[1:]}, "
                 f"not {stat.filemode(expected)[1:]}\n"
             )
             self.exit_code = 1
+        return True
+
+    def change_tree(
+        self, name: str, path: str, mode: str, *, follow_root: bool = False
+    ) -> None:
+        root = self.fs.getfile(path, follow_symlinks=follow_root)
+        if root is None or root[fs.A_TYPE] != fs.T_DIR:
+            return
+        stack: list[tuple[str, str, bool]] = []
+        self._push_children(stack, name, path, root)
+        while stack:
+            child_name, child_path, is_dir = stack.pop()
+            self.change_node(child_name, child_path, mode)
+            if not is_dir:
+                continue
+            child = self.fs.getfile(child_path, follow_symlinks=False)
+            if child is not None and child[fs.A_TYPE] == fs.T_DIR:
+                self._push_children(stack, child_name, child_path, child)
+
+    @staticmethod
+    def _push_children(
+        stack: list[tuple[str, str, bool]], name: str, path: str, node: list[object]
+    ) -> None:
+        contents = node[fs.A_CONTENTS]
+        if not isinstance(contents, list):
+            return
+        for entry in reversed(contents):
+            if entry[fs.A_NAME] in (".", "..") or entry[fs.A_TYPE] == fs.T_LINK:
+                continue
+            stack.append(
+                (
+                    posixpath.join(name, entry[fs.A_NAME]),
+                    posixpath.join(path, entry[fs.A_NAME]),
+                    entry[fs.A_TYPE] == fs.T_DIR,
+                )
+            )
 
     def parse_args(self):
         mode = None
