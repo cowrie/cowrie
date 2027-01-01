@@ -39,6 +39,7 @@ command_modules = [
     "grep",
     "groups",
     "headtail",
+    "hostname",
     "id",
     "ifconfig",
     "iptables",
