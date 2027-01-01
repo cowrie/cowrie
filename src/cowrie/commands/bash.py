@@ -25,18 +25,28 @@ class Command_sh(HoneyPotCommand):
 
     def start(self) -> None:
         if self.args and self.args[0].strip() == "-c":
-            line = " ".join(self.args[1:])
+            if len(self.args) == 1:
+                # sh is dash, which words this in its own way.
+                self.errorWrite(
+                    f"{self.argv0}: 0: -c requires an argument\n"
+                    if self.argv0.rsplit("/", 1)[-1] == "sh"
+                    else f"{self.argv0}: -c: option requires an argument\n"
+                )
+                self.exit(2)
+                return
+
+            # The commands are one argument; $0, $1 and so on come after it.
+            line = self.args[1]
 
             # it might be sh -c 'echo "sometext"', so don't use line.strip('\'\"')
-            # "-c" with nothing after it leaves line empty, which bash runs as
-            # an empty command.
+            # An empty argument is valid, and runs nothing.
             if line and (
                 (line[0] == "'" and line[-1] == "'")
                 or (line[0] == '"' and line[-1] == '"')
             ):
                 line = line[1:-1]
 
-            self.execute_commands(line)
+            self.execute_commands(line, self.args[2:])
             self.exit()
 
         elif self.input_data:
@@ -72,7 +82,7 @@ class Command_sh(HoneyPotCommand):
             ),
         )
 
-    def execute_commands(self, cmds: str) -> None:
+    def execute_commands(self, cmds: str, args: list[str] | None = None) -> None:
         # self.input_data holds commands passed via PIPE
         # create new HoneyPotShell for our a new 'sh' shell
         # The sh process becomes this shell: it keeps the command's PID.
@@ -83,7 +93,8 @@ class Command_sh(HoneyPotCommand):
             ppid=self.ppid,
             comm=self.comm,
         )
-        shell.name = self.argv0
+        shell.name = args[0] if args else self.argv0
+        shell.set_positional_params(args[1:] if args else [])
         self.protocol.cmdstack.append(shell)
 
         # call lineReceived method that indicates that we have some commands to parse
