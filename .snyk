@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2027 Michel Oosterhof <michel@oosterhof.net>
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Python version Snyk uses to resolve the requirements files in this directory.
+language-settings:
+  python: '3.11'
