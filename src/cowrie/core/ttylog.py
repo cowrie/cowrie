@@ -206,8 +206,16 @@ class LimitedRecorder:
         """Whether the log's filesystem has ttylog_min_free bytes free."""
         if not self.minFree:
             return True
+        path = self.directory
+        if not os.path.exists(path):
+            path = os.path.abspath(path)
+            while not os.path.exists(path):
+                parent = os.path.dirname(path)
+                if parent == path:
+                    return False
+                path = parent
         try:
-            return shutil.disk_usage(self.directory).free >= self.minFree
+            return shutil.disk_usage(path).free >= self.minFree
         except OSError:
             return False
 
