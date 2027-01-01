@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import os
 import unittest
+from typing import Any
 
 from cowrie.commands.php import Command_php
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
+from cowrie.test.shell_session import ShellSessionTestCase
 
 os.environ["COWRIE_HONEYPOT_DATA_PATH"] = "data"
 os.environ["COWRIE_SHELL_FILESYSTEM"] = "src/cowrie/data/fs.pickle"
@@ -474,3 +476,59 @@ class ShellPipeCommandsTests(unittest.TestCase):
 
     # def test_shell_busybox_with_cat_and_sudo_grep(self) -> None:
     #     self.proto.lineReceived(b'busybox cat /proc/cpuinfo | sudo grep cpu \n')
+
+
+class ShellIptablesCommandTests(ShellSessionTestCase):
+    """Tests for the chain argument of cowrie/commands/iptables.py."""
+
+    def _tables(self) -> dict[str, list[Any]]:
+        tables: dict[str, list[Any]] = self.proto.user.server.iptables["filter"]
+        return tables
+
+    def test_list_one_chain(self) -> None:
+        output = self._run("iptables -L INPUT -n")
+        self.assertIn(b"Chain INPUT", output)
+        self.assertNotIn(b"Chain OUTPUT", output)
+
+    def test_list_every_chain(self) -> None:
+        output = self._run("iptables -L")
+        for chain in (b"INPUT", b"FORWARD", b"OUTPUT"):
+            self.assertIn(b"Chain " + chain, output)
+
+    def test_list_rules_of_one_chain(self) -> None:
+        self.assertEqual(self._run("iptables -S OUTPUT"), b"-P OUTPUT ACCEPT\n")
+
+    def test_list_unknown_chain(self) -> None:
+        for cmd in (
+            "iptables -L NOSUCHCHAIN",
+            "iptables -S NOSUCHCHAIN",
+            "iptables -F NOSUCHCHAIN",
+            "iptables -L ''",
+            "iptables -S ''",
+            "iptables -F ''",
+        ):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(
+                    self._run(cmd),
+                    b"iptables: No chain/target/match by that name.\n",
+                )
+
+    def test_list_chain_after_flag(self) -> None:
+        output = self._run("iptables -L -n INPUT")
+        self.assertIn(b"Chain INPUT", output)
+        self.assertNotIn(b"Chain OUTPUT", output)
+
+    def test_flush_one_chain(self) -> None:
+        self._run("iptables -L")
+        for rules in self._tables().values():
+            rules.append("rule")
+        self._run("iptables -F OUTPUT")
+        self.assertEqual(self._tables()["OUTPUT"], [])
+        self.assertIn("rule", self._tables()["INPUT"])
+
+    def test_flush_every_chain(self) -> None:
+        self._run("iptables -L")
+        for rules in self._tables().values():
+            rules.append("rule")
+        self._run("iptables -F")
+        self.assertEqual([r for rules in self._tables().values() for r in rules], [])
