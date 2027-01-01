@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import errno
+import getopt
 import math
 import os
 import posixpath
@@ -69,12 +70,35 @@ class Command_stat(HoneyPotCommand):
     """
 
     def call(self) -> None:
-        if not self.args:
+        """Where the program starts. Hands each name in turn to lookup(). If that
+        raises an error, prints it and sets the exit code to 1, then moves on."""
+
+        fmt = None
+        # Separates the arguments into filenames and options
+        # The options are returned as a list of pairs with option name first,
+        # and value (the argument after the option) last
+        try:
+            opts, files = getopt.gnu_getopt(self.args, "c:", ["format="])
+        except getopt.GetoptError as err:
+            if "requires argument" in err.msg:
+                message = f"option requires an argument -- '{err.opt}'"
+            else:
+                message = f"invalid option -- '{err.opt}'"
+            self.errorWrite(f"stat: {message}\n{TRY_HELP}")
+            self.exit_code = 1
+            return
+
+        if not files:
             self.errorWrite(f"stat: missing operand\n{TRY_HELP}")
             self.exit_code = 1
             return
 
-        for path in self.args:
+        for name, value in opts:
+            if name == "-c" or name == "--format":
+                # Format that will be used
+                fmt = value
+
+        for path in files:
             try:
                 node = self.lookup(path)
             except OSError as err:
@@ -85,11 +109,15 @@ class Command_stat(HoneyPotCommand):
                 self.errorWrite(f"stat: cannot statx {name}: {err.strerror}\n")
                 self.exit_code = 1
             else:
-                self.write(self.describe(path, node))
+                if fmt is None:
+                    self.write(self.describe(path, node))
+                else:
+                    self.write(self.format_output(fmt, path, node) + "\n")
 
     def lookup(self, path: str) -> fs.Node:
-        """The entry at path. A link is not followed, unless a slash or a dot
-        comes after it."""
+        """Finds the file in the emulated filesystem and returns its node. If it is
+        missing, picks the error for call() to print. A link is not followed,
+        unless a slash or a dot comes after it."""
         if not path:
             raise _error(errno.ENOENT)
         follow = posixpath.basename(path) in ("", ".", "..")
@@ -117,7 +145,8 @@ class Command_stat(HoneyPotCommand):
         return node
 
     def describe(self, path: str, node: fs.Node) -> str:
-        """What stat prints for the entry node, which the command line named path."""
+        """Returns the 8 normal stat lines as one string: name, size, type,
+        permissions, owner and times."""
         format_bits, type_name = FILE_TYPES[node[fs.A_TYPE]]
         size = node[fs.A_SIZE]
         if node[fs.A_TYPE] == fs.T_FILE and size == 0:
@@ -146,6 +175,25 @@ class Command_stat(HoneyPotCommand):
             f"Change: {when}\n"
             f" Birth: {when}\n"
         )
+
+    def format_output(self, fmt: str, path: str, node: fs.Node) -> str:
+        """Returns what stat -c prints: fmt with its % codes filled in."""
+        result = ""
+        values = {
+            "n": path,
+            "s": str(node[fs.A_SIZE]),
+            "%": "%",
+        }
+        i = 0
+        while i < len(fmt):
+            if fmt[i] == "%" and i + 1 < len(fmt):
+                code = fmt[i + 1]
+                result += values.get(code, "?")
+                i += 2
+            else:
+                result += fmt[i]
+                i += 1
+        return result
 
 
 commands["/usr/bin/stat"] = Command_stat
