@@ -75,6 +75,9 @@ Unreleased
 * MISP: the new ``require_session_indicators`` option exports a
   session's events only when the session transferred a file or ran a
   command the plugin flags.
+* VPNDetection output plugin: ``[output_vpndetection]`` looks up the
+  attacker's IP address and logs whether it is a VPN, Tor or a privacy
+  relay.
 
 **BUG FIXES:**
 

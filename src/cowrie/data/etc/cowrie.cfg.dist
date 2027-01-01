@@ -1331,6 +1331,17 @@ tags = all
 # API key then leave this option commented
 #api_key = 1234567890
 
+# Look up the IP address of each connection with VPNDetection, to tell whether
+# it is a VPN, Tor or a privacy relay. This sends the address to
+# api.vpndetection.io, and the answer is kept for a day.
+# A free API key answers all three:
+# https://vpndetection.io/
+# Terms: https://vpndetection.io/terms
+# Privacy: https://vpndetection.io/privacy
+[output_vpndetection]
+enabled = false
+#api_key = 1234567890
+
 # Upload all files to a MISP instance of your liking.
 # The API key can be found under Event Actions -> Automation
 [output_misp]
