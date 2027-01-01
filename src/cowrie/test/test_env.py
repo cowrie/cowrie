@@ -82,3 +82,62 @@ class ShellEnvCommandTests(unittest.TestCase):
         self.tr.clear()
         self.proto.lineReceived(b"echo $FOO\n")
         self.assertEqual(self.tr.value(), b"\n" + PROMPT)
+
+    def test_env_does_not_run_shell_builtins_or_ignore_empty_path(self) -> None:
+        self.proto.lineReceived(b"env exit; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"env: 'exit': No such file or directory\n127\n" + PROMPT,
+        )
+        self.tr.clear()
+        self.proto.lineReceived(b"env cd /tmp; echo $?; pwd\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"env: 'cd': No such file or directory\n127\n/root\n" + PROMPT,
+        )
+        self.tr.clear()
+        self.proto.lineReceived(b"env PATH= echo hi; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"env: 'echo': No such file or directory\n127\n" + PROMPT,
+        )
+
+    def test_env_bundled_short_options(self) -> None:
+        self.proto.lineReceived(b"env -i0 FOO=bar\n")
+        self.assertEqual(self.tr.value(), b"FOO=bar\x00" + PROMPT)
+        self.tr.clear()
+        self.proto.lineReceived(b"env -iu HOME FOO=bar\n")
+        self.assertEqual(self.tr.value(), b"FOO=bar\n" + PROMPT)
+
+    def test_env_unset_validation_and_missing_arg_messages(self) -> None:
+        self.proto.lineReceived(b"env -u ''; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"env: cannot unset '': Invalid argument\n125\n" + PROMPT,
+        )
+        self.tr.clear()
+        self.proto.lineReceived(b"env -u 'A=B'; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"env: cannot unset 'A=B': Invalid argument\n125\n" + PROMPT,
+        )
+        self.tr.clear()
+        self.proto.lineReceived(b"env --unset; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"env: option '--unset' requires an argument\n"
+            b"Try 'env --help' for more information.\n125\n" + PROMPT,
+        )
+
+    def test_env_non_executable_and_directory_exit_126(self) -> None:
+        self.proto.lineReceived(b"env /tmp; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"env: '/tmp': Permission denied\n126\n" + PROMPT,
+        )
+        self.tr.clear()
+        self.proto.lineReceived(b"env /etc/passwd; echo $?\n")
+        self.assertEqual(
+            self.tr.value(),
+            b"env: '/etc/passwd': Permission denied\n126\n" + PROMPT,
+        )
