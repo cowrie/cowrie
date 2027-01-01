@@ -6,9 +6,12 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import random
+import re
 import socket
 import time
+import uuid
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -42,6 +45,23 @@ def boot_offset() -> float:
     if configured >= 0:
         return float(configured)
     return float(random.randint(86400, 90 * 86400))
+
+
+@functools.cache
+def machine_id() -> bytes:
+    """/etc/machine-id: the 32 hex digits that name one installed system, from
+    [honeypot] machine_id. Unset, they are derived from the hostname and
+    the sensor UUID cowrie keeps in state_path: the value survives a restart,
+    and a client that knows only the hostname cannot compute it. Like
+    systemd's, it is a version 4 UUID."""
+    configured = CowrieConfig.get("honeypot", "machine_id", fallback="")
+    configured = configured.strip().lower()
+    if re.fullmatch(r"[0-9a-f]{32}", configured):
+        return configured.encode() + b"\n"
+    hostname = CowrieConfig.get("honeypot", "hostname", fallback="svr04")
+    sensor = CowrieConfig.get("honeypot", "uuid", fallback="")
+    digest = hashlib.sha256(f"machine-id:{sensor}:{hostname}".encode()).digest()
+    return uuid.UUID(bytes=digest[:16], version=4).hex.encode() + b"\n"
 
 
 @functools.cache
@@ -159,6 +179,7 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
         self.fs.generated_files["/proc/1/comm"] = functools.partial(
             procfs.init_comm, self
         )
+        self.fs.generated_files["/etc/machine-id"] = machine_id
         # /proc/net is a link to /proc/self/net on a real machine.
         for path in ("/proc/net/tcp", "/proc/self/net/tcp"):
             self.fs.generated_files[path] = functools.partial(procfs.net_tcp, self)
