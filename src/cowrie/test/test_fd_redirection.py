@@ -37,6 +37,23 @@ class ShellFdRedirectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tr.clear()
 
+    def test_late_write_after_connection_close_is_dropped(self) -> None:
+        # cowrie/cowrie#40789: a command writing to a redirected file after
+        # the connection ended must not crash on the torn-down filesystem or
+        # re-create the backing file that logout already stored or removed.
+        from types import SimpleNamespace
+
+        from cowrie.shell.pipe import PipeProtocol
+
+        proto = SimpleNamespace(fs=None)
+        pp = PipeProtocol(proto, None, [], None, cwd="/root", user={"uid": 0, "gid": 0})
+        real_path = os.path.join(tempfile.gettempdir(), "cowrie-late-write-test")
+        file_info = {"real": real_path, "virtual": "n", "written": 0}
+        if os.path.exists(real_path):
+            os.unlink(real_path)
+        pp._write_to_file(file_info, b"late data")
+        self.assertFalse(os.path.exists(real_path))
+
     def test_redirect_stderr_to_devnull(self) -> None:
         self.proto.lineReceived(b"cat /nonexistent 2>/dev/null")
         self.assertEqual(self.tr.value(), PROMPT)
