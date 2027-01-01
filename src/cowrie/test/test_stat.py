@@ -141,6 +141,8 @@ class ShellStatTests(ShellSessionTestCase):
             ("stat -c '%a %A %F' suid", "4755 -rwsr-xr-x regular file\n"),
             ("stat -c '%g %G' shadow", "42 shadow\n"),
             ("stat -c '%%s %Q abc%' file", "%s ? abc%\n"),
+            ("stat -c '%h %b' dir file link", "2 8\n1 8\n1 0\n"),
+            ("stat -c %i /", "2\n"),
         ):
             with self.subTest(line=line):
                 self.assertEqual(self._stat(line), (expected, "0"))

@@ -14,6 +14,7 @@ import os
 import posixpath
 import stat
 import time
+import zlib
 
 from cowrie.commands.readlink import _quoted
 from cowrie.shell import fs
@@ -71,6 +72,25 @@ def _mode_and_type(node: fs.Node) -> tuple[int, str]:
         type_name = "regular empty file"
     # Some commands store a mode without the bits for the type
     return format_bits | stat.S_IMODE(node[fs.A_MODE]), type_name
+
+
+def _links(node: fs.Node) -> int:
+    """How many names point to node."""
+    cnt = 2
+    if node[fs.A_TYPE] != fs.T_DIR:
+        return 1
+    for i in node[fs.A_CONTENTS]:
+        if i[fs.A_TYPE] == fs.T_DIR:
+            cnt += 1
+    return cnt
+
+
+def _blocks(node: fs.Node) -> int:
+    """How many 512-byte blocks node takes up on disk."""
+    if node[fs.A_TYPE] not in (fs.T_DIR, fs.T_FILE):
+        return 0
+    size: int = node[fs.A_SIZE]
+    return math.ceil(size / 4096) * 8
 
 
 class Command_stat(HoneyPotCommand):
@@ -165,9 +185,10 @@ class Command_stat(HoneyPotCommand):
         # The filesystem keeps one time for each entry
         when = _timestamp(node[fs.A_CTIME])
         # TODO: believable values, and the device type of a special file
-        blocks = inode = 0
+        inode = self.inode(path)
         device = "0,0"
-        links = 1
+        links = _links(node)
+        blocks = _blocks(node)
         return (
             f"  File: {name}\n"
             f"  Size: {size:<10}\tBlocks: {blocks:<10} IO Block: {4096:<6} {type_name}\n"
@@ -210,6 +231,9 @@ class Command_stat(HoneyPotCommand):
             "W": seconds,
             "o": "4096",
             "B": "512",
+            "i": str(self.inode(path)),
+            "h": str(_links(node)),
+            "b": str(_blocks(node)),
         }
         i = 0
         while i < len(fmt):
@@ -221,6 +245,15 @@ class Command_stat(HoneyPotCommand):
                 result += fmt[i]
                 i += 1
         return result
+
+    def inode(self, path: str) -> int:
+        """Returns a simulated, believable inode number, always the same for the same path."""
+        # Resolves the full path
+        full = self.fs.resolve_path(path, self.cwd)
+        if full == "/":
+            return 2
+        else:
+            return 12 + zlib.crc32(full.encode()) % 2621428
 
 
 commands["/usr/bin/stat"] = Command_stat
