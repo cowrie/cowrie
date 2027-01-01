@@ -111,3 +111,36 @@ class ShellFreeCommandTests(unittest.TestCase):
             output,
             b"free: Memory information file /proc/meminfo does not exist\n1\n",
         )
+
+    def test_total_row(self) -> None:
+        lines = self.run_line(b"free -t\n").splitlines()
+        total = lines[3].split()
+        self.assertEqual(total[0], b"Total:")
+        # MemTotal 4054744 + SwapTotal 2097148, MemFree + SwapFree.
+        self.assertEqual(total[1], b"6151892")
+        self.assertEqual(total[3], b"3024256")
+
+    def test_long_options(self) -> None:
+        self.assertEqual(self.run_line(b"free --mebi\n"), self.run_line(b"free -m\n"))
+        self.assertEqual(self.run_line(b"free --human\n"), self.run_line(b"free -h\n"))
+
+    def test_si_units(self) -> None:
+        lines = self.run_line(b"free --si\n").splitlines()
+        self.assertEqual(lines[1].split()[1], b"4152057")
+
+    def test_version(self) -> None:
+        self.assertEqual(
+            self.run_line(b"free -V; echo $?\n"),
+            b"free from procps-ng 4.0.2\n0\n",
+        )
+
+    def test_invalid_option_is_an_error(self) -> None:
+        output = self.run_line(b"free -x; echo $?\n")
+        self.assertTrue(output.startswith(b"free: invalid option -- 'x'\n"), output)
+        self.assertTrue(output.endswith(b"1\n"), output)
+        self.assertNotIn(b"Mem:", output)
+
+    def test_operand_is_an_error(self) -> None:
+        output = self.run_line(b"free foo; echo $?\n")
+        self.assertNotIn(b"Mem:", output)
+        self.assertTrue(output.endswith(b"1\n"), output)
