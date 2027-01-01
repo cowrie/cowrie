@@ -11,7 +11,7 @@ import re
 from typing import Any, Self
 
 # Pre-compiled regex for extracting redirection operators
-_REDIR_OP_RE = re.compile(r"^(\d*)(>>|>&|>|<)(.*)$")
+_REDIR_OP_RE = re.compile(r"^(\d*)(>>|>&|>|<>|<&|<)(.*)$")
 
 
 class Field(str):
@@ -81,7 +81,7 @@ class CommandParser:
 
             op, fd, inline_target = self._extract_redir_op(tok)
 
-            if not op and tok in (">", ">>", "<", ">&"):
+            if not op and tok in (">", ">>", "<", "<>", ">&", "<&"):
                 op = tok
 
             if op:
@@ -142,6 +142,16 @@ class CommandParser:
         fd = int(fd_text) if fd_text else None
         return op, fd, inline_target
 
+    @staticmethod
+    def _input_dup(fd: int, target: str) -> dict[str, Any]:
+        """``fd<&target``: duplicate an fd onto ``fd``, or close it with ``-``;
+        any other word is an ambiguous redirect."""
+        if target == "-":
+            return {"type": "close", "fd": fd}
+        if target.isdigit():
+            return {"type": "dup", "fd": fd, "target": int(target)}
+        return {"type": "ambiguous", "fd": fd, "target": target}
+
     def _apply_redirection(
         self,
         op: str,
@@ -178,6 +188,19 @@ class CommandParser:
                 cleaned.append(raw_token)
                 return 1
             ops.append({"type": "stdin", "fd": source_fd, "target": target})
+            return 1 if inline_target else 2
+
+        if op in ("<>", "<&"):
+            target = inline_target or next_token
+            if target is None:
+                cleaned.append(raw_token)
+                return 1
+            source_fd = 0 if fd is None else fd
+            if op == "<>":
+                # Open for reading and writing, fd 0 unless one is given.
+                ops.append({"type": "readwrite", "fd": source_fd, "target": target})
+            else:
+                ops.append(self._input_dup(source_fd, target))
             return 1 if inline_target else 2
 
         if op == ">&":

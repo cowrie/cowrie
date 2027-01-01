@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 import stat
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,9 @@ FD_CAPTURE = "capture"
 FD_FILE = "file"
 FD_FILE_INPUT = "file_input"
 FD_DEVNULL = "devnull"
+
+# The paths through which bash opens a network connection itself.
+_DEV_NET_RE = re.compile(r"^/dev/(tcp|udp)/[^/]+/[^/]+$")
 
 # The terminal's output streams. A terminal target names the stream it writes
 # to, so a duplicated fd (2>&1) keeps writing to the stream it was copied from.
@@ -195,6 +199,13 @@ class PipeProtocol:
                 # but we track it for completeness if needed.
                 self.targets[fd] = (FD_FILE_INPUT, target)
 
+            elif op["type"] == "readwrite":
+                opened, stdin = self._open_read_write(op["fd"], op["target"])
+                if not opened:
+                    break
+                if op["fd"] == 0:
+                    pending_stdin = stdin
+
             elif op["type"] == "heredoc":
                 pending_stdin = op["data"]
                 self.targets[op["fd"]] = (FD_FILE_INPUT, "<<")
@@ -202,14 +213,72 @@ class PipeProtocol:
             elif op["type"] == "dup":
                 fd = op["fd"]
                 self.targets[fd] = self.targets[op["target"]]
+                pending_stdin = self._duplicated_stdin(fd, pending_stdin)
+
+            elif op["type"] == "ambiguous":
+                self._emit_redirection_error(
+                    f"{self.error_prefix}{op['target']}: ambiguous redirect\n"
+                )
+                break
 
             elif op["type"] == "close":
                 self.targets.pop(op["fd"], None)
+                if op["fd"] == 0:
+                    # A closed stdin reads nothing, not the terminal.
+                    pending_stdin = b""
 
         if isinstance(pending_stdin, str):
             self.input_data = self.protocol.fs.file_contents(pending_stdin)
         elif pending_stdin is not None:
             self.input_data = pending_stdin
+
+    def _duplicated_stdin(
+        self, fd: int, pending: str | bytes | None
+    ) -> str | bytes | None:
+        """What stdin reads after ``fd`` was duplicated: for ``0<&3`` after
+        ``exec 3<f`` or ``exec 3<>f`` the file, otherwise what it read before."""
+        kind, source = self.targets[fd]
+        if fd == 0 and kind == FD_FILE_INPUT and source != "<<":
+            path: str = self.protocol.fs.resolve_path(source, self.cwd)
+            return path
+        if fd == 0 and kind == FD_FILE and source.get("readable"):
+            opened: str = source["virtual"]
+            return opened
+        return pending
+
+    def _open_read_write(self, fd: int, target: str) -> tuple[bool, str | bytes]:
+        """Open ``target`` for reading and writing on ``fd`` (``fd<>target``),
+        creating it if it is missing, without truncating it. Returns whether
+        it opened, and what fd 0 then reads: a path, or the bytes themselves.
+
+        bash connects ``/dev/tcp/<host>/<port>`` itself; the honeypot opens
+        no such connection and answers as bash does for a refused one.
+        ``/dev/udp/...`` needs no answer from the other side and succeeds;
+        what is written to it goes nowhere."""
+        match = _DEV_NET_RE.match(target)
+        if match:
+            if match.group(1) == "tcp":
+                shell = self.error_prefix.split(": ", 1)[0]
+                self._emit_redirection_error(
+                    f"{shell}: connect: Connection refused\n"
+                    f"{self.error_prefix}{target}: Connection refused\n"
+                )
+                return False, b""
+            self.targets[fd] = (FD_DEVNULL, None)
+            return True, b""
+        file_info = self._prepare_output_file(target, True)
+        if file_info is None:
+            return False, b""
+        if fd == 0:
+            self.targets[0] = (FD_FILE_INPUT, target)
+            return True, file_info["virtual"]
+        # Written data goes after what the file holds; a real fd would
+        # write from offset 0 over it. "readable" lets a later "<&fd" read it.
+        file_info["readable"] = True
+        self.targets[fd] = (
+            (FD_DEVNULL, None) if file_info.get("devnull") else (FD_FILE, file_info)
+        )
+        return True, b""
 
     def _open_stdin(self, target: str) -> str | None:
         """Resolve a stdin redirection's file, or report it missing and return

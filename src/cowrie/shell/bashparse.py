@@ -244,8 +244,10 @@ AMP: /&(?![&>])/
 // where a longer one starts, so each has exactly one reading. The body of a
 // here-document is not in the input the grammar sees: the pre-scanner lifted
 // it out (see prescan.py), leaving the operator and its delimiter word.
-IO_REDIR: /\d+(?:>>|>&|>|<<<|<<-|<<(?![<-])|<(?!<))/
-REDIR: />>|>&|&>>|&>|>(?![>&])|<<<|<<-|<<(?![<-])|<(?!<)/
+// "<>" opens its target for reading and writing ("exec 3<>/dev/tcp/h/p"),
+// "<&" duplicates a descriptor onto an input one ("cat 0<&3").
+IO_REDIR: /\d+(?:>>|>&|>|<<<|<<-|<<(?![<-])|<>|<&|<(?![<>&]))/
+REDIR: />>|>&|&>>|&>|>(?![>&])|<<<|<<-|<<(?![<-])|<>|<&|<(?![<>&])/
 
 LPAR: "("
 RPAR: ")"
