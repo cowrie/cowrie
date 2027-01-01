@@ -144,3 +144,31 @@ class ShellFreeCommandTests(unittest.TestCase):
         output = self.run_line(b"free foo; echo $?\n")
         self.assertNotIn(b"Mem:", output)
         self.assertTrue(output.endswith(b"1\n"), output)
+
+    def test_si_human_scales_to_gigabytes_and_is_order_independent(self) -> None:
+        # --si with -h must advance to G rather than printing 4-digit M values.
+        human_si = self.run_line(b"free -h --si\n")
+        mem_row = next(
+            line for line in human_si.splitlines() if line.startswith(b"Mem:")
+        )
+        self.assertIn(b"4.2G", mem_row)
+        self.assertNotIn(b"4152M", mem_row)
+        # --si before or after -m gives the same base-1000 result.
+        self.assertEqual(
+            self.run_line(b"free --si -m\n"), self.run_line(b"free -m --si\n")
+        )
+
+    def test_long_option_errors_match_getopt_long(self) -> None:
+        for cmd, expected in (
+            (
+                b"free --total=1; echo $?\n",
+                b"option '--total' doesn't allow an argument",
+            ),
+            (b"free --x; echo $?\n", b"unrecognized option '--x'"),
+            (b"free --m; echo $?\n", b"option '--m' is ambiguous"),
+            (b"free --me; echo $?\n", b"option '--me' is ambiguous"),
+        ):
+            with self.subTest(cmd=cmd):
+                output = self.run_line(cmd)
+                self.assertIn(expected, output)
+                self.assertTrue(output.endswith(b"1\n"), output)

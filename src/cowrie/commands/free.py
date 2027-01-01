@@ -88,14 +88,15 @@ def scale_size(kib: int, exponent: int, human: bool, base: int = 1024) -> str:
     if len(f"{size}B") <= 4:
         return f"{size}B"
     suffix = "i" if base == 1024 else ""
+    max_len = 5 if base == 1024 else 4
     text = ""
     for power, unit in enumerate(HUMAN_UNITS, start=1):
         value = size / base**power
         text = f"{value:.1f}{unit}{suffix}"
-        if len(text) <= 5:
+        if len(text) <= max_len:
             return text
         text = f"{int(value)}{unit}{suffix}"
-        if len(text) <= 5:
+        if len(text) <= max_len:
             return text
     return text
 
@@ -141,6 +142,7 @@ class Command_free(HoneyPotCommand):
             return
 
         base = 1024
+        si = False
         exponent = 1
         human = False
         total = False
@@ -156,7 +158,7 @@ class Command_free(HoneyPotCommand):
             if name in ("-h", "--human"):
                 human = True
             elif name == "--si":
-                base = 1000
+                si = True
             elif name in ("-t", "--total"):
                 total = True
             elif name in ("-l", "--lohi"):
@@ -165,10 +167,17 @@ class Command_free(HoneyPotCommand):
                 wide = True
             else:
                 base, exponent = UNIT_EXPONENTS[name]
+        if si:
+            base = 1000
         self.do_free(exponent, human, base, total, lohi, wide)
 
     def describe(self, err: getopt.GetoptError) -> str:
-        if len(err.opt) > 1:
+        long_option = err.msg.startswith("option --")
+        if err.msg.endswith("must not have an argument"):
+            return f"option '--{err.opt}' doesn't allow an argument"
+        if "not a unique prefix" in err.msg:
+            return f"option '--{err.opt}' is ambiguous"
+        if long_option:
             return f"unrecognized option '--{err.opt}'"
         return f"invalid option -- '{err.opt}'"
 
