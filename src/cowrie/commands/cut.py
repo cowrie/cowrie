@@ -116,11 +116,14 @@ class Command_cut(HoneyPotCommand):
             self.exit(1)
             return
 
-        if self.input_data:
-            self._process(self.input_data)
-            self.exit()
-        elif args:
+        if args:
+            stdin_consumed = False
             for arg in args:
+                if arg == "-":
+                    if not stdin_consumed and self.input_data is not None:
+                        self._process(self.input_data)
+                        stdin_consumed = True
+                    continue
                 pname = self.fs.resolve_path(arg, self.cwd)
                 try:
                     contents = self.fs.file_contents(pname)
@@ -128,6 +131,9 @@ class Command_cut(HoneyPotCommand):
                 except Exception:
                     self.errorWrite(f"cut: {arg}: No such file or directory\n")
                     self.exit_code = 1
+            self.exit()
+        elif self.input_data is not None:
+            self._process(self.input_data)
             self.exit()
         # else: wait for stdin via lineReceived / CTRL-D
 
