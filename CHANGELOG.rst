@@ -81,6 +81,9 @@ Unreleased
 
 **BUG FIXES:**
 
+* The ``curl`` progress display now shows measured average and current
+  download speeds in bytes per second.
+
 * A redirection into an existing file keeps the file: ``>>`` appends to
   its contents, and ``>`` and ``>>`` keep its owner and mode. Before,
   ``echo x >> /etc/passwd`` left a one-line ``/etc/passwd``, and

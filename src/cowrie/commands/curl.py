@@ -8,6 +8,7 @@ from __future__ import annotations
 import getopt
 import posixpath
 from http.client import responses
+from time import monotonic
 from urllib import parse
 
 from twisted.internet import error, reactor
@@ -38,6 +39,27 @@ from cowrie.core.network import (
 from cowrie.shell.command import HoneyPotCommand
 
 commands = {}
+
+
+def _format_speed(value: int) -> str:
+    """Format a bytes-per-second rate into 5 characters, as curl's max5data does."""
+    if value < 100000:
+        return f"{value:5d}"
+    for unit, scale in (
+        ("k", 1024),
+        ("M", 1024**2),
+        ("G", 1024**3),
+        ("T", 1024**4),
+        ("P", 1024**5),
+    ):
+        scaled = value / scale
+        if scaled < 99.95:
+            return f"{scaled:4.1f}{unit}"
+        rounded = int(scaled + 0.5)
+        if rounded < 10000 or unit == "P":
+            return f"{rounded:4d}{unit}"
+    return f"{value:5d}"
+
 
 curl_rate_limiter = outbound_rate_limiter("curl")
 
@@ -212,6 +234,9 @@ class Command_curl(HoneyPotCommand):
     )
     currentlength: int = 0  # partial size during download
     totallength: int = 0  # total length
+    collection_started: float = 0.0
+    last_sample_time: float = 0.0
+    last_sample_length: int = 0
     silent: bool = False
     head_request: bool = False
     url: bytes
@@ -438,6 +463,9 @@ class Command_curl(HoneyPotCommand):
                 "                                 Dload  Upload   Total   Spent    Left  Speed\n"
             )
 
+        self.collection_started = monotonic()
+        self.last_sample_time = self.collection_started
+        self.last_sample_length = 0
         deferred = collect_body(response, self.collect)
         deferred.addCallback(self.collectioncomplete)
         return deferred
@@ -468,8 +496,21 @@ class Command_curl(HoneyPotCommand):
         self.artifact.write(data)
 
         if self.outfile and not self.silent:
+            now = monotonic()
+            elapsed = now - self.collection_started
+            average_speed = int(self.currentlength / elapsed) if elapsed > 0 else 0
+            interval = now - self.last_sample_time
+            current_speed = 0
+            if interval > 0:
+                current_speed = int(
+                    (self.currentlength - self.last_sample_length) / interval
+                )
+                self.last_sample_time = now
+                self.last_sample_length = self.currentlength
             self.write(
-                f"\r100  {self.currentlength}  100  {self.currentlength}    0     0  {63673}      0 --:--:-- --:--:-- --:--:-- {65181}"
+                f"\r100  {self.currentlength}  100  {self.currentlength}    0     0  "
+                f"{_format_speed(average_speed)}      0 --:--:-- --:--:-- --:--:-- "
+                f"{_format_speed(current_speed)}"
             )
 
         if not self.outfile:

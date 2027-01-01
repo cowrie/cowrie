@@ -255,6 +255,55 @@ class CurlOutboundBindTests(unittest.TestCase):
         )
 
 
+class CurlProgressTests(unittest.TestCase):
+    def test_file_download_speeds(self) -> None:
+        cmd = Command_curl.__new__(Command_curl)
+        cmd.outfile = "/tmp/file"
+        cmd.artifact = mock.Mock(spec=Artifact)
+        writes: list[bytes] = []
+        cmd.writefn = writes.append
+
+        with (
+            mock.patch("cowrie.commands.curl.monotonic", side_effect=[10, 10, 11, 13]),
+            mock.patch("cowrie.commands.curl.collect_body") as collect_body,
+        ):
+            cmd.success(mock.Mock(length=800))
+            collector = collect_body.call_args.args[1]
+            for size in (100, 100, 600):
+                collector(b"x" * size)
+
+        rows = [write.split() for write in writes if write.startswith(b"\r")]
+        self.assertEqual(
+            [(int(row[6]), int(row[-1])) for row in rows],
+            [(0, 0), (200, 200), (266, 300)],
+        )
+
+    def test_high_speeds_use_curl_five_char_units(self) -> None:
+        cmd = Command_curl.__new__(Command_curl)
+        cmd.outfile = "/tmp/file"
+        cmd.artifact = mock.Mock(spec=Artifact)
+        writes: list[bytes] = []
+        cmd.writefn = writes.append
+
+        with (
+            mock.patch(
+                "cowrie.commands.curl.monotonic", side_effect=[10.0, 11.0, 11.0001]
+            ),
+            mock.patch("cowrie.commands.curl.collect_body") as collect_body,
+        ):
+            cmd.success(mock.Mock(length=200000))
+            collector = collect_body.call_args.args[1]
+            collector(b"x" * 102400)
+            collector(b"x" * 10240)
+
+        rows = [write.split() for write in writes if write.startswith(b"\r")]
+        self.assertEqual(rows[0][6], b"100k")
+        self.assertEqual(rows[0][-1], b"100k")
+        self.assertLessEqual(len(rows[1][6]), 5)
+        self.assertLessEqual(len(rows[1][-1]), 5)
+        self.assertTrue(rows[1][-1].endswith(b"M"))
+
+
 class CurlStdoutOutputTests(unittest.TestCase):
     """curl -o - must stream the fetched body to stdout, like real curl."""
 
