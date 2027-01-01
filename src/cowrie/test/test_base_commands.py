@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from typing import Any
 
 from cowrie.commands.php import Command_php
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
@@ -470,8 +471,9 @@ class ShellPipeCommandsTests(unittest.TestCase):
 class ShellIptablesCommandTests(ShellSessionTestCase):
     """Tests for the chain argument of cowrie/commands/iptables.py."""
 
-    def _tables(self) -> dict[str, list]:
-        return self.proto.user.server.iptables["filter"]
+    def _tables(self) -> dict[str, list[Any]]:
+        tables: dict[str, list[Any]] = self.proto.user.server.iptables["filter"]
+        return tables
 
     def test_list_one_chain(self) -> None:
         output = self._run("iptables -L INPUT -n")
