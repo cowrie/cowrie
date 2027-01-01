@@ -16,12 +16,12 @@ from unittest.mock import Mock, patch
 from twisted.internet import defer
 
 try:
-    import slack  # noqa: F401
+    import slack_sdk  # noqa: F401
 except ImportError:
     # The slack sdk is an optional dependency; stub it so the plugin imports.
-    _slack = types.ModuleType("slack")
+    _slack = types.ModuleType("slack_sdk")
     _slack.WebClient = Mock  # type: ignore[attr-defined]
-    sys.modules["slack"] = _slack
+    sys.modules["slack_sdk"] = _slack
 
 from cowrie.output import slack as slack_output
 

@@ -8,7 +8,7 @@ import json
 import time
 from typing import Any
 
-from slack import WebClient
+from slack_sdk import WebClient
 from twisted.internet import threads
 from twisted.logger import Logger
 

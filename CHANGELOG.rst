@@ -130,6 +130,9 @@ Unreleased
 **DEPENDENCIES:**
 
 * packaging 26.4, and pika 1.5.0 for the ``rmq`` output plugin.
+* The ``slack`` output plugin now uses ``slack-sdk``, the successor of
+  ``slackclient``. **If you use this plugin, run ``pip install
+  slack-sdk``** when you upgrade.
 
 
 Release 3.1.11 (2026-12-07)

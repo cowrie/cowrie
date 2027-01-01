@@ -77,7 +77,7 @@ rabbitmq = ["pika"]
 redis = ["txredisapi"]
 rethinkdblog = ["rethinkdb"]
 s3 = ["botocore"]
-slack = ["slackclient"]
+slack = ["slack-sdk"]
 dev = [
 "build==1.6.1",
 "coverage==7.18.0",
