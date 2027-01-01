@@ -148,6 +148,38 @@ class SqlOutputParityTests(unittest.TestCase):
 
         self.assertEqual(missing, [], "\n".join(missing))
 
+    def test_events_without_optional_fields_are_stored(self) -> None:
+        """A login with a public key has no password and a file made with a
+        shell redirect has no URL; the columns are NOT NULL, so both are
+        stored as an empty string."""
+        login = {**COMMON, "username": "root", "key": "ssh-rsa AAAA"}
+        events: dict[str, dict[str, Any]] = {
+            "cowrie.login.success": login,
+            "cowrie.login.failed": login,
+            "cowrie.session.file_download": {
+                **COMMON,
+                "outfile": "/tmp/x",
+                "shasum": "a" * 64,
+                "destfile": "/tmp/run.sh",
+            },
+        }
+        for eventid, payload in events.items():
+            for name, module in PLUGINS.items():
+                with self.subTest(eventid=eventid, plugin=name):
+                    out = _plugin(module)
+                    # an inlineCallbacks write() fails through its Deferred
+                    failures: list[Any] = []
+                    result = out.write({"eventid": eventid, **payload})
+                    if result is not None:
+                        result.addErrback(failures.append)
+                    self.assertEqual(failures, [])
+                    calls = (
+                        out.db.runQuery.call_args_list
+                        + out.db.runOperation.call_args_list
+                    )
+                    self.assertEqual(len(calls), 1)
+                    self.assertIn("", calls[0][0][1])
+
     def test_plugins_write_to_the_same_tables(self) -> None:
         """A port that reaches a different table records different history."""
         divergent: list[str] = []
