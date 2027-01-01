@@ -177,13 +177,13 @@ class Command_iptables(HoneyPotCommand):
             self.show_version()
             return
         elif opts.flush:
-            self.flush("" if opts.flush else opts.flush)
+            self.flush("" if opts.flush is True else opts.flush)
             return
         elif opts.list:
-            self.list_chains("" if opts.list else opts.list)
+            self.list_chains("" if opts.list is True else opts.list)
             return
         elif opts.list_rules:
-            self.list_rules("" if opts.list_rules else opts.list_rules)
+            self.list_rules("" if opts.list_rules is True else opts.list_rules)
             return
 
         # Done
