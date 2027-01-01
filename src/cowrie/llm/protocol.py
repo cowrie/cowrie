@@ -254,8 +254,6 @@ class HoneyPotBaseProtocol(insults.TerminalProtocol, TimeoutMixin):
             f" The hostname is '{self.hostname}' and username is '{self.user.username}'."
             f" The current working directory is '{self.cwd}'."
         )
-        if exec_command:
-            context += f" The command to execute is: {exec_command}"
         return context
 
     def _process_command_with_llm(self, command: str) -> None:
@@ -375,6 +373,15 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
         Process an exec command with the LLM and return the result.
         Used when commands are passed directly to SSH (e.g., ssh user@host 'command')
         """
+        limit = max_command_length()
+        if len(self.execcmd) > limit:
+            self.execcmd = self.execcmd[:limit]
+
+        if not self.execcmd.strip():
+            ret = failure.Failure(error.ProcessTerminated(exitCode=0))
+            self.terminal.transport.processEnded(ret)
+            return
+
         self.llm_client = get_shared_client()
         self.command_history = []
 
@@ -387,14 +394,10 @@ class HoneyPotExecProtocol(HoneyPotBaseProtocol):
             self.terminal.transport.processEnded(ret)
             return
 
-        limit = max_command_length()
-        if len(self.execcmd) > limit:
-            self.execcmd = self.execcmd[:limit]
-
         # Construct the prompt
         system_context = self._build_system_context(exec_command=self.execcmd)
 
-        prompt = [system_context]
+        prompt = [system_context, f"User: {self.execcmd}"]
 
         # Get response asynchronously
         d: defer.Deferred[str] = self.llm_client.get_response(prompt)
