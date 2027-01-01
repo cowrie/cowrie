@@ -255,6 +255,30 @@ class CurlOutboundBindTests(unittest.TestCase):
         )
 
 
+class CurlProgressTests(unittest.TestCase):
+    def test_file_download_speeds(self) -> None:
+        cmd = Command_curl.__new__(Command_curl)
+        cmd.outfile = "/tmp/file"
+        cmd.artifact = mock.Mock(spec=Artifact)
+        writes: list[bytes] = []
+        cmd.writefn = writes.append
+
+        with (
+            mock.patch("cowrie.commands.curl.monotonic", side_effect=[10, 10, 11, 13]),
+            mock.patch("cowrie.commands.curl.collect_body") as collect_body,
+        ):
+            cmd.success(mock.Mock(length=800))
+            collector = collect_body.call_args.args[1]
+            for size in (100, 100, 600):
+                collector(b"x" * size)
+
+        rows = [write.split() for write in writes if write.startswith(b"\r")]
+        self.assertEqual(
+            [(int(row[6]), int(row[-1])) for row in rows],
+            [(0, 0), (200, 200), (266, 300)],
+        )
+
+
 class CurlStdoutOutputTests(unittest.TestCase):
     """curl -o - must stream the fetched body to stdout, like real curl."""
 
