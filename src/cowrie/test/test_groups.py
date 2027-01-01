@@ -94,12 +94,14 @@ class GroupsCommandTests(ShellSessionTestCase):
             "printf 'root:x:0:\\nphil:x:1000:\\nphil2:x:1001:phil2\\n"
             "sudo:x:27:phil2\\ndip:x:30:phil\\n' > /etc/group"
         )
-        self.assertEqual(
-            self._run("groups phil; echo $?"), b"phil : phil dip\n0\n"
-        )
+        self.assertEqual(self._run("groups phil; echo $?"), b"phil : phil dip\n0\n")
 
     def test_primary_group_without_a_name(self) -> None:
-        # An account whose primary group has no /etc/group entry is
-        # reported with the group number, as coreutils reports it.
+        # An account whose primary group has no /etc/group entry prints
+        # the group number after reporting the missing name, with exit 1,
+        # as coreutils groups does.
         self._run("echo 'svc:x:1500:1500::/home/svc:/bin/sh' > /etc/passwd")
-        self.assertEqual(self._run("groups svc; echo $?"), b"svc : 1500\n0\n")
+        self.assertEqual(
+            self._run("groups svc; echo $?"),
+            b"groups: cannot find name for group ID 1500\nsvc : 1500\n1\n",
+        )

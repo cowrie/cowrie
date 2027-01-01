@@ -98,6 +98,7 @@ def parse_db(contents: bytes, fields: int) -> list[list[str]]:
             rows.append(row)
     return rows
 
+
 def parse_long_option(arg: str, options: tuple[str, ...]) -> tuple[str, str]:
     """The long option ``arg`` names among ``options``, or the message for
     a bad one. Unambiguous abbreviations are accepted, as getopt_long

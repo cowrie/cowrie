@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2022 Free Software Foundation, Inc.
 # SPDX-FileCopyrightText: 2023 Masood Mansoori <masood.mansoori@gmail.com>
 # SPDX-FileCopyrightText: 2023-2026 Michel Oosterhof <michel@oosterhof.net>
 #
@@ -115,7 +116,12 @@ class Command_groups(HoneyPotCommand):
             # The session user's own group, which is not in /etc/group
             # for an account Cowrie made up at login.
             primary = name
-        groups.append(primary if primary is not None else str(gid))
+        if primary is None:
+            self.errorWrite(f"groups: cannot find name for group ID {gid}\n")
+            self.exit_code = 1
+            groups.append(str(gid))
+        else:
+            groups.append(primary)
         seen.add(gid)
         for row in self.group_rows:
             if not row[2].isdigit() or int(row[2]) in seen:
