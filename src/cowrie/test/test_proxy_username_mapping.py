@@ -96,3 +96,42 @@ class ProxyUsernameMappingTests(unittest.TestCase):
         handler.setProcessingStateFrontend()
         self.assertEqual(handler.currentData, b"prefix:operator:suffix")
         self.assertEqual(handler.usernameState, b"admin")
+
+    def test_deny_rules_do_not_shadow_backend_mapping(self) -> None:
+        Path(self.tmp.name, "userdb.txt").write_text(
+            "*:x:!123456\nroot:x:!root\nroot:myroot:*\nadmin:operator:secret\n",
+            encoding="ascii",
+        )
+        self.assertFalse(UserDB().checklogin(b"root", b"root"))
+        self.assertTrue(UserDB().checklogin(b"root", b"goodpass"))
+        self.assertEqual(proxy_backend_username(b"root"), b"myroot")
+        self.assertEqual(proxy_backend_username(b"admin"), b"operator")
+
+    def test_ssh_uses_mapped_username_when_frontend_auths_before_backend_connects(
+        self,
+    ) -> None:
+        from cowrie.ssh_proxy.userauth import ProxySSHAuthServer
+
+        frontend = SimpleNamespace(
+            sendPacket=Mock(),
+            frontendAuthenticated=False,
+            frontendTriedUsername=None,
+            frontendTriedPassword=None,
+            to_frontend=Mock(),
+            to_backend=Mock(),
+            sshParse=SimpleNamespace(client=None),
+        )
+        auth = ProxySSHAuthServer()
+        auth.transport = frontend
+        auth.user = b"admin"
+        auth.triedPassword = b"secret"
+        auth._cbFinishedAuth(None)
+
+        factory = BackendSSHFactory()
+        factory.server = frontend
+        backend = BackendSSHTransport(factory)
+        backend.canAuth = True
+        with patch.object(backend, "sendPacket") as send_packet:
+            backend.authenticateBackend()
+            payload = send_packet.call_args.args[1]
+        self.assertEqual(getNS(payload)[0], b"operator")

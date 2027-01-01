@@ -88,7 +88,10 @@ class UserDB:
                     continue
                 else:
                     self.adduser(login, password)
-                    self.backend_users.append((self.re_or_bytes(login), backend_user))
+                    if not password.startswith(b"!"):
+                        self.backend_users.append(
+                            (self.re_or_bytes(login), backend_user)
+                        )
 
     def backend_username(self, username: bytes) -> bytes | None:
         """Return the first matching username's optional proxy account.

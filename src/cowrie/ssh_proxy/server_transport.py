@@ -72,6 +72,8 @@ class FrontendSSHTransport(
 
         self.pool_interface = None
         self.frontendAuthenticated = False
+        self.frontendTriedUsername: bytes | None = None
+        self.frontendTriedPassword: bytes | None = None
         # Packets held until the other side can take them: frontend packets
         # until the proxy has logged in to the backend, backend packets until
         # the attacker has logged in to the proxy.

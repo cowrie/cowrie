@@ -87,6 +87,13 @@ class BackendSSHTransport(transport.SSHClientTransport, TimeoutMixin):
         if tried_username is not None:
             self.frontendTriedUsername = tried_username
             self.frontendTriedPassword = tried_password
+        elif self.frontendTriedUsername is None:
+            self.frontendTriedUsername = getattr(
+                self.factory.server, "frontendTriedUsername", None
+            )
+            self.frontendTriedPassword = getattr(
+                self.factory.server, "frontendTriedPassword", None
+            )
 
         # do nothing if frontend is not authenticated, or backend has not established a secure channel
         if (
@@ -102,8 +109,8 @@ class BackendSSHTransport(transport.SSHClientTransport, TimeoutMixin):
         username = proxy_backend_username(self.frontendTriedUsername)
         password = CowrieConfig.get("proxy", "backend_pass")
         self._log.info(
-            "Will auth with backend as {username!r}",
-            username=username,
+            "Will auth with backend as {username}",
+            username=username.decode("utf-8", errors="replace"),
         )
 
         self.sendPacket(5, bin_string_to_hex(b"ssh-userauth"))
