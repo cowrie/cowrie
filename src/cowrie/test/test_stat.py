@@ -177,3 +177,86 @@ class ShellStatTests(ShellSessionTestCase):
             )
         )
         self.assertEqual(status, "1")
+
+    def test_symlink_loop_reports_eloop_without_crashing(self) -> None:
+        self.proto.fs.link_entry(
+            ["loopa", fs.T_LINK, 0, 0, 5, 0o120777, WHEN, [], "/tmp/st/loopb", None],
+            "/tmp/st",
+        )
+        self.proto.fs.link_entry(
+            ["loopb", fs.T_LINK, 0, 0, 5, 0o120777, WHEN, [], "/tmp/st/loopa", None],
+            "/tmp/st",
+        )
+        self.assertEqual(
+            self._stat("stat loopa/"),
+            ("stat: cannot statx 'loopa/': Too many levels of symbolic links\n", "1"),
+        )
+        self.assertEqual(
+            self._stat("stat -L loopa"),
+            ("stat: cannot statx 'loopa': Too many levels of symbolic links\n", "1"),
+        )
+
+    def test_dereference_and_help_version_and_long_errors(self) -> None:
+        output, status = self._stat("stat -L link")
+        self.assertEqual(status, "0")
+        self.assertIn("regular file", output)
+        self.assertIn("Size: 6", output)
+
+        help_out, help_rc = self._stat("stat --help")
+        self.assertEqual(help_rc, "0")
+        self.assertTrue(help_out.startswith("Usage: stat [OPTION]... FILE...\n"))
+
+        ver_out, ver_rc = self._stat("stat --version")
+        self.assertEqual(ver_rc, "0")
+        self.assertTrue(ver_out.startswith("stat (GNU coreutils) "))
+
+        self.assertEqual(
+            self._stat("stat --bogus"),
+            (
+                "stat: unrecognized option '--bogus'\n"
+                "Try 'stat --help' for more information.\n",
+                "1",
+            ),
+        )
+        self.assertEqual(
+            self._stat("stat --format"),
+            (
+                "stat: option '--format' requires an argument\n"
+                "Try 'stat --help' for more information.\n",
+                "1",
+            ),
+        )
+
+    def test_dotdot_and_literal_tilde_are_not_collapsed_lexically(self) -> None:
+        self.assertEqual(
+            self._stat("stat /tmp/st/file/.."),
+            ("stat: cannot statx '/tmp/st/file/..': Not a directory\n", "1"),
+        )
+        self.assertEqual(
+            self._stat("stat /tmp/st/nope/.."),
+            ("stat: cannot statx '/tmp/st/nope/..': No such file or directory\n", "1"),
+        )
+        self._run("touch /root/tilde_target")
+        self.assertEqual(
+            self._stat("stat '~/tilde_target'"),
+            ("stat: cannot statx '~/tilde_target': No such file or directory\n", "1"),
+        )
+
+    def test_canonical_inode_and_format_widths_and_specifiers(self) -> None:
+        inodes, status = self._stat("stat -c %i /bin/stat /usr/bin/stat")
+        self.assertEqual(status, "0")
+        first, second = inodes.splitlines()
+        self.assertEqual(first, second)
+
+        self.assertEqual(
+            self._stat("stat -c '%04a|%-6s|%N' file"),
+            ("0644|6     |file\n", "0"),
+        )
+        self.assertEqual(
+            self._stat("stat -c '%N' link"),
+            ("link -> /tmp/st/file\n", "0"),
+        )
+        self.assertEqual(
+            self._stat("stat -c '%Hd,%Ld %Hr,%Lr' /dev/null"),
+            ("0,6 1,3\n", "0"),
+        )
