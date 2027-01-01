@@ -132,6 +132,12 @@ class Command_chmod(HoneyPotCommand):
             return
 
         self.recursive = any(o in ("-R", "--recursive") for o, _ in opts)
+        self.preserve_root = False
+        for o, _ in opts:
+            if o == "--preserve-root":
+                self.preserve_root = True
+            elif o == "--no-preserve-root":
+                self.preserve_root = False
 
         # if --help or --version is present, we don't care about the rest
         for o, _ in opts:
@@ -193,6 +199,17 @@ class Command_chmod(HoneyPotCommand):
         """Apply ``mode`` to ``file``, warning like GNU chmod when the umask
         kept the result from matching what the mode asked for."""
         path = self.fs.resolve_path(file, self.cwd)
+        if self.recursive and self.preserve_root and path == "/":
+            if file == "/":
+                self.errorWrite("chmod: it is dangerous to operate recursively on '/'\n")
+            else:
+                self.errorWrite(
+                    f"chmod: it is dangerous to operate recursively on '{file}' "
+                    "(same as '/')\n"
+                )
+            self.errorWrite("chmod: use --no-preserve-root to override this failsafe\n")
+            self.exit_code = 1
+            return
         if not self.change_node(file, path, mode):
             return
         if self.recursive:

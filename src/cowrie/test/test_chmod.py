@@ -340,6 +340,31 @@ class ShellChmodModeTests(unittest.TestCase):
         self.assertEqual(self.run_line(b"chmod -R 600 single; echo $?"), b"0\n")
         self.assertEqual(stat.S_IMODE(self.mode_of("/tmp/modes/single")), 0o600)
 
+    def test_recursive_preserve_root_refuses_root_operand(self) -> None:
+        before = self.mode_of("/")
+        self.assertEqual(
+            self.run_line(b"chmod -R --preserve-root 700 /; echo $?"),
+            b"chmod: it is dangerous to operate recursively on '/'\n"
+            b"chmod: use --no-preserve-root to override this failsafe\n"
+            b"1\n",
+        )
+        self.assertEqual(self.mode_of("/"), before)
+        for operand in ("//", "/./", "/tmp/.."):
+            with self.subTest(operand=operand):
+                before = self.mode_of("/")
+                self.assertEqual(
+                    self.run_line(
+                        f"chmod -R 700 --preserve-root {operand}; echo $?".encode()
+                    ),
+                    (
+                        f"chmod: it is dangerous to operate recursively on '{operand}' "
+                        "(same as '/')\n"
+                        "chmod: use --no-preserve-root to override this failsafe\n"
+                        "1\n"
+                    ).encode(),
+                )
+                self.assertEqual(self.mode_of("/"), before)
+
     def test_recursive_deep_tree_does_not_hit_recursion_limit(self) -> None:
         path = "/tmp/modes/deep"
         self.proto.fs.mkdir(path, 0, 0, 4096, 0o755)
