@@ -208,7 +208,10 @@ class Command_printf(HoneyPotCommand):
             elif width and int(width) > MAX_OUTPUT:
                 self._overflow()
             if precision == "*":
-                precision = str(self._field(next_arg()))
+                # As in C, a negative .* precision is treated as if the
+                # precision had been omitted.
+                value = self._field(next_arg())
+                precision = str(value) if value >= 0 else None
             elif precision and int(precision) > MAX_OUTPUT:
                 self._overflow()
             spec = "%" + flags.replace("'", "") + (width or "")
