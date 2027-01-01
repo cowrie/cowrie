@@ -39,6 +39,17 @@ FILE_TYPES = {
 # The device number of each filesystem that is not on the disk
 DEVICES = {"/dev": (0, 6), "/sys": (0, 22), "/proc": (0, 23), "/run": (0, 25)}
 
+# The device type of each special file
+SPECIAL_FILES = {
+    "/dev/null": (1, 3),
+    "/dev/zero": (1, 5),
+    "/dev/full": (1, 7),
+    "/dev/random": (1, 8),
+    "/dev/urandom": (1, 9),
+    "/dev/tty": (5, 0),
+    "/dev/pts/ptmx": (5, 2),
+}
+
 
 def _error(code: int) -> OSError:
     return OSError(code, os.strerror(code))
@@ -71,7 +82,7 @@ def _timestamp(when: float) -> str:
 def _mode_and_type(node: fs.Node) -> tuple[int, str]:
     """The mode of node with the bits for its type, and the name of that type."""
     format_bits, type_name = FILE_TYPES[node[fs.A_TYPE]]
-    if node[fs.A_TYPE] == fs.T_FILE and node[fs.A_SIZE] == 0:
+    if node[fs.A_TYPE] == fs.T_FILE and _size(node) == 0:
         type_name = "regular empty file"
     # Some commands store a mode without the bits for the type
     return format_bits | stat.S_IMODE(node[fs.A_MODE]), type_name
@@ -88,11 +99,19 @@ def _links(node: fs.Node) -> int:
     return cnt
 
 
+def _size(node: fs.Node) -> int:
+    """The size of node in bytes. The filesystem stores 0 for the root."""
+    if node[fs.A_NAME] == "/":
+        return 4096
+    size: int = node[fs.A_SIZE]
+    return size
+
+
 def _blocks(node: fs.Node) -> int:
     """How many 512-byte blocks node takes up on disk."""
     if node[fs.A_TYPE] not in (fs.T_DIR, fs.T_FILE):
         return 0
-    size: int = node[fs.A_SIZE]
+    size: int = _size(node)
     return math.ceil(size / 4096) * 8
 
 
@@ -180,22 +199,26 @@ class Command_stat(HoneyPotCommand):
         """Returns the 8 normal stat lines as one string: name, size, type,
         permissions, owner and times."""
         mode, type_name = _mode_and_type(node)
-        size = node[fs.A_SIZE]
+        size = _size(node)
         name = path
         if node[fs.A_TYPE] == fs.T_LINK:
             name += f" -> {node[fs.A_TARGET] or ''}"
         uid, gid = node[fs.A_UID], node[fs.A_GID]
         # The filesystem keeps one time for each entry
         when = _timestamp(node[fs.A_CTIME])
-        # TODO: believable values, and the device type of a special file
         inode = self.inode(path)
         major, minor = self.device(path)
         links = _links(node)
         blocks = _blocks(node)
+        device_type = ""
+        full = self.fs.resolve_path(path, self.cwd)
+        if full in SPECIAL_FILES:
+            type_major, type_minor = SPECIAL_FILES.get(full, (0, 0))
+            device_type = f"     Device type: {type_major},{type_minor}"
         return (
             f"  File: {name}\n"
             f"  Size: {size:<10}\tBlocks: {blocks:<10} IO Block: {4096:<6} {type_name}\n"
-            f"Device: {major},{minor}\tInode: {inode:<10}  Links: {links}\n"
+            f"Device: {major},{minor}\tInode: {inode:<10}  Links: {links}{device_type}\n"
             f"Access: ({stat.S_IMODE(mode):04o}/{stat.filemode(mode)})"
             f"  Uid: ({uid:>5}/{_user_name(uid):>8})"
             f"   Gid: ({gid:>5}/{_group_name(gid):>8})\n"
@@ -212,10 +235,12 @@ class Command_stat(HoneyPotCommand):
         when = _timestamp(node[fs.A_CTIME])
         seconds = str(math.floor(node[fs.A_CTIME]))
         major, minor = self.device(path)
+        full = self.fs.resolve_path(path, self.cwd)
+        type_major, type_minor = SPECIAL_FILES.get(full, (0, 0))
         result = ""
         values = {
             "n": path,
-            "s": str(node[fs.A_SIZE]),
+            "s": str(_size(node)),
             "%": "%",
             "a": f"{stat.S_IMODE(mode):o}",
             "A": stat.filemode(mode),
@@ -240,6 +265,8 @@ class Command_stat(HoneyPotCommand):
             "b": str(_blocks(node)),
             "d": str(major * 256 + minor),
             "D": f"{major * 256 + minor:x}",
+            "t": f"{type_major:x}",
+            "T": f"{type_minor:x}",
         }
         i = 0
         while i < len(fmt):
