@@ -8,6 +8,7 @@ import os
 import tempfile
 import unittest
 
+from cowrie.shell.fs import A_SIZE
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
@@ -133,3 +134,17 @@ class ShellTeeCommandTests(unittest.TestCase):
     def test_tee_dev_null(self) -> None:
         self.proto.lineReceived(b"echo one | tee /dev/null\n")
         self.assertEqual(self.tr.value(), b"one\n" + PROMPT)
+
+    def test_tee_same_file_twice(self) -> None:
+        self.proto.lineReceived(b"echo one | tee /tmp/t7 /tmp/../tmp/t7 > /dev/null\n")
+        self.proto.lineReceived(b"cat /tmp/t7\n")
+        self.assertEqual(self.tr.value(), PROMPT + b"one\n" + PROMPT)
+
+    def test_tee_append_same_file_twice(self) -> None:
+        self.proto.lineReceived(b"echo one > /tmp/t8\n")
+        self.proto.lineReceived(b"echo two | tee -a /tmp/t8 /tmp/t8 > /dev/null\n")
+        self.proto.lineReceived(b"cat /tmp/t8\n")
+        self.assertEqual(self.tr.value(), PROMPT * 2 + b"one\ntwo\ntwo\n" + PROMPT)
+        node = self.proto.fs.getfile("/tmp/t8")
+        assert node is not None
+        self.assertEqual(node[A_SIZE], len(b"one\ntwo\ntwo\n"))

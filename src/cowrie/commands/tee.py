@@ -76,8 +76,17 @@ class Command_tee(HoneyPotCommand):
             outfile = self.pp.open_output_file(arg, self.append, "tee: ")
             if outfile is None:
                 self.exit_code = 1
-            else:
+                continue
+
+            # The same file named twice: without -a both start at offset 0 and
+            # write the same bytes over each other, so one entry is enough. With
+            # -a each write is added to the end, and they share the file size.
+            real = outfile["real"]
+            same = next((f for f in self.teeFiles if real and f["real"] == real), None)
+            if same is None:
                 self.teeFiles.append(outfile)
+            elif self.append:
+                self.teeFiles.append(same)
 
         if self.input_data is not None:
             self.output(self.input_data)
