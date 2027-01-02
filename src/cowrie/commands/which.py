@@ -74,7 +74,7 @@ class Command_which(HoneyPotCommand):
         and which does not name it.
         """
         return self.fs.isfile(path) and self.fs.is_executable(
-            path, self.user["uid"], self.user["gid"]
+            path, int(self.user["uid"]), int(self.user["gid"])
         )
 
 
