@@ -60,6 +60,17 @@ or available locally via: info '(coreutils) uname invocation'\n
 """
 
 
+def uname_version() -> str:
+    return """uname (GNU coreutils) 9.1
+Copyright (C) 2022 Free Software Foundation, Inc.
+License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.
+This is free software: you are free to change and redistribute it.
+There is NO WARRANTY, to the extent permitted by law.
+
+Written by David MacKenzie.
+"""
+
+
 def uname_get_some_help() -> str:
     return "Try 'uname --help' for more information."
 
@@ -75,6 +86,21 @@ def uname_fail_short(arg: str) -> str:
 def uname_fail_extra(arg: str) -> str:
     # Note: These are apostrophes, not single quotation marks.
     return f"uname: extra operand ‘{arg}’\n{uname_get_some_help()}\n"
+
+
+def uname_fail_ambiguous(arg: str, possibilities: list[str]) -> str:
+    listed = " ".join(f"'--{long}'" for long in possibilities)
+    return (
+        f"uname: option '{arg}' is ambiguous; possibilities: {listed}\n"
+        f"{uname_get_some_help()}\n"
+    )
+
+
+def uname_fail_argument(long: str) -> str:
+    return (
+        f"uname: option '--{long}' doesn't allow an argument\n"
+        f"{uname_get_some_help()}\n"
+    )
 
 
 class Command_uname(HoneyPotCommand):
@@ -112,22 +138,81 @@ class Command_uname(HoneyPotCommand):
             self.write(f"{kernel_name()}\n")
             return
 
+        # Long options in GNU's order, so an ambiguous prefix lists its
+        # possibilities as GNU does. --sysname and --release are aliases
+        # GNU accepts but does not list in --help.
+        long_options = [
+            ("all", "__ALL__"),
+            ("kernel-name", "name"),
+            ("sysname", "name"),
+            ("nodename", "node"),
+            ("kernel-release", "release"),
+            ("release", "release"),
+            ("kernel-version", "version"),
+            ("machine", "machine"),
+            ("processor", "processor"),
+            ("hardware-platform", "platform"),
+            ("operating-system", "os"),
+            ("help", "__HELP__"),
+            ("version", "__VERSION__"),
+        ]
+        options_done = False
+
         # getopt-style parsing
         for a in self.args:
             a = a.strip()
             arg_block = []
-            was_long = False
 
-            if a == "--help":
-                # Help overrides invalid args following --help
-                # There's no -h, invalid args before --help still fail.
-                self.write(uname_help())
+            if options_done:
+                self.errorWrite(uname_fail_extra(a))
+                self.exit_code = 1
                 return
-            elif a.startswith("--"):
-                # arg name w/o --
-                was_long = True
-                arg_block.append(a[2:])
-            elif a.startswith("-"):
+            if a == "--":
+                options_done = True
+                continue
+            if a.startswith("--"):
+                # GNU getopt_long takes any unique prefix of a long option.
+                name, separator, _value = a[2:].partition("=")
+                matches = [
+                    (long, target)
+                    for long, target in long_options
+                    if long.startswith(name)
+                ]
+                exact = [match for match in matches if match[0] == name]
+                if exact:
+                    matches = exact
+                if not matches:
+                    self.errorWrite(uname_fail_long(a))
+                    self.exit_code = 1
+                    return
+                if len(matches) > 1:
+                    self.errorWrite(
+                        uname_fail_ambiguous(a, [long for long, _ in matches])
+                    )
+                    self.exit_code = 1
+                    return
+                long, target = matches[0]
+                if separator:
+                    self.errorWrite(uname_fail_argument(long))
+                    self.exit_code = 1
+                    return
+                # Help and version print as soon as they are read, so they
+                # win over invalid args after them. There is no -h, and
+                # invalid args before them still fail.
+                if target == "__HELP__":
+                    self.write(uname_help())
+                    return
+                if target == "__VERSION__":
+                    self.write(uname_version())
+                    return
+                if target == "__ALL__":
+                    everything = True
+                    for key in opts:
+                        opts[key] = True
+                else:
+                    opts[target] = True
+                continue
+            if a.startswith("-"):
                 # letter by letter
                 a = a[1:]
                 if len(a) == 0:
@@ -163,9 +248,7 @@ class Command_uname(HoneyPotCommand):
                     break  # Next arg please
 
                 if not arg_parsed:
-                    self.errorWrite(
-                        uname_fail_long(a) if was_long else uname_fail_short(arg)
-                    )
+                    self.errorWrite(uname_fail_short(arg))
                     self.exit_code = 1
                     return
 
