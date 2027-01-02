@@ -50,7 +50,7 @@ class Command_which(HoneyPotCommand):
         """
         if "/" in name:
             # A name with a slash is a path, not looked up on PATH.
-            if not self.fs.isfile(self.fs.resolve_path(name, self.cwd)):
+            if not self.is_command(self.fs.resolve_path(name, self.cwd)):
                 return False
             self.write(f"{name}\n")
             return True
@@ -60,12 +60,22 @@ class Command_which(HoneyPotCommand):
             resolved = self.fs.resolve_path(
                 name, self.fs.resolve_path(directory, self.cwd)
             )
-            if self.fs.isfile(resolved):
+            if self.is_command(resolved):
                 self.write(f"{directory}/{name}\n")
                 found = True
                 if not all_matches:
                     break
         return found
+
+    def is_command(self, path: str) -> bool:
+        """
+        A regular file the session user may execute. A file with no
+        execute bit for them, such as /etc/passwd, is not a command
+        and which does not name it.
+        """
+        return self.fs.isfile(path) and self.fs.is_executable(
+            path, self.user["uid"], self.user["gid"]
+        )
 
 
 commands["which"] = Command_which
