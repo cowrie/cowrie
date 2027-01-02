@@ -73,8 +73,11 @@ class Command_which(HoneyPotCommand):
         execute bit for them, such as /etc/passwd, is not a command
         and which does not name it.
         """
-        return self.fs.isfile(path) and self.fs.is_executable(
-            path, int(self.user["uid"]), int(self.user["gid"])
+        return bool(
+            self.fs.isfile(path)
+            and self.fs.is_executable(
+                path, int(self.user["uid"]), int(self.user["gid"])
+            )
         )
 
 
