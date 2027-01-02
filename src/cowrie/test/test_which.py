@@ -79,6 +79,18 @@ class ShellWhichCommandTests(unittest.TestCase):
             self.run_line(b"which /bin/ls ./nosuchcommand; echo $?"), b"/bin/ls\n1\n"
         )
 
+    def test_non_executable_path_is_not_a_command(self) -> None:
+        """/etc/passwd exists but has no execute bit, so which does
+        not name it and fails, as the real which does."""
+        self.assertEqual(self.run_line(b"which /etc/passwd; echo $?"), b"1\n")
+
+    def test_non_executable_file_on_path_is_skipped(self) -> None:
+        line = (
+            b"export PATH=/etc; which passwd; echo $?; "
+            b"export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        )
+        self.assertEqual(self.run_line(line), b"1\n")
+
 
 if __name__ == "__main__":
     unittest.main()
