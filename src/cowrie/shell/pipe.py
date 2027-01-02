@@ -266,6 +266,24 @@ class PipeProtocol:
             "written": start_size,
         }
 
+    def open_output_file(
+        self, target: str, append: bool, error_prefix: str
+    ) -> dict[str, Any] | None:
+        """Open a file for a command that writes one itself, like tee, the way
+        an output redirection does. A failure is reported on stderr with
+        ``error_prefix`` and returns None."""
+        shell_prefix = self.error_prefix
+        self.error_prefix = error_prefix
+        try:
+            return self._prepare_output_file(target, append)
+        finally:
+            self.error_prefix = shell_prefix
+
+    def write_output_file(self, file_info: dict[str, Any], data: bytes) -> None:
+        """Write to a file opened with open_output_file()."""
+        if not file_info.get("devnull"):
+            self._write_to_file(file_info, data)
+
     def _needs_new_backing(self, p: Any) -> bool:
         """Decide whether a redirection needs a fresh backing file.
 
